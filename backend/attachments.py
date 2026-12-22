@@ -1,7 +1,10 @@
 """Reads the text of files that the person attaches to a message."""
+import base64
 import io
+import re
 import zipfile
 from pathlib import PurePath
+from typing import Tuple
 from xml.etree import ElementTree
 
 from loguru import logger
@@ -12,10 +15,12 @@ MAX_TEXT = 4_000_000  # Characters, far more than any model here can look back o
 MAX_XML = 200 * 1024 * 1024
 CHARACTERS_PER_TOKEN = 4  # About right for English, and only used for advice
 
+PICTURE_TOKENS = 1000  # Roughly what a picture takes. Models differ a lot.
+_PICTURE = re.compile(r"data:image/(jpeg|png);base64,")
 _WORD = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 
 
-class UnreadableFile(Exception):
+class UnreadableFile(ValueError):
     """A file that can't be used, with the reason worded for the person."""
 
 
@@ -92,11 +97,31 @@ def _plain(data: bytes) -> str:
         return data.decode("cp1252", errors="replace")  # Older Windows programs
 
 
+def read_picture(data_url: str) -> Tuple[str, bytes]:
+    """The type and content of a picture that the interface sent, or UnreadableFile."""
+    match = _PICTURE.match(data_url)
+    kinds = {"jpeg": b"\xff\xd8\xff", "png": b"\x89PNG"}
+    try:
+        data = base64.b64decode(data_url[match.end() :], validate=True) if match else b""
+    except ValueError:
+        data = b""
+    if not match or not data.startswith(kinds[match.group(1)]):
+        raise UnreadableFile("This picture couldn't be read.")
+    return f"image/{match.group(1)}", data
+
+
 def about_tokens(text: str) -> int:
     return len(text) // CHARACTERS_PER_TOKEN
 
 
 def with_files(content: str, files: list[dict[str, str]]) -> str:
-    """The message as the model gets it: every file with its name, then the question."""
-    parts = [f'<file name="{file["name"]}">\n{file["text"]}\n</file>' for file in files]
+    """
+    The message as the model gets it: every file with its name, then the question. Of a
+    picture this has the name, and the picture itself goes along separately.
+    """
+    parts = [
+        f'<file name="{file["name"]}">\n{file["text"]}\n</file>' if "text" in file
+        else f"[Picture: {file['name']}]"
+        for file in files
+    ]
     return "\n\n".join([*parts, content])

@@ -34,8 +34,22 @@ export function ModelDetails({ id, onClose }: { id: string; onClose: () => void 
   };
 
   const action = (variant: Variant) => {
+    const active = downloads.some(
+      (d) =>
+        d.repo_id === id &&
+        d.variant === variant.name &&
+        ['queued', 'downloading', 'verifying'].includes(d.status),
+    );
     const local = models.find((model) => model.id === `${id}/${variant.files[0].path}`);
     if (local) {
+      // Downloaded before the app fetched the part for pictures. Only that is missing.
+      if (!local.pictures && details?.abilities.includes('pictures') && !active) {
+        return (
+          <button className="btn-plain" onClick={() => void start(variant)}>
+            <Download className="size-4" /> Add pictures
+          </button>
+        );
+      }
       return (
         <button
           className="btn-plain"
@@ -48,12 +62,6 @@ export function ModelDetails({ id, onClose }: { id: string; onClose: () => void 
         </button>
       );
     }
-    const active = downloads.some(
-      (d) =>
-        d.repo_id === id &&
-        d.variant === variant.name &&
-        ['queued', 'downloading', 'verifying'].includes(d.status),
-    );
     return (
       <button
         className={variant.recommended ? 'btn-primary' : 'btn-plain'}

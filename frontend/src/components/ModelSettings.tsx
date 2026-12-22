@@ -121,7 +121,7 @@ export function ModelSettings({ id, onClose }: { id: string; onClose: () => void
         <Control
           title="Conversation length"
           value={describeContext(choices.context ?? defaults.context)}
-          hint="How much of a chat the model can look back on. When a chat gets longer, it forgets the oldest part. More takes more memory."
+          hint="How much of a chat the model can look back on. A longer chat gets shortened with a summary. More takes more memory."
         >
           <select
             className="field"

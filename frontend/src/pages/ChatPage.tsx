@@ -101,6 +101,7 @@ export function ChatPage() {
             <Fragment key={message.id}>
               <MessageView
                 message={message}
+                chatId={chatId}
                 busy={running}
                 onEdit={(text) => void reply(chatId, text, message.id)}
                 onRegenerate={message === lastReply ? () => void reply(chatId) : undefined}

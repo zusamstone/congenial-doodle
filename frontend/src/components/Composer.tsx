@@ -55,6 +55,8 @@ export function Composer({ running, onSend, onStop }: Props) {
   };
 
   const tokens = files.reduce((sum, file) => sum + file.tokens, 0);
+  const blind =
+    engine?.status === 'ready' && !engine.sees_pictures && files.some((file) => file.picture);
   // Some room is needed for the question and the answer.
   const tooLong = engine?.context && tokens > engine.context * 0.8 ? engine.context : null;
 
@@ -81,7 +83,11 @@ export function Composer({ running, onSend, onStop }: Props) {
         <ul className="flex flex-wrap gap-1.5 px-4 pt-3" aria-label="Files to send">
           {files.map((file, index) => (
             <li key={index} className="flex max-w-60 items-center gap-1.5 rounded-lg border bg-bg py-1 pr-1 pl-2.5 text-xs">
-              <FileText className="size-3.5 shrink-0 text-muted" />
+              {file.picture ? (
+                <img src={file.picture} alt="" className="size-8 rounded object-cover" />
+              ) : (
+                <FileText className="size-3.5 shrink-0 text-muted" />
+              )}
               <span className="truncate" title={file.name}>
                 {file.name}
               </span>
@@ -106,6 +112,12 @@ export function Composer({ running, onSend, onStop }: Props) {
           {problem}
         </p>
       )}
+      {blind && (
+        <p role="status" className="px-5 pt-2 text-xs text-warn">
+          The loaded model can't see pictures. In Find models, the ones that can say "pictures" in
+          their details.
+        </p>
+      )}
       {tooLong && (
         <p role="status" className="px-5 pt-2 text-xs text-warn">
           These files are {describeContext(tokens)} long, and the model can look back on{' '}
@@ -117,7 +129,7 @@ export function Composer({ running, onSend, onStop }: Props) {
         <button
           className="btn-icon size-10 shrink-0"
           aria-label="Attach files"
-          title="Attach text, code, PDF or Word files. You can also drop them here."
+          title="Attach pictures, text, code, PDF or Word files. You can also drop them here."
           onClick={() => picker.current?.click()}
         >
           <Paperclip className="size-4.5" />

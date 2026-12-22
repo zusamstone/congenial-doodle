@@ -64,7 +64,7 @@ export interface Message {
     /** How many tokens the conversation took, with this reply. */
     context_used?: number | null;
     /** Files attached to the person's message. */
-    files?: { name: string }[];
+    files?: { name: string; picture?: boolean }[];
   } | null;
   created_at: string;
 }
@@ -77,10 +77,11 @@ export interface ChatSummary {
   created_at: string;
 }
 
-/** A file whose text goes along with a message. */
+/** A file that goes along with a message: its text, or a picture as a data URL. */
 export interface AttachedFile {
   name: string;
-  text: string;
+  text?: string;
+  picture?: string;
   /** Roughly how much of the conversation length it takes. */
   tokens: number;
 }
@@ -107,6 +108,8 @@ export interface EngineState {
   backend: string | null;
   /** Whether the model runs on the processor although this PC has a graphics card. */
   unused_gpu?: boolean;
+  /** Whether the loaded model can look at pictures. */
+  sees_pictures?: boolean;
   /** Why the best engine for this PC can't use its graphics card. */
   problem?: string | null;
 }
@@ -136,6 +139,7 @@ export interface LocalModel extends Estimate {
   quant: string | null;
   size: number;
   params: number | null;
+  pictures?: boolean;
 }
 
 export type HubSort = 'trending' | 'downloads' | 'likes' | 'updated' | 'created';
@@ -149,7 +153,7 @@ export interface HubModel extends Estimate {
   updated_at: string | null;
   created_at: string | null;
   gated: boolean;
-  abilities: ('reasoning' | 'tools')[];
+  abilities: ('reasoning' | 'tools' | 'pictures')[];
   architecture: string | null;
   context_length: number | null;
   params: number | null;

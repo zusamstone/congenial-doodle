@@ -233,7 +233,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         const request = {
           content,
           replace_from: replaceFrom,
-          files: files?.map(({ name, text }) => ({ name, text })),
+          files: files?.map(({ name, text, picture }) => ({ name, text, picture })),
         };
         for await (const event of streamReply(chatId, request, controller.signal)) {
           if (event.type === 'user') {

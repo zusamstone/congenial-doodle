@@ -29,6 +29,7 @@ _NOT_CHAT = {
     "image-to-video", "sentence-similarity", "text-classification", "text-ranking",
     "text-to-audio", "text-to-image", "text-to-speech", "text-to-video", "translation",
 }
+_PROJECTOR = re.compile(r"(^|/)[^/]*mmproj[^/]*\.gguf$", re.IGNORECASE)
 _HELPER = re.compile(r"mmproj|imatrix|(^|/)mtp[-/]|-draft", re.IGNORECASE)
 _REPO_ID = re.compile(r"[A-Za-z0-9][\w.\-]*/[A-Za-z0-9][\w.\-]*")
 _SPLIT = re.compile(r"-(\d{5})-of-(\d{5})\.gguf$", re.IGNORECASE)
@@ -130,6 +131,9 @@ def _abilities(raw: Dict[str, Any]) -> List[str]:
         abilities.append("reasoning")
     if re.search(r"\btools\b|tool_call", template):
         abilities.append("tools")
+    files = [sibling["rfilename"] for sibling in raw.get("siblings") or []]
+    if raw.get("pipeline_tag") == "image-text-to-text" or any(map(_PROJECTOR.search, files)):
+        abilities.append("pictures")
     return abilities
 
 
@@ -198,6 +202,28 @@ async def search(
     return {"models": models, "next_cursor": _next_cursor(response)}
 
 
+def find_projector(siblings: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """
+    The file that lets a model see pictures, if there is one. 16 bits is what most
+    repositories have, and what llama.cpp suggests.
+    """
+    found = [s for s in siblings if _PROJECTOR.search(s["rfilename"]) and s.get("size")]
+    order = {"F16": 0, "BF16": 1, "Q8_0": 2}
+    best = min(
+        found, key=lambda s: (order.get(fit.quant_of(s["rfilename"]) or "", 3), s["size"]),
+        default=None,
+    )
+    return best and _file(best)
+
+
+def _file(sibling: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "path": sibling["rfilename"],
+        "size": sibling.get("size") or 0,
+        "sha256": (sibling.get("lfs") or {}).get("sha256"),
+    }
+
+
 def group_variants(siblings: List[Dict[str, Any]]) -> List[fit.Variant]:
     """Group a repository's files into versions, joining the parts of split models."""
     groups: Dict[str, List[Dict[str, Any]]] = {}
@@ -211,13 +237,7 @@ def group_variants(siblings: List[Dict[str, Any]]) -> List[fit.Variant]:
         split = _SPLIT.search(path)
         key = _SPLIT.sub(".gguf", path)
         expected[key] = int(split.group(2)) if split else 1
-        groups.setdefault(key, []).append(
-            {
-                "path": path,
-                "size": sibling.get("size") or 0,
-                "sha256": (sibling.get("lfs") or {}).get("sha256"),
-            }
-        )
+        groups.setdefault(key, []).append(_file(sibling))
     variants = [
         fit.Variant(
             name=key,
@@ -242,7 +262,11 @@ async def details(
     variants = group_variants(raw.get("siblings") or [])
     # Every version of a model has the same shape, so the smallest file's will do.
     shape = await _fetch_shape(raw["id"], variants[0].files[0]["path"]) if variants else None
+    projector = find_projector(raw.get("siblings") or [])
     for variant in variants:
+        if projector:
+            variant.files.append(projector)
+            variant.size += projector["size"]
         variant.estimate = fit.estimate(variant.size, hardware, params, context, shape)
     best = fit.recommend(variants)
     # The model fits if there is a version worth suggesting. This is what the search

@@ -32,16 +32,25 @@ class Turn:
     id: int
     role: str
     content: str
+    pictures: Tuple[str, ...] = ()  # As data URLs
 
     def message(self) -> Dict[str, str]:
         return {"role": self.role, "content": self.content}
+
+    def message_with_pictures(self) -> Dict[str, Any]:
+        if not self.pictures:
+            return self.message()
+        images = [{"type": "image_url", "image_url": {"url": url}} for url in self.pictures]
+        return {
+            "role": self.role, "content": [*images, {"type": "text", "text": self.content}]
+        }
 
 
 class ChatEngine(Protocol):
     context: Optional[int]
 
     def chat(
-        self, messages: List[Dict[str, str]], sampling: Dict[str, Any]
+        self, messages: List[Dict[str, Any]], sampling: Dict[str, Any]
     ) -> AsyncGenerator[Dict[str, Any], None]: ...
 
 

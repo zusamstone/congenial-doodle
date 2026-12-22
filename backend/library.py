@@ -43,9 +43,16 @@ def estimate(
     return fit.estimate(size, hardware, params, context, shape, gpu_layers, small_cache)
 
 
+def projector_of(path: Path) -> Optional[Path]:
+    """The file beside a model that lets it see pictures, if there is one."""
+    return next(iter(sorted(path.parent.glob("*mmproj*.gguf"))), None)
+
+
 def size_of(path: Path) -> int:
     """The size of a model with all its parts. Raises OSError if one is missing."""
-    return sum(part.stat().st_size for part in _parts(path))
+    projector = projector_of(path)
+    files = [*_parts(path), *([projector] if projector else [])]
+    return sum(file.stat().st_size for file in files)
 
 
 def list_models(
@@ -79,6 +86,7 @@ def list_models(
                 "quant": fit.quant_of(_PART.sub("", path.name)),
                 "size": size,
                 "params": fit.params_from_name(path.stem),
+                "pictures": projector_of(path) is not None,
                 **found.to_dict(),
             }
         )
@@ -97,6 +105,11 @@ def delete(root: Path, path: Path) -> None:
     """Delete a model's files, and the folders that leaves empty."""
     for part in _parts(path):
         part.unlink(missing_ok=True)
+    # What lets the model see pictures is no use without a model.
+    helpers = [file for file in path.parent.glob("*.gguf") if "mmproj" in file.name.lower()]
+    if len(helpers) == len(list(path.parent.glob("*.gguf"))):
+        for helper in helpers:
+            helper.unlink(missing_ok=True)
     for folder in path.parents:
         if folder == root.resolve() or any(folder.iterdir()):
             break

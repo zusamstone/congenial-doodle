@@ -14,6 +14,7 @@ import httpx
 import psutil
 from loguru import logger
 
+import library
 from engine import runtime
 from engine.runtime import EngineError
 from hub import gguf
@@ -80,6 +81,7 @@ class Engine:
         self.error: Optional[str] = None
         self.memory: Optional[Dict[str, int]] = None
         self.unused_gpu = False  # Whether the model runs beside a card it should be on
+        self.sees_pictures = False
         self.received = 0
         self.total = 0
         self._process: Optional["subprocess.Popen[bytes]"] = None
@@ -106,6 +108,7 @@ class Engine:
             "version": installed["version"] if installed else None,
             "backend": installed["backend"] if installed else None,
             "unused_gpu": self.unused_gpu,
+            "sees_pictures": self.status == "ready" and self.sees_pictures,
             "problem": installed.get("problem") if installed else None,
         }
 
@@ -222,7 +225,18 @@ class Engine:
             self.model, self.context, self.gpu_layers = model_id, context, gpu_layers
             self.small_cache = small_cache
             try:
-                await self._start(path, context, gpu_layers, small_cache)
+                projector = library.projector_of(path)
+                try:
+                    await self._start(path, context, gpu_layers, small_cache, projector)
+                except EngineError:
+                    if projector is None:
+                        raise
+                    # It may belong to another model, and the model works without it.
+                    logger.warning("Trying again without {}", projector.name)
+                    await self._stop_process()
+                    projector = None
+                    await self._start(path, context, gpu_layers, small_cache, None)
+                self.sees_pictures = projector is not None
             except EngineError as error:
                 await self._stop()
                 self._fail(str(error))
@@ -241,7 +255,8 @@ class Engine:
             await self._stop()
 
     async def _start(
-        self, path: Path, context: int, gpu_layers: Optional[int], small_cache: bool
+        self, path: Path, context: int, gpu_layers: Optional[int], small_cache: bool,
+        projector: Optional[Path],
     ) -> None:
         installed = runtime.installed()
         if installed is None:
@@ -262,6 +277,8 @@ class Engine:
             # Detailed enough to say how much memory the model took.
             "--verbosity", "4",
         ]
+        if projector:
+            command += ["--mmproj", str(projector)]
         if small_cache:
             command += ["--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]
         if gpu_layers is not None:
@@ -307,7 +324,7 @@ class Engine:
                 await asyncio.sleep(0.25)
         raise EngineError("The model took too long to load.")
 
-    async def _stop(self) -> None:
+    async def _stop_process(self) -> None:
         process, self._process = self._process, None
         if process is not None and process.poll() is None:
             process.terminate()
@@ -317,6 +334,9 @@ class Engine:
                 process.kill()
                 await asyncio.to_thread(process.wait)
         (get_engine_dir() / "server.pid").unlink(missing_ok=True)
+
+    async def _stop(self) -> None:
+        await self._stop_process()
         self.status, self.model, self.context, self.error = "idle", None, None, None
         self.memory = self.gpu_layers = None
         self.unused_gpu = False
@@ -375,7 +395,7 @@ class Engine:
         return response.status_code, response.headers.get("content-type"), content()
 
     async def chat(
-        self, messages: List[Dict[str, str]], sampling: Dict[str, Any]
+        self, messages: List[Dict[str, Any]], sampling: Dict[str, Any]
     ) -> AsyncGenerator[Dict[str, Any], None]:
         """Stream a reply as {thinking}, {text} and {stats} pieces."""
         if self.status != "ready" or not self._running():

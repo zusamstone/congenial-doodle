@@ -18,13 +18,14 @@ export function Thinking({ text, active }: { text: string; active: boolean }) {
 
 interface Props {
   message: Message;
+  chatId: number;
   busy: boolean;
   onEdit: (text: string) => void;
   /** Set on the last reply only. */
   onRegenerate?: () => void;
 }
 
-export function MessageView({ message, busy, onEdit, onRegenerate }: Props) {
+export function MessageView({ message, chatId, busy, onEdit, onRegenerate }: Props) {
   const [copied, setCopied] = useState(false);
   const [draft, setDraft] = useState<string | null>(null);
   const copy = async () => {
@@ -73,7 +74,15 @@ export function MessageView({ message, busy, onEdit, onRegenerate }: Props) {
       <div className="group flex flex-col items-end">
         {message.extra?.files && (
           <ul className="mb-1.5 flex max-w-[80%] flex-wrap justify-end gap-1.5" aria-label="Attached files">
-            {message.extra.files.map((file, index) => (
+            {message.extra.files.map((file, index) => file.picture ? (
+              <li key={index}>
+                <img
+                  className="max-h-60 max-w-full rounded-xl border"
+                  src={`/api/chat/${chatId}/messages/${message.id}/pictures/${index}`}
+                  alt={file.name}
+                />
+              </li>
+            ) : (
               <li key={index} className="flex min-w-0 items-center gap-1.5 rounded-lg border bg-raised px-2.5 py-1 text-xs">
                 <FileText className="size-3.5 shrink-0 text-muted" />
                 <span className="truncate">{file.name}</span>

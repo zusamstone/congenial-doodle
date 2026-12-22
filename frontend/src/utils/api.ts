@@ -1,4 +1,5 @@
 import type { AttachedFile, ReplyEvent } from '@/types';
+import { isPicture, readPicture } from './picture';
 
 export class ApiError extends Error {
   readonly status: number;
@@ -50,6 +51,7 @@ export const api = {
 };
 
 export async function readFile(file: File): Promise<AttachedFile> {
+  if (isPicture(file)) return readPicture(file);
   const query = new URLSearchParams({ name: file.name });
   let response: Response;
   try {
@@ -79,7 +81,7 @@ export async function* readEvents(body: ReadableStream<Uint8Array>): AsyncGenera
 
 export async function* streamReply(
   chatId: number,
-  request: { content?: string; replace_from?: number; files?: { name: string; text: string }[] },
+  request: { content?: string; replace_from?: number; files?: Omit<AttachedFile, 'tokens'>[] },
   signal: AbortSignal,
 ): AsyncGenerator<ReplyEvent> {
   const response = await send('POST', `/chat/${chatId}/reply`, request, signal);

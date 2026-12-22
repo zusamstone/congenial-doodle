@@ -3,13 +3,16 @@ Starts the installed app and uses it for real: searches Hugging Face, sets up
 llama.cpp, downloads a small model and chats with it. Needs an internet connection.
 """
 import asyncio
+import base64
 import json
 import os
 import re
+import struct
 import subprocess
 import sys
 import tempfile
 import time
+import zlib
 from pathlib import Path
 
 import httpx
@@ -19,6 +22,7 @@ ROOT = Path(__file__).resolve().parent.parent
 NAME = "Congenial Doodle"
 URL = "http://127.0.0.1:8000"
 MODEL = "bartowski/SmolLM2-135M-Instruct-GGUF"
+SEEING_MODEL = "ggml-org/SmolVLM-256M-Instruct-GGUF"
 
 
 def start() -> subprocess.Popen[bytes]:
@@ -129,7 +133,7 @@ def check(client: httpx.Client) -> None:
     which = {"model": models[0]["id"]}
     chosen = {
         "context": 4096, "gpu_layers": 0, "temperature": 0.1, "small_cache": True,
-        "thinking": "off", "top_k": 20, "repeat_penalty": 1.1,
+        "thinking": "off", "top_k": 20, "repeat_penalty": 1.1, "max_tokens": 100,
     }
     saved = ok(client.put("/api/models/settings", params=which, json=chosen)).json()
     print("Settings:", saved)
@@ -172,6 +176,51 @@ def check(client: httpx.Client) -> None:
     assert len(ok(client.get(f"/api/chat/{chat['id']}/summaries")).json()) == 1
 
 
+def check_pictures(client: httpx.Client) -> None:
+    """A model that sees pictures comes with the file for that, and can use it."""
+    details = ok(client.get(f"/api/hub/models/{SEEING_MODEL}")).json()
+    assert "pictures" in details["abilities"], details
+    variant = next(v for v in details["variants"] if v["quant"] == "Q8_0")
+    assert len(variant["files"]) == 2, variant
+    wanted = {"repo_id": SEEING_MODEL, "variant": variant["name"]}
+    ok(client.post("/api/hub/downloads", json=wanted))
+    for _ in range(300):
+        downloads = ok(client.get("/api/hub/downloads")).json()
+        download = next(d for d in downloads if d["repo_id"] == SEEING_MODEL)
+        assert download["status"] != "error", download
+        if download["status"] == "done":
+            break
+        time.sleep(1)
+    model = f"{SEEING_MODEL}/{variant['files'][0]['path']}"
+    ok(client.put("/api/models/settings", params={"model": model},
+                  json={"context": 4096, "temperature": 0, "max_tokens": 60}))
+    state = ok(client.post("/api/models/load", json={"model": model})).json()
+    assert state["sees_pictures"], state
+    chat = ok(client.post("/api/chat/", json={})).json()["id"]
+    answers = {}
+    for name, color in (("red", (230, 20, 20)), ("blue", (20, 40, 230))):
+        body = {
+            "content": "What color is this picture? Answer with one word.",
+            "files": [{"name": "square.png", "picture": plain_picture(color)}],
+        }
+        events = ok(client.post(f"/api/chat/{chat}/reply", json=body)).text.splitlines()
+        answers[name] = json.loads(events[-1])["message"]["content"]
+    print("Pictures:", answers)
+    assert all(name in answer.lower() for name, answer in answers.items()), answers
+
+
+def plain_picture(color: tuple[int, int, int], size: int = 128) -> str:
+    """A PNG of one color, as a data URL."""
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        checksum = struct.pack(">I", zlib.crc32(kind + data))
+        return struct.pack(">I", len(data)) + kind + data + checksum
+
+    rows = (b"\0" + bytes(color) * size) * size
+    header = struct.pack(">IIBBBBB", size, size, 8, 2, 0, 0, 0)
+    png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(rows))
+    return "data:image/png;base64," + base64.b64encode(png + chunk(b"IEND", b"")).decode()
+
+
 def check_cuda_engine() -> None:
     """
     Download the engine that a PC with an NVIDIA card gets from today's release, and check
@@ -201,6 +250,7 @@ def main() -> None:
             if sys.platform == "win32":
                 check_window(app)
             check(client)
+            check_pictures(client)
         if sys.platform == "win32":
             check_closing(app)
         print("The app works.")

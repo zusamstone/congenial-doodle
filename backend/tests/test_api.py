@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import json
 from dataclasses import replace
 from typing import Any, AsyncGenerator, Iterator
@@ -29,6 +30,7 @@ class FakeEngine:
         self.unusable = self.unusable_after_check = False
 
     context: int | None = None
+    sees_pictures = False
     last_model: str | None = None
 
     def is_replying(self) -> bool:
@@ -352,7 +354,8 @@ def test_attaches_files_and_keeps_them_when_editing(
     files = [{"name": "notes.txt", "text": "Beans"}]
     sent = reply(client, chat, content="What is it?", files=files)[0]["message"]
     assert sent["content"] == "What is it?"
-    assert sent["extra"]["files"] == [{"name": "notes.txt"}], "The text needn't come back"
+    # The text needn't come back.
+    assert sent["extra"]["files"] == [{"name": "notes.txt", "picture": False}]
     asked = '<file name="notes.txt">\nBeans\n</file>\n\nWhat is it?'
     assert engine.requests[-1][-1]["content"] == asked
 
@@ -362,3 +365,27 @@ def test_attaches_files_and_keeps_them_when_editing(
     first = client.get(f"/api/chat/{chat}/messages").json()[0]["id"]
     reply(client, chat, content="Without", replace_from=first, files=[])
     assert engine.requests[-1][-1]["content"] == "Without"
+
+
+def test_sends_pictures_to_models_that_see_them(client: TestClient, engine: FakeEngine) -> None:
+    data = b"\x89PNG rest"
+    picture = "data:image/png;base64," + base64.b64encode(data).decode()
+    chat = new_chat(client)
+    files = [{"name": "cat.png", "picture": picture}]
+    sent = reply(client, chat, content="What is it?", files=files)[0]["message"]
+    assert sent["extra"]["files"] == [{"name": "cat.png", "picture": True}]
+    # A model that can't see still learns that there was one.
+    assert engine.requests[-1][-1]["content"] == "[Picture: cat.png]\n\nWhat is it?"
+
+    engine.sees_pictures = True
+    reply(client, chat)
+    first, text = engine.requests[-1][-1]["content"]
+    assert first["image_url"]["url"] == picture and text["text"].endswith("What is it?")
+
+    path = f"/api/chat/{chat}/messages/{sent['id']}/pictures/0"
+    shown = client.get(path)
+    assert shown.content == data and shown.headers["content-type"] == "image/png"
+    assert client.get(path.replace("/0", "/1")).status_code == 404
+    for bad in ("data:image/svg+xml;base64,PHN2Zz4=", "https://x.com/a.png", picture + "!"):
+        body = {"content": "Hi", "files": [{"name": "a", "picture": bad}]}
+        assert client.post(f"/api/chat/{chat}/reply", json=body).status_code == 422

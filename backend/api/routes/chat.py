@@ -11,7 +11,7 @@ import anyio
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.responses import StreamingResponse
 from loguru import logger
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import delete, desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.types import Receive, Scope, Send
@@ -56,15 +56,27 @@ class ChatResponse(BaseModel):
 
 
 class AttachedFile(BaseModel):
+    """A file with its text, or a picture as a data URL."""
+
     name: str = Field(min_length=1, max_length=255)
-    text: str = Field(min_length=1, max_length=attachments.MAX_TEXT)
+    text: Optional[str] = Field(None, min_length=1, max_length=attachments.MAX_TEXT)
+    picture: Optional[str] = Field(None, max_length=8_000_000)
+
+    @model_validator(mode="after")
+    def _has_one(self) -> "AttachedFile":
+        if (self.text is None) == (self.picture is None):
+            raise ValueError("A file needs either a text or a picture.")
+        if self.picture:
+            attachments.read_picture(self.picture)
+        return self
 
 
 def _without_file_text(extra: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-    """The interface only shows the names of files, and their text can be long."""
+    """The interface shows the names of files, and fetches pictures when it needs them."""
     if not extra or "files" not in extra:
         return extra
-    return {**extra, "files": [{"name": file["name"]} for file in extra["files"]]}
+    files = [{"name": f["name"], "picture": "picture" in f} for f in extra["files"]]
+    return {**extra, "files": files}
 
 
 class MessageResponse(BaseModel):
@@ -149,6 +161,10 @@ def _describe_summary(summary: Summary) -> SummaryResponse:
     )
 
 
+def _files(message: Message) -> List[Dict[str, str]]:
+    return (message.extra or {}).get("files", [])
+
+
 async def _what_the_model_sees(
     db: AsyncSession, chat_id: int
 ) -> Tuple[Optional[str], List[Turn]]:
@@ -157,9 +173,11 @@ async def _what_the_model_sees(
     newest = summaries[-1] if summaries else None
     until = newest.message_range["end"] if newest else 0
     turns = [
-        Turn(message.id, message.role, attachments.with_files(
-            message.content, (message.extra or {}).get("files", [])
-        ))
+        Turn(
+            message.id, message.role,
+            attachments.with_files(message.content, _files(message)),
+            tuple(file["picture"] for file in _files(message) if "picture" in file),
+        )
         for message in await _get_messages(db, chat_id)
         if message.content and message.id > until
     ]
@@ -234,6 +252,22 @@ async def delete_chat(chat_id: int, db: AsyncSession = Depends(get_db)) -> None:
 async def list_messages(chat_id: int, db: AsyncSession = Depends(get_db)) -> List[Message]:
     await _get_chat(db, chat_id)
     return await _get_messages(db, chat_id)
+
+
+@router.get("/{chat_id}/messages/{message_id}/pictures/{index}")
+async def get_picture(
+    chat_id: int, message_id: int, index: int, db: AsyncSession = Depends(get_db)
+) -> Response:
+    """A picture in a message, counted among all its files."""
+    message = await db.get(Message, message_id)
+    files = _files(message) if message and message.chat_id == chat_id else []
+    if not 0 <= index < len(files) or "picture" not in files[index]:
+        raise HTTPException(404, "Picture not found")
+    kind, data = attachments.read_picture(files[index]["picture"])
+    return Response(
+        data, media_type=kind,
+        headers={"Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff"},
+    )
 
 
 @router.get("/{chat_id}/summaries", response_model=List[SummaryResponse])
@@ -322,7 +356,7 @@ def _prefix(system: str) -> List[Dict[str, str]]:
 
 
 async def _generate(
-    services: Services, history: List[Dict[str, str]], system: str, sampling: Dict[str, Any]
+    services: Services, history: List[Dict[str, Any]], system: str, sampling: Dict[str, Any]
 ) -> AsyncGenerator[Dict[str, Any], None]:
     """
     Stream a reply, dropping the oldest messages if the conversation is too long. Then
@@ -384,6 +418,10 @@ async def _shorten_if_long(
     prefix = _prefix(compaction.system_with(system, earlier))
     messages = prefix + [turn.message() for turn in turns]
     tokens = await services.engine.count_tokens(messages)
+    if services.engine.sees_pictures:
+        pictures = sum(len(turn.pictures) for turn in turns)
+        if tokens + pictures * attachments.PICTURE_TOKENS >= limit:
+            tokens = max(tokens, limit)
     if tokens < limit:
         return
     per_token = max(1.0, sum(len(message["content"]) for message in messages) / tokens)
@@ -456,7 +494,7 @@ async def reply(
     chosen = await load_model_settings(db, services.engine.model or "")
     sampling = chosen.for_reply(settings)
 
-    files = [file.model_dump() for file in request.files or []]
+    files = [file.model_dump(exclude_none=True) for file in request.files or []]
     if request.replace_from is not None:
         replaced = await db.get(Message, request.replace_from)
         if request.files is None and replaced and replaced.chat_id == chat_id:
@@ -527,7 +565,10 @@ async def reply(
                         summary = piece["saved"].text
                         recent = [turn for turn in turns if turn.id > piece["saved"].until]
                     yield _shortening_event(piece)
-            history = [turn.message() for turn in recent]
+            sees = services.engine.sees_pictures
+            history = [
+                turn.message_with_pictures() if sees else turn.message() for turn in recent
+            ]
             instructions = compaction.system_with(system, summary)
             async with aclosing(_generate(services, history, instructions, sampling)) as pieces:
                 async for piece in pieces:
