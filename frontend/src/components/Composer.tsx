@@ -1,21 +1,31 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowUp, FileText, LoaderCircle, Paperclip, Square, X } from 'lucide-react';
 import clsx from 'clsx';
-import { useApp } from '@/state/app';
+import { useApp, type Unsent } from '@/state/app';
 import type { AttachedFile } from '@/types';
 import { errorText, readFile } from '@/utils/api';
 import { describeContext } from '@/utils/format';
 
 interface Props {
   running: boolean;
+  /** Comes back into the field, so that it doesn't have to be written again. */
+  unsent?: Unsent | null;
   onSend: (text: string, files: AttachedFile[]) => void;
   onStop: () => void;
 }
 
-export function Composer({ running, onSend, onStop }: Props) {
+export function Composer({ running, unsent = null, onSend, onStop }: Props) {
   const { engine } = useApp();
-  const [text, setText] = useState('');
-  const [files, setFiles] = useState<AttachedFile[]>([]);
+  const [text, setText] = useState(unsent?.text ?? '');
+  const [files, setFiles] = useState<AttachedFile[]>(unsent?.files ?? []);
+  const [seen, setSeen] = useState(unsent);
+  if (unsent !== seen) {
+    setSeen(unsent);
+    if (unsent && !text && !files.length) {
+      setText(unsent.text);
+      setFiles(unsent.files);
+    }
+  }
   const [reading, setReading] = useState(0);
   const [problem, setProblem] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);

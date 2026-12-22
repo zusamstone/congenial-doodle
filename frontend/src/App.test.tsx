@@ -45,8 +45,10 @@ beforeEach(() => {
     if (url === '/api/models/load' && !String(init?.body).includes('"force":true')) {
       return Promise.resolve(Response.json({ detail: 'It needs 40 GB.' }, { status: 409 }));
     }
+    const path = url.split('?')[0];
+    const answer = RESPONSES[`${init?.method} ${path}`] ?? RESPONSES[path];
     // A stream has one event per line, each with a line end.
-    return Promise.resolve(new Response(`${JSON.stringify(RESPONSES[url.split('?')[0]] ?? {})}\n`));
+    return Promise.resolve(new Response(`${JSON.stringify(answer ?? {})}\n`));
   });
 });
 afterEach(cleanup);
@@ -57,6 +59,17 @@ it('opens on a new chat and points to a first model', async () => {
   expect(screen.getByRole('textbox', { name: 'Message' })).toBeTruthy();
   expect(screen.getByRole('button', { name: 'Send' })).toHaveProperty('disabled', true);
   expect(screen.getByRole('link', { name: 'Find one that suits your PC' })).toBeTruthy();
+});
+
+it('gives a message back when there is no model for it', async () => {
+  RESPONSES['POST /api/chat/'] = { id: 7, title: 'New chat', created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z' };
+  RESPONSES['/api/chat/7/messages'] = [];
+  RESPONSES['/api/chat/7/summaries'] = [];
+  window.history.pushState({}, '', '/');
+  render(<App />);
+  await userEvent.type(screen.getByRole('textbox', { name: 'Message' }), 'A long question{enter}');
+  expect(await screen.findByText(/Download a model first/)).toBeTruthy();
+  expect(screen.getByRole('textbox', { name: 'Message' })).toHaveProperty('value', 'A long question');
 });
 
 it('recommends sizes, hides models that are too big, and sorts', async () => {

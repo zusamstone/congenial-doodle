@@ -12,6 +12,13 @@ export interface LiveReply {
   shortening?: number | null;
 }
 
+/** A message that couldn't be sent, such as when the model didn't load. */
+export interface Unsent {
+  chatId: number;
+  text: string;
+  files: AttachedFile[];
+}
+
 export interface AppState {
   chats: Chat[];
   models: LocalModel[];
@@ -24,6 +31,7 @@ export interface AppState {
   /** Where each chat was shortened for the model. */
   summaries: Record<number, ChatSummary[]>;
   live: LiveReply | null;
+  unsent: Unsent | null;
 
   refreshChats: () => Promise<void>;
   refreshModels: () => Promise<void>;

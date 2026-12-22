@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import type { AttachedFile, Chat, ChatSummary, Download, EngineState, Hardware, LocalModel, Message } from '@/types';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { ApiError, api, errorText, streamReply, streamShortening } from '@/utils/api';
-import { AppContext, type AppState, type LiveReply } from './app';
+import { AppContext, type AppState, type LiveReply, type Unsent } from './app';
 
 const LAST_MODEL = 'last-model';
 const isActive = (download: Download) =>
@@ -18,6 +18,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [messages, setMessages] = useState<Record<number, Message[]>>({});
   const [summaries, setSummaries] = useState<Record<number, ChatSummary[]>>({});
   const [live, setLive] = useState<LiveReply | null>(null);
+  const [unsent, setUnsent] = useState<Unsent | null>(null);
   const [warning, setWarning] = useState<{ text: string; answer: (load: boolean) => void } | null>(null);
   const abort = useRef<AbortController | null>(null);
   /** The chat whose messages a reply is changing right now. */
@@ -262,6 +263,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setLive({ chatId, text: '', thinking: '', error: null, running: true });
       let error: string | null = null;
       let reload = false;
+      let arrived = false;
       const unfinished = continuing ? messages[chatId]?.at(-1) : undefined;
       try {
         await ensureModel();
@@ -273,6 +275,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
         };
         for await (const event of streamReply(chatId, request, controller.signal)) {
           if (event.type === 'user') {
+            arrived = true;
+            setUnsent((message) => (message?.chatId === chatId ? null : message));
             setMessages((all) => {
               let kept = all[chatId] ?? [];
               if (replaceFrom !== undefined) kept = kept.filter((m) => m.id < replaceFrom);
@@ -316,6 +320,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       } finally {
         abort.current = null;
         writing.current = null;
+        if (content && replaceFrom === undefined && !arrived) {
+          setUnsent({ chatId, text: content, files: files ?? [] });
+        }
         if (reload) await openChat(chatId).catch(() => undefined);
         if (controller.signal.aborted || error) {
           // The backend keeps what was written. Give it a moment to save that.
@@ -338,13 +345,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const value = useMemo<AppState>(
     () => ({
-      chats, models, hardware, engine, downloads, offline, messages, summaries, live,
+      chats, models, hardware, engine, downloads, offline, messages, summaries, live, unsent,
       refreshChats, refreshModels, refreshHardware, refreshDownloads, loadModel, unloadModel, installEngine,
       openChat, createChat, updateChat, deleteChat, reply, continueReply,
       editReply, chooseVersion, copyChat, shorten, updateSummary, stop,
     }),
     [
-      chats, models, hardware, engine, downloads, offline, messages, summaries, live,
+      chats, models, hardware, engine, downloads, offline, messages, summaries, live, unsent,
       refreshChats, refreshModels, refreshHardware, refreshDownloads, loadModel, unloadModel, installEngine,
       openChat, createChat, updateChat, deleteChat, reply, continueReply,
       editReply, chooseVersion, copyChat, shorten, updateSummary, stop,
