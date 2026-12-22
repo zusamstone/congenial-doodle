@@ -149,11 +149,17 @@ def run_in_window(webview: Any, backend: Backend) -> None:
     """Show the app in its own window until that is closed."""
     get_logs_dir().mkdir(parents=True, exist_ok=True)
     log = logging.FileHandler(get_logs_dir() / "window.log", mode="w", encoding="utf-8")
-    logging.getLogger("pywebview").addHandler(log)
+    log.setFormatter(logging.Formatter("%(asctime)s %(message)s"))
+    window_log = logging.getLogger("pywebview")
+    window_log.addHandler(log)
+    screen = webview.screens[0]
     window = webview.create_window(
-        NAME, html=SPLASH.format("Starting"), width=1280, height=840, min_size=(480, 520),
-        text_select=True, zoomable=True,
+        NAME, html=SPLASH.format("Starting"), min_size=(480, 520), text_select=True,
+        width=min(1280, screen.width - 60), height=min(840, screen.height - 100),
+        zoomable=True, background_color="#FAF9F7",
     )
+    # The automated test reads this line.
+    window.events.loaded += lambda: window_log.warning("Showing %s", window.get_current_url())
 
     def open_app() -> None:
         if backend.wait_until_ready():
@@ -163,8 +169,12 @@ def run_in_window(webview: Any, backend: Backend) -> None:
                 SPLASH.format(f"{NAME} couldn't start. The reason is in {get_logs_dir()}.")
             )
 
+    # Debug mode is what gives the window a right-click menu, for copy and paste.
+    webview.settings["OPEN_DEVTOOLS_IN_DEBUG"] = False
     # Private mode would forget the theme and the last model every time.
-    webview.start(open_app, private_mode=False, storage_path=str(get_data_dir() / "window"))
+    webview.start(
+        open_app, debug=True, private_mode=False, storage_path=str(get_data_dir() / "window")
+    )
 
 
 def find_edge() -> Optional[str]:
