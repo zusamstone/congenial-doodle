@@ -1,64 +1,68 @@
-import type { ApiError } from '@/types';
+import type { ReplyEvent } from '@/types';
 
-const API_BASE_URL = '/api';
+async function failure(response: Response): Promise<Error> {
+  const body: unknown = await response.json().catch(() => null);
+  const detail = body && typeof body === 'object' && 'detail' in body ? body.detail : null;
+  return new Error(
+    typeof detail === 'string' ? detail : `The request failed (${response.status}).`,
+  );
+}
 
-class ApiClient {
-  private async request<T>(
-    endpoint: string,
-    options: RequestInit = {}
-  ): Promise<T> {
-    const url = `${API_BASE_URL}${endpoint}`;
-    
-    try {
-      const response = await fetch(url, {
-        ...options,
-        headers: {
-          'Content-Type': 'application/json',
-          ...options.headers,
-        },
-      });
-
-      if (!response.ok) {
-        const error: ApiError = await response.json().catch(() => ({
-          message: response.statusText,
-          code: response.status.toString(),
-        }));
-        throw error;
-      }
-
-      return response.json();
-    } catch (error) {
-      if (error instanceof Error) {
-        throw {
-          message: error.message,
-          details: error,
-        } as ApiError;
-      }
-      throw error;
-    }
-  }
-
-  async get<T>(endpoint: string): Promise<T> {
-    return this.request<T>(endpoint, { method: 'GET' });
-  }
-
-  async post<T>(endpoint: string, data?: unknown): Promise<T> {
-    return this.request<T>(endpoint, {
-      method: 'POST',
-      body: data ? JSON.stringify(data) : undefined,
+async function send(method: string, path: string, body?: unknown, signal?: AbortSignal) {
+  let response: Response;
+  try {
+    response = await fetch(`/api${path}`, {
+      method,
+      signal,
+      headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
     });
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    throw new Error("Can't reach AI Studio. Check that its window is still open.");
   }
+  if (!response.ok) throw await failure(response);
+  return response;
+}
 
-  async put<T>(endpoint: string, data?: unknown): Promise<T> {
-    return this.request<T>(endpoint, {
-      method: 'PUT',
-      body: data ? JSON.stringify(data) : undefined,
-    });
-  }
+async function json<T>(method: string, path: string, body?: unknown, signal?: AbortSignal) {
+  const response = await send(method, path, body, signal);
+  return (response.status === 204 ? undefined : await response.json()) as T;
+}
 
-  async delete<T>(endpoint: string): Promise<T> {
-    return this.request<T>(endpoint, { method: 'DELETE' });
+export const api = {
+  get: <T>(path: string, signal?: AbortSignal) => json<T>('GET', path, undefined, signal),
+  post: <T>(path: string, body: unknown = {}) => json<T>('POST', path, body),
+  patch: <T>(path: string, body: unknown) => json<T>('PATCH', path, body),
+  delete: (path: string) => json<void>('DELETE', path),
+};
+
+/** Split a stream of bytes into one parsed event per line. */
+export async function* readEvents(body: ReadableStream<Uint8Array>): AsyncGenerator<ReplyEvent> {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  while (true) {
+    const { done, value } = await reader.read();
+    buffer += done ? decoder.decode() : decoder.decode(value, { stream: true });
+    const lines = buffer.split('\n');
+    buffer = lines.pop() ?? '';
+    for (const line of lines) if (line) yield JSON.parse(line) as ReplyEvent;
+    if (done) return;
   }
 }
 
-export const api = new ApiClient();
+export async function* streamReply(
+  chatId: number,
+  request: { content?: string; replace_from?: number },
+  signal: AbortSignal,
+): AsyncGenerator<ReplyEvent> {
+  const response = await send('POST', `/chat/${chatId}/reply`, request, signal);
+  if (response.body) yield* readEvents(response.body);
+}
+
+/** Model ids and repository names contain slashes, which must stay slashes. */
+export const encodePath = (path: string) => path.split('/').map(encodeURIComponent).join('/');
+
+export const errorText = (error: unknown) =>
+  error instanceof Error ? error.message : 'Something went wrong.';

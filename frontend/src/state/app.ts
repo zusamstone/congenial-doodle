@@ -1,0 +1,45 @@
+import { createContext, useContext } from 'react';
+import type { Chat, Download, EngineState, Hardware, LocalModel, Message } from '@/types';
+
+/** The reply being written, or the one that just failed. */
+export interface LiveReply {
+  chatId: number;
+  text: string;
+  thinking: string;
+  error: string | null;
+  running: boolean;
+}
+
+export interface AppState {
+  chats: Chat[];
+  models: LocalModel[];
+  hardware: Hardware | null;
+  engine: EngineState | null;
+  downloads: Download[];
+  offline: boolean;
+
+  messages: Record<number, Message[]>;
+  live: LiveReply | null;
+
+  refreshModels: () => Promise<void>;
+  refreshDownloads: () => Promise<void>;
+  loadModel: (id: string, context?: number) => Promise<void>;
+  unloadModel: () => Promise<void>;
+  installEngine: () => Promise<void>;
+
+  openChat: (id: number) => Promise<void>;
+  createChat: () => Promise<Chat>;
+  updateChat: (id: number, changes: Partial<Pick<Chat, 'title' | 'pinned'>>) => Promise<void>;
+  deleteChat: (id: number) => Promise<void>;
+  /** Send a message, or write the last reply again when there is no content. */
+  reply: (chatId: number, content?: string, replaceFrom?: number) => Promise<void>;
+  stop: () => void;
+}
+
+export const AppContext = createContext<AppState | null>(null);
+
+export function useApp(): AppState {
+  const state = useContext(AppContext);
+  if (!state) throw new Error('useApp needs an AppProvider');
+  return state;
+}

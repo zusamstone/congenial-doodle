@@ -1,0 +1,119 @@
+export type Fit = 'gpu' | 'partial' | 'cpu' | 'too_big' | 'unknown';
+
+export interface Chat {
+  id: number;
+  title: string;
+  pinned: boolean;
+  model: string | null;
+  system_prompt: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface Message {
+  id: number;
+  role: 'user' | 'assistant';
+  content: string;
+  thinking_content: string | null;
+  tokens: number | null;
+  extra: { model?: string; tokens_per_second?: number | null } | null;
+  created_at: string;
+}
+
+export type ReplyEvent =
+  | { type: 'user'; title: string; message: Message | null }
+  | { type: 'text' | 'thinking'; text: string }
+  | { type: 'done'; message: Message | null }
+  | { type: 'error'; error: string };
+
+export interface EngineState {
+  status: 'idle' | 'installing' | 'loading' | 'ready' | 'error';
+  model: string | null;
+  context: number | null;
+  error: string | null;
+  received: number;
+  total: number;
+  installed: boolean;
+  version: string | null;
+  backend: string | null;
+}
+
+export interface Gpu {
+  name: string;
+  vendor: string;
+  vram_total: number;
+}
+
+export interface Hardware {
+  os: string;
+  cpu_name: string;
+  cpu_cores: number;
+  ram_total: number;
+  unified_memory: boolean;
+  vram_total: number;
+  gpus: Gpu[];
+  guidance: { gpu_params: number; gpu_size: number; max_params: number; max_size: number };
+}
+
+export interface LocalModel {
+  id: string;
+  name: string;
+  quant: string | null;
+  size: number;
+  params: number | null;
+  fit: Fit;
+}
+
+export type HubSort = 'trending' | 'downloads' | 'likes' | 'updated' | 'created';
+
+export interface HubModel {
+  id: string;
+  author: string;
+  name: string;
+  downloads: number;
+  likes: number;
+  updated_at: string | null;
+  created_at: string | null;
+  gated: boolean;
+  abilities: ('reasoning' | 'tools')[];
+  architecture: string | null;
+  context_length: number | null;
+  params: number | null;
+  typical_size: number | null;
+  fit: Fit;
+}
+
+export interface Variant {
+  name: string;
+  quant: string | null;
+  size: number;
+  fit: Fit;
+  files: { path: string }[];
+  recommended: boolean;
+}
+
+export interface HubModelDetails extends HubModel {
+  license: string | null;
+  url: string;
+  variants: Variant[];
+}
+
+export interface Download {
+  id: string;
+  repo_id: string;
+  variant: string;
+  status: 'queued' | 'downloading' | 'verifying' | 'done' | 'error' | 'cancelled';
+  error: string | null;
+  received: number;
+  total: number;
+  speed: number;
+}
+
+export interface Settings {
+  models_dir: string | null;
+  models_path: string;
+  context: number;
+  system_prompt: string;
+  temperature: number;
+  top_p: number;
+}
