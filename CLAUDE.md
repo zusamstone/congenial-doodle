@@ -8,6 +8,22 @@
 
 ---
 
+## Current state (read this first)
+
+**Updated 2026-12-22.** The app was rebuilt around local models. Where the rest of this guide disagrees with this section, this section is right.
+
+- **Running**: `start.bat` runs `backend/launch.py`, which serves the API and the built interface on `127.0.0.1:8000` and opens an Edge app window. Electron isn't used.
+- **Models** run in llama.cpp's official prebuilt `llama-server`, which `backend/engine/runtime.py` downloads and `backend/engine/server.py` runs. Don't bring back `llama-cpp-python`: it has no Windows wheels on PyPI, so installing it needs a C++ compiler.
+- **What fits a PC** is decided only in `backend/hub/fit.py`. The search filter, labels, advice and recommended version must all use it, so they never contradict each other.
+- **The models folder is the list of models** (`backend/library.py`). There is no models table.
+- **Replies** stream as one JSON object per line from `POST /api/chat/{id}/reply`. There is no WebSocket.
+- **Interface**: shared state is in `frontend/src/state`, and colors are CSS variables in `globals.css`.
+- **Dependencies**: `backend/requirements.txt` holds only what the app uses. Everything in it must have Windows wheels.
+- **Checks**: `ruff check .` and `python -m pytest` in `backend`; `npm run lint`, `npm test` and `npm run build` in `frontend`. CI also installs and uses the app on Windows (`scripts/smoke_test.py`).
+- **Not connected**: `electron/`, `backend/embeddings`, `backend/context`, `backend/models`, `api/routes/embeddings.py` and `api/routes/lora.py`.
+
+---
+
 ## Table of Contents
 
 1. [Project Overview](#project-overview)
