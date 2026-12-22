@@ -1,0 +1,62 @@
+"""Hardware, engine and settings routes."""
+import asyncio
+from typing import Any, Dict
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import ValidationError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from database.db import get_db
+from engine.runtime import EngineError
+from hub import fit
+from services import Services, get_services, load_settings, save_settings
+
+router = APIRouter()
+
+
+@router.get("/hardware")
+async def hardware(
+    services: Services = Depends(get_services), db: AsyncSession = Depends(get_db)
+) -> Dict[str, Any]:
+    """The PC's hardware, and the model sizes that suit it."""
+    info = await services.hardware(refresh=True)
+    context = (await load_settings(db)).context
+    return {**info.to_dict(), "guidance": fit.guidance(info, context)}
+
+
+@router.get("/engine")
+async def engine_state(services: Services = Depends(get_services)) -> Dict[str, Any]:
+    """What the engine is doing, and which model is loaded."""
+    return services.engine.state()
+
+
+@router.post("/engine/install")
+async def install_engine(services: Services = Depends(get_services)) -> Dict[str, Any]:
+    """Install llama.cpp, or update it to the newest version."""
+    try:
+        await services.engine.install(await services.hardware())
+    except EngineError as error:
+        raise HTTPException(502, str(error)) from error
+    return services.engine.state()
+
+
+@router.get("/settings")
+async def get_settings(db: AsyncSession = Depends(get_db)) -> Dict[str, Any]:
+    settings = await load_settings(db)
+    return {**settings.model_dump(), "models_path": str(settings.models_path())}
+
+
+@router.patch("/settings")
+async def update_settings(
+    changes: Dict[str, Any], db: AsyncSession = Depends(get_db)
+) -> Dict[str, Any]:
+    try:
+        settings = await save_settings(db, changes)
+        await asyncio.to_thread(settings.models_path().mkdir, parents=True, exist_ok=True)
+    except ValidationError as error:
+        message = error.errors()[0]["msg"].removeprefix("Value error, ")
+        raise HTTPException(422, message) from error
+    except OSError as error:
+        await save_settings(db, {"models_dir": None})
+        raise HTTPException(422, f"That folder can't be used: {error.strerror}") from error
+    return {**settings.model_dump(), "models_path": str(settings.models_path())}

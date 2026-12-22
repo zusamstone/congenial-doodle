@@ -1,0 +1,215 @@
+import asyncio
+import json
+from typing import Any, AsyncGenerator, Iterator
+
+import pytest
+from fastapi.testclient import TestClient
+
+from api.routes.models import memory_warning
+from engine.runtime import EngineError
+from engine.server import ContextFullError
+from hub import fit
+from main import app
+from services import Services, get_services
+from utils.portable_paths import get_models_dir
+
+
+class FakeEngine:
+    """Answers like llama.cpp, without a model."""
+
+    def __init__(self) -> None:
+        self.model = "acme/model.gguf"
+        self.status = "ready"
+        self.requests: list[list[dict[str, str]]] = []
+        self.max_messages = 100
+        self.fail = False
+
+    def state(self) -> dict[str, Any]:
+        return {"status": self.status, "model": self.model}
+
+    async def chat(
+        self, messages: list[dict[str, str]], _sampling: dict[str, Any]
+    ) -> AsyncGenerator[dict[str, Any], None]:
+        self.requests.append(messages)
+        if len(messages) > self.max_messages:
+            raise ContextFullError("too long")
+        yield {"thinking": "Hmm"}
+        yield {"text": "Hello "}
+        if self.fail:
+            raise EngineError("It broke")
+        yield {"text": "there"}
+        yield {"stats": {"tokens": 2, "tokens_per_second": 50.0}}
+
+    async def load(self, model: str, *_: Any) -> None:
+        self.model = model
+
+    def ram_in_use(self) -> int:
+        return 0
+
+    async def unload(self) -> None:
+        pass
+
+
+@pytest.fixture
+def engine() -> FakeEngine:
+    return FakeEngine()
+
+
+@pytest.fixture
+def client(engine: FakeEngine) -> Iterator[TestClient]:
+    services = Services()
+    services.engine = engine  # type: ignore[assignment]
+    app.dependency_overrides[get_services] = lambda: services
+    with TestClient(app, base_url="http://127.0.0.1:8000") as test_client:
+        yield test_client
+    app.dependency_overrides.clear()
+
+
+def reply(client: TestClient, chat: int, **body: Any) -> list[dict[str, Any]]:
+    response = client.post(f"/api/chat/{chat}/reply", json=body)
+    assert response.status_code == 200, response.text
+    return [json.loads(line) for line in response.text.splitlines()]
+
+
+def new_chat(client: TestClient) -> int:
+    return client.post("/api/chat/", json={}).json()["id"]
+
+
+def messages(client: TestClient, chat: int) -> list[tuple[str, str]]:
+    found = client.get(f"/api/chat/{chat}/messages").json()
+    return [(m["role"], m["content"]) for m in found]
+
+
+def test_health(client: TestClient) -> None:
+    assert client.get("/api/health").json()["app"] == "congenial-doodle"
+
+
+def test_streams_and_saves_a_reply(client: TestClient) -> None:
+    chat = new_chat(client)
+    events = reply(client, chat, content="Hi, how are you?")
+    assert [e["type"] for e in events] == ["user", "thinking", "text", "text", "done"]
+    assert events[-1]["message"]["content"] == "Hello there"
+    assert events[-1]["message"]["extra"]["tokens_per_second"] == 50.0
+    assert messages(client, chat) == [("user", "Hi, how are you?"), ("assistant", "Hello there")]
+    [listed] = [c for c in client.get("/api/chat/").json() if c["id"] == chat]
+    assert listed["title"] == "Hi, how are you?" and listed["updated_at"].endswith("Z")
+
+
+def test_regenerates_and_edits(client: TestClient) -> None:
+    chat = new_chat(client)
+    first = reply(client, chat, content="One")[0]["message"]["id"]
+    reply(client, chat, content="Two")
+    reply(client, chat)
+    assert [text for _, text in messages(client, chat)] == [
+        "One", "Hello there", "Two", "Hello there",
+    ]
+    reply(client, chat, content="Changed", replace_from=first)
+    assert messages(client, chat) == [("user", "Changed"), ("assistant", "Hello there")]
+
+
+def test_drops_the_oldest_messages_when_a_chat_is_too_long(
+    client: TestClient, engine: FakeEngine
+) -> None:
+    chat = new_chat(client)
+    reply(client, chat, content="One")
+    engine.max_messages = 1
+    assert reply(client, chat, content="Two")[-1]["type"] == "done"
+    assert engine.requests[-1] == [{"role": "user", "content": "Two"}]
+
+
+def test_keeps_what_was_written_before_a_failure(client: TestClient, engine: FakeEngine) -> None:
+    chat = new_chat(client)
+    engine.fail = True
+    assert reply(client, chat, content="Hi")[-1] == {"type": "error", "error": "It broke"}
+    assert messages(client, chat)[-1] == ("assistant", "Hello ")
+
+
+def test_needs_a_loaded_model(client: TestClient, engine: FakeEngine) -> None:
+    chat = new_chat(client)
+    engine.status = "idle"
+    response = client.post(f"/api/chat/{chat}/reply", json={"content": "Hi"})
+    assert response.status_code == 409
+    assert messages(client, chat) == []
+
+
+def test_renames_pins_and_deletes(client: TestClient) -> None:
+    chat = new_chat(client)
+    reply(client, chat, content="Hi")
+    changed = client.patch(f"/api/chat/{chat}", json={"title": "Plans", "pinned": True}).json()
+    assert (changed["title"], changed["pinned"]) == ("Plans", True)
+    assert client.get("/api/chat/").json()[0]["id"] == chat
+    assert client.delete(f"/api/chat/{chat}").status_code == 204
+    assert client.get(f"/api/chat/{chat}/messages").status_code == 404
+
+
+def test_settings(client: TestClient, engine: FakeEngine) -> None:
+    assert client.patch("/api/system/settings", json={"system_prompt": "Be brief"}).is_success
+    assert client.patch("/api/system/settings", json={"temperature": 9}).status_code == 422
+    bad = client.patch("/api/system/settings", json={"models_dir": "relative"})
+    assert bad.json()["detail"] == "Enter the full path of the folder."
+    assert client.get("/api/system/settings").json()["temperature"] == 0.7
+    reply(client, new_chat(client), content="Hi")
+    assert engine.requests[-1][0] == {"role": "system", "content": "Be brief"}
+
+
+@pytest.mark.parametrize(
+    "headers", [{"Origin": "https://evil.example"}, {"Host": "evil.example"}, {"Origin": "null"}]
+)
+def test_websites_cannot_use_the_api(client: TestClient, headers: dict[str, str]) -> None:
+    assert client.get("/api/chat/", headers=headers).status_code == 403
+
+
+def test_unknown_api_paths_are_not_pages(client: TestClient) -> None:
+    assert client.get("/api/nope").status_code == 404
+
+
+async def test_keeps_a_reply_that_was_stopped_while_sending(client: TestClient) -> None:
+    """Drives the app directly, because the test client can't disconnect midway."""
+    chat = new_chat(client)
+    body = json.dumps({"content": "Hi"}).encode()
+    requests = iter([{"type": "http.request", "body": body, "more_body": False}])
+    disconnected = asyncio.Event()
+
+    async def receive() -> dict[str, Any]:
+        message = next(requests, None)
+        if message is None:
+            await disconnected.wait()
+            return {"type": "http.disconnect"}
+        return message
+
+    async def send(message: dict[str, Any]) -> None:
+        if b"Hello" in message.get("body", b""):
+            disconnected.set()
+            await asyncio.sleep(10)
+
+    path = f"/api/chat/{chat}/reply"
+    headers = [(b"host", b"127.0.0.1"), (b"content-type", b"application/json")]
+    scope = {
+        "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST",
+        "scheme": "http", "path": path, "raw_path": path.encode(), "query_string": b"",
+        "root_path": "", "headers": headers, "server": ("127.0.0.1", 8000), "client": None,
+    }
+    await asyncio.wait_for(app(scope, receive, send), 5)
+    assert messages(client, chat)[-1] == ("assistant", "Hello ")
+
+
+def test_warns_before_loading_a_model_that_does_not_fit(
+    client: TestClient, engine: FakeEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    file = get_models_dir() / "acme" / "big" / "big-8B-Q4_K_M.gguf"
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_bytes(b"GGUF")
+    monkeypatch.setattr("library.size_of", lambda _path: 10**15)
+    body = {"model": "acme/big/big-8B-Q4_K_M.gguf"}
+    refused = client.post("/api/models/load", json=body)
+    assert refused.status_code == 409 and "more than this PC" in refused.json()["detail"]
+    assert client.post("/api/models/load", json={**body, "force": True}).is_success
+    assert engine.model == body["model"]
+
+
+def test_warns_when_other_apps_use_the_memory() -> None:
+    gib = 1024**3
+    split = fit.Estimate(fit.PARTIAL, 7 * gib, 9 * gib, 0.4)
+    assert memory_warning(split, 10 * gib) is None
+    warning = memory_warning(split, 4 * gib)
+    assert warning is not None and "9.0 GB of system memory, and only 4.0 GB" in warning

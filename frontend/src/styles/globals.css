@@ -1,97 +1,142 @@
-@import "tailwindcss";
+@import 'tailwindcss';
+@import 'highlight.js/styles/github-dark-dimmed.css';
 
-@layer base {
-  :root {
-    --background: 0 0% 100%;
-    --foreground: 222.2 84% 4.9%;
+@custom-variant dark (&:where(.dark, .dark *));
 
-    --primary: 221.2 83.2% 53.3%;
-    --primary-foreground: 210 40% 98%;
+:root {
+  --bg: #faf9f7;
+  --panel: #f1efeb;
+  --raised: #ffffff;
+  --hover: #e7e4de;
+  --line: #dedad2;
+  --text: #21201d;
+  --muted: #6b675f;
+  --accent: #b4552f;
+  --on-accent: #ffffff;
+  --good: #1f7a4a;
+  --warn: #94610a;
+  --bad: #b3352b;
+  color-scheme: light;
+}
 
-    --secondary: 210 40% 96.1%;
-    --secondary-foreground: 222.2 47.4% 11.2%;
+.dark {
+  --bg: #232220;
+  --panel: #1b1a19;
+  --raised: #2e2d2a;
+  --hover: #383633;
+  --line: #403e3a;
+  --text: #eeece7;
+  --muted: #a8a399;
+  --accent: #e0835c;
+  --on-accent: #1f1512;
+  --good: #6fcb98;
+  --warn: #e0b355;
+  --bad: #f0897e;
+  color-scheme: dark;
+}
 
-    --accent: 210 40% 96.1%;
-    --accent-foreground: 222.2 47.4% 11.2%;
-
-    --muted: 210 40% 96.1%;
-    --muted-foreground: 215.4 16.3% 46.9%;
-
-    --border: 214.3 31.8% 91.4%;
-    --input: 214.3 31.8% 91.4%;
-    --ring: 221.2 83.2% 53.3%;
-
-    --radius: 0.5rem;
-  }
-
-  .dark {
-    --background: 222.2 84% 4.9%;
-    --foreground: 210 40% 98%;
-
-    --primary: 217.2 91.2% 59.8%;
-    --primary-foreground: 222.2 47.4% 11.2%;
-
-    --secondary: 217.2 32.6% 17.5%;
-    --secondary-foreground: 210 40% 98%;
-
-    --accent: 217.2 32.6% 17.5%;
-    --accent-foreground: 210 40% 98%;
-
-    --muted: 217.2 32.6% 17.5%;
-    --muted-foreground: 215 20.2% 65.1%;
-
-    --border: 217.2 32.6% 17.5%;
-    --input: 217.2 32.6% 17.5%;
-    --ring: 224.3 76.3% 48%;
-  }
+@theme inline {
+  --color-bg: var(--bg);
+  --color-panel: var(--panel);
+  --color-raised: var(--raised);
+  --color-hover: var(--hover);
+  --color-line: var(--line);
+  --color-text: var(--text);
+  --color-muted: var(--muted);
+  --color-accent: var(--accent);
+  --color-on-accent: var(--on-accent);
+  --color-good: var(--good);
+  --color-warn: var(--warn);
+  --color-bad: var(--bad);
+  --font-sans: 'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system, sans-serif;
 }
 
 @layer base {
   * {
-    @apply border-border;
+    border-color: var(--line);
   }
   body {
-    @apply bg-background text-foreground;
-    font-feature-settings: "rlig" 1, "calt" 1;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--font-sans);
+  }
+  button:not(:disabled),
+  select {
+    cursor: pointer;
+  }
+  :focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
   }
 }
 
-@layer utilities {
-  .scrollbar-thin {
-    scrollbar-width: thin;
+@utility btn {
+  @apply inline-flex items-center justify-center gap-2 rounded-lg px-3 py-1.5 text-sm font-medium transition-colors disabled:opacity-50;
+}
+
+@utility btn-primary {
+  @apply btn bg-accent text-on-accent enabled:hover:opacity-90;
+}
+
+@utility btn-plain {
+  @apply btn border bg-raised enabled:hover:bg-hover;
+}
+
+@utility btn-icon {
+  @apply inline-flex size-8 shrink-0 items-center justify-center rounded-lg text-muted transition-colors enabled:hover:bg-hover enabled:hover:text-text disabled:opacity-40;
+}
+
+@utility field {
+  @apply w-full rounded-lg border bg-raised px-3 py-2 text-sm;
+}
+
+@layer components {
+  .markdown {
+    @apply leading-7 break-words;
   }
-  
-  .scrollbar-thin::-webkit-scrollbar {
-    width: 8px;
-    height: 8px;
+  .markdown > * + * {
+    @apply mt-4;
   }
-  
-  .scrollbar-thin::-webkit-scrollbar-track {
-    @apply bg-secondary;
+  .markdown :is(h1, h2, h3, h4) {
+    @apply mt-6 font-semibold;
   }
-  
-  .scrollbar-thin::-webkit-scrollbar-thumb {
-    @apply bg-muted-foreground/30 rounded-md;
+  .markdown h1 {
+    @apply text-xl;
   }
-  
-  .scrollbar-thin::-webkit-scrollbar-thumb:hover {
-    @apply bg-muted-foreground/50;
+  .markdown h2 {
+    @apply text-lg;
+  }
+  .markdown ul {
+    @apply list-disc space-y-1 pl-6;
+  }
+  .markdown ol {
+    @apply list-decimal space-y-1 pl-6;
+  }
+  .markdown a {
+    @apply text-accent underline;
+  }
+  .markdown blockquote {
+    @apply border-l-2 pl-4 text-muted;
+  }
+  .markdown :not(pre) > code {
+    @apply rounded bg-hover px-1 py-0.5 font-mono text-[0.875em];
+  }
+  .markdown pre code {
+    @apply block overflow-x-auto p-4 font-mono text-[0.8125rem] leading-6;
+  }
+  .markdown table {
+    @apply block w-full overflow-x-auto border-collapse text-sm;
+  }
+  .markdown :is(th, td) {
+    @apply border px-3 py-1.5 text-left;
   }
 }
 
-@theme {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --color-primary: var(--primary);
-  --color-primary-foreground: var(--primary-foreground);
-  --color-secondary: var(--secondary);
-  --color-secondary-foreground: var(--secondary-foreground);
-  --color-accent: var(--accent);
-  --color-accent-foreground: var(--accent-foreground);
-  --color-muted: var(--muted);
-  --color-muted-foreground: var(--muted-foreground);
-  --color-border: var(--border);
-  --color-input: var(--input);
-  --color-ring: var(--ring);
-  --radius: var(--radius);
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
 }

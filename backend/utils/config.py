@@ -2,11 +2,29 @@
 Configuration management
 Loads settings from environment variables and config files
 """
+import os
+import sys
 from pathlib import Path
 from typing import Optional
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
-from loguru import logger
+
+APP_FOLDER = "Congenial Doodle"
+
+
+def is_packaged() -> bool:
+    """
+    Whether this is the installed Windows program rather than the source code
+    """
+    return bool(getattr(sys, "frozen", False))
+
+
+def get_user_dir() -> Path:
+    """
+    The folder where the installed program keeps the person's data
+    """
+    base = os.environ.get("LOCALAPPDATA")
+    return (Path(base) if base else Path.home() / "AppData" / "Local") / APP_FOLDER
 
 
 class Settings(BaseSettings):
@@ -15,14 +33,18 @@ class Settings(BaseSettings):
     Loads from environment variables and .env file
     """
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=(
+            get_user_dir() / ".env" if is_packaged()
+            else Path(__file__).resolve().parent.parent / ".env"
+        ),
         env_file_encoding="utf-8",
         case_sensitive=False,
+        extra="ignore",
     )
     
     # Application
-    APP_NAME: str = "AI Studio"
-    VERSION: str = "0.1.0"
+    APP_NAME: str = "Congenial Doodle"
+    VERSION: str = "0.3.0"
     DEBUG: bool = False
     
     # Server
@@ -61,13 +83,14 @@ class Settings(BaseSettings):
     OPENAI_API_KEY: Optional[str] = None
     ANTHROPIC_API_KEY: Optional[str] = None
     GOOGLE_API_KEY: Optional[str] = None
+    GITHUB_TOKEN: Optional[str] = None  # Raises GitHub's rate limit. Automated tests use it
+    HF_TOKEN: Optional[str] = None  # Only for models that need a Hugging Face login
     
     # Security
     ENCRYPTION_KEY: Optional[str] = None  # For encrypting API keys
     
     # Logging
     LOG_LEVEL: str = "INFO"
-    LOG_FILE: Optional[str] = "./data/logs/ai_studio.log"
 
 
 # Global settings instance
@@ -80,41 +103,3 @@ def get_settings() -> Settings:
     """
     return settings
 
-
-def load_config(config_path: Optional[Path] = None) -> dict:
-    """
-    Load configuration from JSON/YAML config file
-    TODO: Implement config file loading
-    """
-    if config_path is None:
-        config_path = Path("./config/settings.json")
-    
-    if not config_path.exists():
-        logger.warning(f"Config file not found: {config_path}")
-        return {}
-    
-    # TODO: Load and parse config file
-    # TODO: Merge with environment variables
-    # TODO: Validate configuration
-    
-    return {}
-
-
-def save_config(config: dict, config_path: Optional[Path] = None) -> None:
-    """
-    Save configuration to file
-    TODO: Implement config file saving
-    """
-    # TODO: Validate config
-    # TODO: Write to file
-    # TODO: Create backup
-
-
-# Configure logging
-logger.add(
-    settings.LOG_FILE if settings.LOG_FILE else "ai_studio.log",
-    rotation="10 MB",
-    retention="7 days",
-    level=settings.LOG_LEVEL,
-    format="{time:YYYY-MM-DD HH:mm:ss} | {level: <8} | {name}:{function}:{line} - {message}",
-)

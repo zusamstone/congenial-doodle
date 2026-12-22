@@ -1,0 +1,14 @@
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.ruff]
+line-length = 100
+# Not connected to the app yet, so not held to the same rules.
+extend-exclude = ["embeddings", "context", "models", "api/routes/embeddings.py", "api/routes/lora.py"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP006", "ASYNC"]
+ignore = ["B008", "UP006", "ASYNC109", "ASYNC240"]

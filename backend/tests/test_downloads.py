@@ -1,0 +1,126 @@
+import asyncio
+import hashlib
+from pathlib import Path
+from typing import Any, Callable
+
+import httpx
+import pytest
+
+import library
+from hub import client
+from hub.downloads import DownloadError, DownloadManager, safe_target
+from utils.hardware_detection import HardwareInfo
+
+DATA = bytes(range(256)) * 40
+Handler = Callable[[httpx.Request], httpx.Response]
+
+
+def serve(monkeypatch: pytest.MonkeyPatch, handler: Handler) -> None:
+    def make(**_: Any) -> httpx.AsyncClient:
+        return httpx.AsyncClient(transport=httpx.MockTransport(handler), follow_redirects=True)
+
+    monkeypatch.setattr(client, "http_client", make)
+    monkeypatch.setattr(client, "_cache", {})
+
+
+def ranged(request: httpx.Request) -> httpx.Response:
+    start = request.headers.get("range")
+    if start:
+        return httpx.Response(206, content=DATA[int(start[6:-1]) :])
+    return httpx.Response(200, content=DATA)
+
+
+def files(sha256: str | None = None) -> list[dict[str, Any]]:
+    sha256 = sha256 or hashlib.sha256(DATA).hexdigest()
+    return [{"path": "model-Q4_K_M.gguf", "size": len(DATA), "sha256": sha256}]
+
+
+async def run(root: Path, wanted: list[dict[str, Any]]) -> dict[str, Any]:
+    manager = DownloadManager()
+    download = manager.start("acme/model", "model-Q4_K_M.gguf", wanted, root)
+    assert download.task is not None
+    await asyncio.wait_for(download.task, 10)
+    return download.to_dict()
+
+
+async def test_downloads_into_the_library(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, laptop: HardwareInfo
+) -> None:
+    serve(monkeypatch, ranged)
+    result = await run(tmp_path, files())
+    assert (result["status"], result["received"]) == ("done", len(DATA))
+    assert [m["id"] for m in library.list_models(tmp_path, laptop)] == [
+        "acme/model/model-Q4_K_M.gguf"
+    ]
+
+
+async def test_resumes_a_partial_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    asked = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        asked.append(request.headers.get("range"))
+        return ranged(request)
+
+    serve(monkeypatch, handler)
+    part = tmp_path / "acme/model/model-Q4_K_M.gguf.part"
+    part.parent.mkdir(parents=True)
+    part.write_bytes(DATA[:1000])
+    assert (await run(tmp_path, files()))["status"] == "done"
+    assert asked == ["bytes=1000-"]
+    assert part.with_suffix("").read_bytes() == DATA
+
+
+async def test_rejects_a_damaged_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    serve(monkeypatch, ranged)
+    result = await run(tmp_path, files(sha256="0" * 64))
+    assert result["status"] == "error" and "damaged" in result["error"]
+    assert not list(tmp_path.rglob("*.gguf*"))
+
+
+async def test_explains_gated_models(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    serve(monkeypatch, lambda _: httpx.Response(401))
+    result = await run(tmp_path, files())
+    assert result["status"] == "error" and "HF_TOKEN" in result["error"]
+
+
+def test_refuses_paths_outside_the_models_folder(tmp_path: Path) -> None:
+    with pytest.raises(DownloadError):
+        safe_target(tmp_path, "acme/model", "../../../evil.gguf")
+    assert library.resolve(tmp_path / "models", "../secret.gguf") is None
+
+
+def test_deletes_a_model_and_its_empty_folders(tmp_path: Path) -> None:
+    folder = tmp_path / "acme/model"
+    folder.mkdir(parents=True)
+    for number in (1, 2):
+        (folder / f"m-0000{number}-of-00002.gguf").write_bytes(b"x")
+    path = library.resolve(tmp_path, "acme/model/m-00001-of-00002.gguf")
+    assert path is not None
+    library.delete(tmp_path, path)
+    assert tmp_path.exists() and not list(tmp_path.iterdir())
+
+
+async def test_search_sends_the_sort_and_reads_the_next_page(
+    monkeypatch: pytest.MonkeyPatch, laptop: HardwareInfo
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.params["sort"] == "downloads"
+        assert request.url.params["filter"] == "gguf"
+        link = '<https://huggingface.co/api/models?cursor=abc%3D&limit=30>; rel="next"'
+        models = [
+            {"id": "acme/Tiny-8B-GGUF", "downloads": 5, "gguf": {
+                "total": 8_000_000_000, "chat_template": "{{ tools }}<think>"}},
+            {"id": "acme/Huge-400B-GGUF", "downloads": 4},
+            {"id": "acme/pictures", "pipeline_tag": "text-to-image"},
+            {"id": "acme/embedder", "gguf": {"total": 5}},
+        ]
+        return httpx.Response(200, json=models, headers={"Link": link})
+
+    serve(monkeypatch, handler)
+    page = await client.search(laptop, "tiny", "downloads")
+    assert [(m["name"], m["fit"]) for m in page["models"]] == [
+        ("Tiny-8B-GGUF", "gpu"),
+        ("Huge-400B-GGUF", "too_big"),
+    ]
+    assert page["models"][0]["abilities"] == ["reasoning", "tools"]
+    assert page["next_cursor"] == "abc="

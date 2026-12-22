@@ -1,0 +1,3 @@
+-r requirements.txt
+# Used by packaging/build.py to make the Windows program.
+pyinstaller>=6.22,<7

@@ -1,0 +1,239 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import type { Chat, Download, EngineState, Hardware, LocalModel, Message } from '@/types';
+import { ConfirmDialog } from '@/components/ConfirmDialog';
+import { ApiError, api, errorText, streamReply } from '@/utils/api';
+import { AppContext, type AppState, type LiveReply } from './app';
+
+const LAST_MODEL = 'last-model';
+const isActive = (download: Download) =>
+  ['queued', 'downloading', 'verifying'].includes(download.status);
+
+export function AppProvider({ children }: { children: ReactNode }) {
+  const [chats, setChats] = useState<Chat[]>([]);
+  const [models, setModels] = useState<LocalModel[]>([]);
+  const [hardware, setHardware] = useState<Hardware | null>(null);
+  const [engine, setEngine] = useState<EngineState | null>(null);
+  const [downloads, setDownloads] = useState<Download[]>([]);
+  const [offline, setOffline] = useState(false);
+  const [messages, setMessages] = useState<Record<number, Message[]>>({});
+  const [live, setLive] = useState<LiveReply | null>(null);
+  const [warning, setWarning] = useState<{ text: string; answer: (load: boolean) => void } | null>(null);
+  const abort = useRef<AbortController | null>(null);
+
+  const refreshModels = useCallback(
+    async () => setModels(await api.get<LocalModel[]>('/models/')),
+    [],
+  );
+  const refreshHardware = useCallback(
+    async () => setHardware(await api.get<Hardware>('/system/hardware')),
+    [],
+  );
+  const refreshChats = useCallback(async () => setChats(await api.get<Chat[]>('/chat/')), []);
+  const refreshDownloads = useCallback(async () => {
+    const next = await api.get<Download[]>('/hub/downloads');
+    setDownloads(next);
+  }, []);
+
+  // Everything that only needs loading once, retried until the backend answers.
+  useEffect(() => {
+    let timer: number | undefined;
+    let cancelled = false;
+    const start = async () => {
+      try {
+        await Promise.all([refreshChats(), refreshModels(), refreshDownloads()]);
+        await refreshHardware();
+      } catch {
+        if (!cancelled) timer = window.setTimeout(start, 1500);
+      }
+    };
+    void start();
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [refreshChats, refreshModels, refreshDownloads, refreshHardware]);
+
+  // Follow the engine closely while it is busy, and loosely otherwise.
+  const busy = engine?.status === 'installing' || engine?.status === 'loading';
+  useEffect(() => {
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const state = await api.get<EngineState>('/system/engine');
+        if (cancelled) return;
+        setEngine(state);
+        setOffline(false);
+      } catch {
+        if (!cancelled) setOffline(true);
+      }
+    };
+    void poll();
+    const timer = window.setInterval(poll, busy ? 700 : 4000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [busy]);
+
+  const downloading = downloads.some(isActive);
+  useEffect(() => {
+    if (!downloading) return;
+    const timer = window.setInterval(() => {
+      refreshDownloads().catch(() => undefined);
+    }, 1000);
+    return () => {
+      window.clearInterval(timer);
+      // The last download just ended, so its model may be new.
+      refreshModels().catch(() => undefined);
+    };
+  }, [downloading, refreshDownloads, refreshModels]);
+
+  const loadModel = useCallback(async (id: string, context?: number) => {
+    setEngine((state) => state && { ...state, status: 'loading', model: id, error: null });
+    const load = (force: boolean) =>
+      api.post<EngineState>('/models/load', { model: id, context, force });
+    try {
+      const loaded = await load(false).catch(async (error: unknown) => {
+        if (!(error instanceof ApiError && error.status === 409)) throw error;
+        // It doesn't seem to fit. The estimate can be wrong, so let the person decide.
+        const anyway = await new Promise<boolean>((answer) =>
+          setWarning({ text: error.message, answer }),
+        );
+        setWarning(null);
+        if (!anyway) throw error;
+        return load(true);
+      });
+      setEngine(loaded);
+      localStorage.setItem(LAST_MODEL, id);
+    } catch (error) {
+      setEngine(await api.get<EngineState>('/system/engine').catch(() => null));
+      throw error;
+    }
+  }, []);
+
+  const unloadModel = useCallback(
+    async () => setEngine(await api.post<EngineState>('/models/unload')),
+    [],
+  );
+
+  const installEngine = useCallback(async () => {
+    setEngine((state) => state && { ...state, status: 'installing', error: null });
+    try {
+      setEngine(await api.post<EngineState>('/system/engine/install'));
+    } catch (error) {
+      setEngine(await api.get<EngineState>('/system/engine').catch(() => null));
+      throw error;
+    }
+  }, []);
+
+  const openChat = useCallback(async (id: number) => {
+    const loaded = await api.get<Message[]>(`/chat/${id}/messages`);
+    setMessages((all) => ({ ...all, [id]: loaded }));
+  }, []);
+
+  const createChat = useCallback(async () => {
+    const chat = await api.post<Chat>('/chat/');
+    setMessages((all) => ({ ...all, [chat.id]: [] }));
+    setChats((all) => [chat, ...all]);
+    return chat;
+  }, []);
+
+  const updateChat = useCallback<AppState['updateChat']>(
+    async (id, changes) => {
+      await api.patch<Chat>(`/chat/${id}`, changes);
+      await refreshChats();
+    },
+    [refreshChats],
+  );
+
+  const stop = useCallback(() => abort.current?.abort(), []);
+
+  const deleteChat = useCallback(
+    async (id: number) => {
+      if (live?.chatId === id) stop();
+      await api.delete(`/chat/${id}`);
+      setChats((all) => all.filter((chat) => chat.id !== id));
+    },
+    [live?.chatId, stop],
+  );
+
+  const reply = useCallback<AppState['reply']>(
+    async (chatId, content, replaceFrom) => {
+      if (abort.current) return;
+      const controller = new AbortController();
+      abort.current = controller;
+      const append = (message: Message) =>
+        setMessages((all) => ({ ...all, [chatId]: [...(all[chatId] ?? []), message] }));
+      setLive({ chatId, text: '', thinking: '', error: null, running: true });
+      let error: string | null = null;
+      try {
+        // Bring back the model from last time, so reopening the app just works.
+        if (engine?.status !== 'ready') {
+          const last = localStorage.getItem(LAST_MODEL);
+          const model = models.find((m) => m.id === last) ?? models[0];
+          if (!model) throw new Error('Download a model first. Open Find models to choose one.');
+          await loadModel(model.id);
+        }
+        const request = { content, replace_from: replaceFrom };
+        for await (const event of streamReply(chatId, request, controller.signal)) {
+          if (event.type === 'user') {
+            setMessages((all) => {
+              let kept = all[chatId] ?? [];
+              if (replaceFrom !== undefined) kept = kept.filter((m) => m.id < replaceFrom);
+              if (!event.message) {
+                while (kept.at(-1)?.role === 'assistant') kept = kept.slice(0, -1);
+              }
+              return { ...all, [chatId]: event.message ? [...kept, event.message] : kept };
+            });
+            refreshChats().catch(() => undefined);
+          } else if (event.type === 'done') {
+            if (event.message) append(event.message);
+          } else if (event.type === 'error') {
+            error = event.error;
+          } else {
+            const key = event.type;
+            setLive((state) => state && { ...state, [key]: state[key] + event.text });
+          }
+        }
+      } catch (caught) {
+        if (!controller.signal.aborted) error = errorText(caught);
+      } finally {
+        abort.current = null;
+        if (controller.signal.aborted || error) {
+          // The backend keeps what was written. Give it a moment to save that.
+          await new Promise((resolve) => setTimeout(resolve, 250));
+          await openChat(chatId).catch(() => undefined);
+        }
+        setLive(error ? { chatId, text: '', thinking: '', error, running: false } : null);
+      }
+    },
+    [engine?.status, loadModel, models, openChat, refreshChats],
+  );
+
+  const value = useMemo<AppState>(
+    () => ({
+      chats, models, hardware, engine, downloads, offline, messages, live,
+      refreshModels, refreshHardware, refreshDownloads, loadModel, unloadModel, installEngine,
+      openChat, createChat, updateChat, deleteChat, reply, stop,
+    }),
+    [
+      chats, models, hardware, engine, downloads, offline, messages, live,
+      refreshModels, refreshHardware, refreshDownloads, loadModel, unloadModel, installEngine,
+      openChat, createChat, updateChat, deleteChat, reply, stop,
+    ],
+  );
+  return (
+    <AppContext.Provider value={value}>
+      {children}
+      {warning && (
+        <ConfirmDialog
+          title="Load this model?"
+          message={warning.text}
+          confirm="Load anyway"
+          onConfirm={() => warning.answer(true)}
+          onCancel={() => warning.answer(false)}
+        />
+      )}
+    </AppContext.Provider>
+  );
+}

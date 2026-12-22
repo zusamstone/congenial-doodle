@@ -1,201 +1,66 @@
-# AI Studio
+<img src="packaging/icon.svg" width="96" alt="">
 
-<div align="center">
-  <h3>A Powerful, Local-First AI Chat Application</h3>
-  <p>Privacy-focused desktop application with support for local models and cloud APIs</p>
-</div>
+# Congenial Doodle
 
-## 🚀 Features
+Chat with AI models that run on your own PC. Nothing you type leaves it.
 
-- **🎨 Beautiful Chat Interface**: LM Studio-style dark theme with sidebar navigation
-- **🤖 Multi-Model Support**: Local models (llama.cpp) and cloud APIs (OpenAI, Anthropic, Google, Ollama)
-- **📚 System Prompts Library**: Pre-configured personas and instructions for different use cases
-- **🧠 Smart Context Management**: 4 strategies including summarization, rolling window, and periodic summaries
-- **📖 RAG (Retrieval Augmented Generation)**: Upload documents and chat with your knowledge base
-- **🎯 LoRA Support**: Load and manage multiple LoRAs for fine-tuned local models
-- **🎛️ Advanced Guidance**: System prompt integration, CFG, and logit bias
-- **👥 User Experience Modes**: General, Power User, and Developer modes with appropriate controls
-- **🤔 Thinking Models**: Special support for reasoning models (o1, o3, DeepSeek R1)
-- **📊 Resource Monitoring**: Real-time CPU/GPU/RAM/VRAM tracking
-- **💾 Portable by Default**: All data in app directory, easy to move between computers
-- **🔒 Privacy First**: No telemetry, offline-capable, local processing
+- **Chat** with streamed replies, visible thinking, editing, retrying, and saved chats
+- **Find models** on Hugging Face, sorted by trend, downloads, likes or date
+- **Know what fits**: the app reads your graphics card and memory, labels every model, and picks the version that suits your PC
+- **Download** with progress, resume and checksum checks
 
-## 📋 Table of Contents
+It runs models with [llama.cpp](https://github.com/ggml-org/llama.cpp), which the app downloads ready-made for your graphics card. No compiler is needed.
 
-- [Quick Start](#quick-start)
-- [Installation](#installation)
-- [Building from Source](#building-from-source)
-- [Technology Stack](#technology-stack)
-- [Documentation](#documentation)
-- [Project Structure](#project-structure)
-- [Screenshots](#screenshots)
-- [Contributing](#contributing)
-- [License](#license)
+## Install on Windows
 
-## 🎯 Quick Start
+1. Download `Congenial-Doodle-Setup.exe` from [Releases](https://github.com/zusamstone/congenial-doodle/releases) and open it. It doesn't need an administrator.
+2. Open **Congenial Doodle** from the Start menu.
+3. Open **Find models**, download one marked *Suggested for this PC*, and start chatting.
 
-### Prerequisites
+Windows may say it protected your PC, because the program isn't signed with a paid certificate. Choose **More info**, then **Run anyway**.
 
-- **Node.js** 18+ and npm 9+
-- **Python** 3.11+
-- **Git**
+To update, install the newer version over the old one. With an NVIDIA card, keep its driver up to date, because the fastest engine builds need a recent one.
 
-### Installation
+## Where things are
 
-1. **Clone the repository**
-   ```bash
-   git clone https://github.com/zusamstone/congenial-doodle.git
-   cd congenial-doodle
-   ```
+Everything is in `%LOCALAPPDATA%\Congenial Doodle\data`. Updating or uninstalling the app leaves it alone, so delete that folder yourself to remove your chats and models.
 
-2. **Install dependencies**
-   ```bash
-   npm run install-all
-   ```
+| What | Where |
+| --- | --- |
+| Chats and settings | `database` |
+| Models | `models`, or the folder you choose in Settings. An LM Studio models folder works |
+| Logs | `logs` |
 
-3. **Run the application**
-   ```bash
-   npm run dev
-   ```
+Models that need a Hugging Face login also need a line `HF_TOKEN=...` in `%LOCALAPPDATA%\Congenial Doodle\.env`.
 
-   This will start:
-   - Frontend (React + Vite) on `http://localhost:5173`
-   - Backend (FastAPI) on `http://localhost:8000`
-   - Electron desktop application
+## Develop
 
-## 🔧 Building from Source
-
-### Development Build
+Run from source, the app keeps its data in `data/` and its settings in `backend/.env`. macOS and Linux work this way too, but only Windows has an installer and is tested automatically.
 
 ```bash
-# Install dependencies
+python -m venv .venv && . .venv/bin/activate
 npm run install-all
-
-# Run in development mode
-npm run dev
+npm run dev        # Interface on http://localhost:5173, API on http://127.0.0.1:8000
+npm test
+npm run lint
+npm run build && npm start
 ```
 
-### Production Build
+To build the installer, use Windows with [Inno Setup 6](https://jrsoftware.org/isdl.php), run `pip install -r backend/requirements-build.txt` and then `python packaging/build.py`. Every pull request builds one too, under the CI run's artifacts. Pushing a tag such as `v0.3.0` publishes it as a release.
 
-```bash
-# Build frontend and backend
-npm run build
+| Folder | Contents |
+| --- | --- |
+| `backend/engine` | Installs llama.cpp and runs its server |
+| `backend/hub` | Model search, downloads, and the estimate of what fits (`fit.py`) |
+| `backend/api/routes` | The API |
+| `frontend/src` | The interface |
+| `packaging` | The Windows program, its installer and the icon |
+| `scripts/smoke_test.py` | Uses the installed app for real, on Windows, for every pull request |
 
-# Package for your platform
-npm run package:win    # Windows portable
-npm run package:mac    # macOS .app
-npm run package:linux  # Linux AppImage
-npm run package:all    # All platforms
-```
+## Not connected yet
 
-### Platform-Specific Notes
+`electron/`, `backend/embeddings`, `backend/context` and `backend/models` hold earlier work that the app doesn't use. `FEATURES.md`, `ROADMAP.md`, `ARCHITECTURE.md`, `PROJECT_STATUS.md`, `BACKEND_SETUP_STATUS.md` and `docs/` describe the original plan, not what exists.
 
-**Windows**:
-- Portable .exe file, no installation required
-- All data stored in app directory
+## License
 
-**macOS**:
-- .app bundle, drag to Applications
-- Sign and notarize for distribution (see docs)
-
-**Linux**:
-- AppImage for maximum compatibility
-- Or build .deb/.rpm packages
-
-## 🛠️ Technology Stack
-
-### Frontend
-- **React 18** - UI framework
-- **TypeScript** - Type safety
-- **Vite** - Build tool and dev server
-- **TailwindCSS** - Styling
-- **React Markdown** - Message rendering
-- **Monaco Editor** - Code display
-
-### Desktop
-- **Electron** - Cross-platform desktop framework
-- **electron-builder** - Packaging and distribution
-
-### Backend
-- **Python 3.11+** - Backend language
-- **FastAPI** - REST API framework
-- **llama-cpp-python** - Local model inference
-- **ChromaDB** - Vector database for embeddings
-- **SQLite** - Metadata and chat history
-- **SQLAlchemy** - Database ORM
-
-### AI/ML
-- **llama.cpp** - Efficient local inference
-- **sentence-transformers** - Embeddings
-- **tiktoken** - Token counting
-- **OpenAI SDK** - Cloud API integration
-- **Anthropic SDK** - Claude API integration
-
-## 📚 Documentation
-
-- **[FEATURES.md](docs/FEATURES.md)** - Complete feature documentation
-- **[ARCHITECTURE.md](docs/ARCHITECTURE.md)** - System architecture and design
-- **[ROADMAP.md](docs/ROADMAP.md)** - Development roadmap and phases
-- **[USER_GUIDE.md](docs/USER_GUIDE.md)** - End-user guide
-- **[DEVELOPER_GUIDE.md](docs/DEVELOPER_GUIDE.md)** - Development setup and contributing
-- **[API.md](docs/API.md)** - Backend API documentation
-- **[CONTEXT_MANAGEMENT.md](docs/CONTEXT_MANAGEMENT.md)** - Context strategies deep dive
-- **[RAG_SETUP.md](docs/RAG_SETUP.md)** - Setting up knowledge bases
-- **[CONTRIBUTING.md](docs/CONTRIBUTING.md)** - How to contribute
-
-## 📁 Project Structure
-
-```
-congenial-doodle/
-├── electron/          # Electron main process and build config
-├── frontend/          # React + TypeScript UI
-├── backend/           # Python FastAPI server
-├── config/            # Default configurations
-├── docs/              # Documentation
-├── data/              # Runtime data (gitignored)
-│   ├── models/        # Downloaded models
-│   ├── loras/         # LoRA adapters
-│   ├── vector_store/  # ChromaDB data
-│   ├── database/      # SQLite databases
-│   ├── uploads/       # User uploaded files
-│   └── chats/         # Exported chats
-└── package.json       # Root workspace config
-```
-
-## 🎨 Screenshots
-
-*Coming soon - screenshots will be added as features are implemented*
-
-## 🤝 Contributing
-
-We welcome contributions! Please see [CONTRIBUTING.md](docs/CONTRIBUTING.md) for details.
-
-### Development Setup
-
-1. Fork the repository
-2. Create a feature branch
-3. Make your changes
-4. Run tests: `npm run test`
-5. Submit a pull request
-
-## 📝 License
-
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
-
-## 🙏 Acknowledgments
-
-- **llama.cpp** - For efficient local inference
-- **LM Studio** - UI inspiration
-- **FastAPI** - Excellent Python web framework
-- **Electron** - Cross-platform desktop capabilities
-- All the open-source AI/ML libraries that make this possible
-
-## 🔗 Links
-
-- [GitHub Repository](https://github.com/zusamstone/congenial-doodle)
-- [Issue Tracker](https://github.com/zusamstone/congenial-doodle/issues)
-- [Discussions](https://github.com/zusamstone/congenial-doodle/discussions)
-
-## ⭐ Support
-
-If you find this project useful, please consider giving it a star on GitHub!
+MIT

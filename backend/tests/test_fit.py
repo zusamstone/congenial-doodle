@@ -1,0 +1,138 @@
+from dataclasses import replace
+
+import pytest
+
+from hub import fit
+from hub.client import _params, group_variants
+from hub.gguf import Shape
+from utils.hardware_detection import GPUInfo, HardwareInfo
+
+
+def variants(hardware: HardwareInfo, params: float, sizes: dict[str, float]) -> list[fit.Variant]:
+    return [
+        fit.Variant(q, q, int(gb * 1e9), [], fit.estimate(int(gb * 1e9), hardware, int(params)))
+        for q, gb in sizes.items()
+    ]
+
+
+@pytest.mark.parametrize(
+    ("name", "quant", "bits"),
+    [
+        ("Qwen3-8B-Q4_K_M.gguf", "Q4_K_M", 4),
+        ("gemma-UD-IQ2_XXS.gguf", "UD-IQ2_XXS", 2),
+        ("folder/Model-7B.f16.gguf", "F16", 16),
+        ("gpt-oss-20b-mxfp4.gguf", "MXFP4", 4),
+        ("model.gguf", None, None),
+    ],
+)
+def test_reads_the_quantization(name: str, quant: str | None, bits: int | None) -> None:
+    assert fit.quant_of(name) == quant
+    assert fit.bits_of(fit.quant_of(name)) == bits
+
+
+@pytest.mark.parametrize(
+    ("name", "params"),
+    [("a/Qwen3-8B-GGUF", 8e9), ("a/Mixtral-8x7B", 56e9), ("a/gemma-270m-it", 270e6),
+     ("a/Llama-3.2-1.5B", 1.5e9), ("a/phi-4", None)],
+)
+def test_reads_the_size_from_a_name(name: str, params: float | None) -> None:
+    assert fit.params_from_name(name) == params
+
+
+def verdict(size: float, hardware: HardwareInfo, params: float) -> str:
+    return fit.estimate(int(size), hardware, int(params)).fit
+
+
+def test_verdicts(laptop: HardwareInfo) -> None:
+    assert verdict(4.9e9, laptop, 8e9) == fit.GPU
+    assert verdict(12e9, laptop, 20e9) == fit.PARTIAL
+    assert verdict(40e9, laptop, 70e9) == fit.TOO_BIG
+    assert verdict(4.9e9, replace(laptop, gpus=[]), 8e9) == fit.CPU
+    assert fit.estimate(None, laptop).fit == fit.UNKNOWN
+
+
+def test_counts_graphics_memory_that_other_apps_use(laptop: HardwareInfo) -> None:
+    busy = replace(laptop, gpus=[replace(laptop.gpus[0], vram_free=5 * fit.GIB)])
+    assert verdict(4.9e9, busy, 8e9) == fit.PARTIAL
+
+
+def test_ignores_the_built_in_graphics_next_to_an_nvidia_card(laptop: HardwareInfo) -> None:
+    both = replace(laptop, gpus=[GPUInfo("Intel Iris", "Intel", 32 * fit.GIB), *laptop.gpus])
+    assert fit.gpu_budget(both) == fit.gpu_budget(laptop) == 7 * fit.GIB
+
+
+# Qwen2.5 32B at Q4_K_M: 64 layers of 8 cache heads with 128 numbers each, twice.
+QWEN_32B = Shape(layers=64, trained_context=32768, full_cells=64 * 8 * 256)
+
+
+@pytest.mark.parametrize(
+    ("vram", "ram", "expected", "layers"),
+    [(8, 16, fit.TOO_BIG, 19), (8, 32, fit.PARTIAL, 19), (12, 32, fit.PARTIAL, 32)],
+)
+def test_splits_a_model_between_graphics_and_system_memory(
+    laptop: HardwareInfo, vram: int, ram: int, expected: str, layers: int
+) -> None:
+    pc = replace(
+        laptop, ram_total=ram * fit.GIB, gpus=[GPUInfo("RTX", "NVIDIA", vram * fit.GIB)]
+    )
+    found = fit.estimate(int(18.49 * fit.GIB), pc, shape=QWEN_32B)
+    assert found.fit == expected
+    assert round(found.gpu_share * 64) == layers
+    assert found.gpu_memory <= fit.gpu_budget(pc)
+
+
+def test_ram_decides_what_can_be_split(laptop: HardwareInfo) -> None:
+    more_memory = replace(laptop, ram_total=64 * fit.GIB)
+    assert verdict(30e9, laptop, 49e9) == fit.TOO_BIG
+    assert verdict(30e9, more_memory, 49e9) == fit.PARTIAL
+
+
+def test_recommends_the_best_version_that_fits_the_graphics_card(laptop: HardwareInfo) -> None:
+    sizes = {"Q2_K": 3.2, "Q4_K_M": 4.9, "Q5_K_M": 5.7, "Q8_0": 8.5, "F16": 16}
+    best = fit.recommend(variants(laptop, 8e9, sizes))
+    assert best is not None and best.quant == "Q5_K_M"
+
+
+def test_recommends_q4_when_nothing_fits_the_graphics_card(laptop: HardwareInfo) -> None:
+    sizes = {"Q3_K_M": 9.6, "Q4_K_S": 11.4, "Q4_K_M": 12.0, "Q8_0": 13, "Q2_K": 6.0}
+    best = fit.recommend(variants(laptop, 20e9, sizes))
+    assert best is not None and best.quant == "Q4_K_M"
+
+
+def test_never_recommends_too_big_or_too_compressed(laptop: HardwareInfo) -> None:
+    assert fit.recommend(variants(laptop, 70e9, {"Q4_K_M": 42})) is None
+    assert fit.recommend(variants(laptop, 40e9, {"Q2_K": 15, "Q4_K_M": 24})) is None
+
+
+def test_guidance_agrees_with_verdicts(laptop: HardwareInfo) -> None:
+    """The advice, the filter and the labels must never contradict each other."""
+    guidance = fit.guidance(laptop)
+    for params, expected, above in (
+        (guidance["gpu_params"], fit.GPU, fit.PARTIAL),
+        (guidance["max_params"], fit.PARTIAL, fit.TOO_BIG),
+    ):
+        size = params * fit.Q4_BYTES_PER_PARAM
+        assert verdict(size * 0.99, laptop, params * 0.99) == expected
+        assert verdict(size * 1.02, laptop, params * 1.02) == above
+
+
+def test_the_name_wins_when_the_hub_counts_helper_files() -> None:
+    raw = {"id": "unsloth/Qwen4-35B-A3B-GGUF", "gguf": {"total": 56.4e9}}
+    assert _params(raw) == 35e9
+    assert _params({"id": "a/Mixtral-8x7B", "gguf": {"total": 46.7e9}}) == 46.7e9
+
+
+def test_groups_split_files_and_skips_helpers() -> None:
+    found = group_variants(
+        [
+            {"rfilename": "big-Q8_0-00002-of-00002.gguf", "size": 5},
+            {"rfilename": "big-Q8_0-00001-of-00002.gguf", "size": 10},
+            {"rfilename": "broken-Q6_K-00001-of-00002.gguf", "size": 1},
+            {"rfilename": "small-Q4_K_M.gguf", "size": 7, "lfs": {"sha256": "abc"}},
+            {"rfilename": "mmproj-F16.gguf", "size": 1},
+            {"rfilename": "MTP/model-Q8_0.gguf", "size": 1},
+            {"rfilename": "README.md", "size": 1},
+        ]
+    )
+    assert [(v.quant, v.size, len(v.files)) for v in found] == [("Q4_K_M", 7, 1), ("Q8_0", 15, 2)]
+    assert found[1].files[0]["path"].endswith("00001-of-00002.gguf")

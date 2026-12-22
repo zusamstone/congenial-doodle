@@ -1,17 +1,16 @@
 """
 Database package initialization
 """
-from database.db import Base, get_db, init_db, close_db
+from database.db import Base, close_db, get_db, init_db
 from database.models import (
     Chat,
-    Message,
-    SystemPrompt,
-    Model,
-    LoRA,
-    KnowledgeSource,
     Folder,
+    KnowledgeSource,
+    LoRA,
+    Message,
     Setting,
     Summary,
+    SystemPrompt,
 )
 
 __all__ = [
@@ -22,7 +21,6 @@ __all__ = [
     "Chat",
     "Message",
     "SystemPrompt",
-    "Model",
     "LoRA",
     "KnowledgeSource",
     "Folder",

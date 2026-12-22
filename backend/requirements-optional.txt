@@ -1,0 +1,14 @@
+# Used only by modules that are not connected to the app yet:
+# embeddings/ (document search), context/ and models/api_providers.py.
+chromadb
+sentence-transformers
+pypdf>=6.21.4
+python-docx
+python-pptx
+markdown>=3.8.1
+beautifulsoup4
+tiktoken
+openai
+anthropic
+google-generativeai
+python-multipart>=0.0.31

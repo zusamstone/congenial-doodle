@@ -7,22 +7,24 @@ from pathlib import Path
 
 from loguru import logger
 
-from utils.config import settings
+from utils.config import get_user_dir, is_packaged, settings
 
 
 def get_app_root() -> Path:
     """
-    Get the application root directory
-    In production: directory where executable is located
+    Get the directory that holds the data folder
+    In production: the person's own app data, which updates and uninstalls leave alone
     In development: project root
     """
-    # Check if running as packaged app
-    if getattr(sys, 'frozen', False):
-        # Running as compiled executable
-        return Path(sys.executable).parent
-    else:
-        # Running in development
-        return Path(__file__).parent.parent
+    return get_user_dir() if is_packaged() else Path(__file__).resolve().parent.parent.parent
+
+
+def get_interface_dir() -> Path:
+    """
+    Get the directory of the built interface
+    """
+    root = Path(sys._MEIPASS) if is_packaged() else Path(__file__).resolve().parent.parent.parent
+    return root / "frontend" / "dist"
 
 
 def get_data_dir() -> Path:
@@ -82,6 +84,13 @@ def get_database_path() -> Path:
     return get_database_dir() / settings.DATABASE_NAME
 
 
+def get_engine_dir() -> Path:
+    """
+    Get the directory that holds the downloaded llama.cpp builds
+    """
+    return get_data_dir() / "engine"
+
+
 def get_uploads_dir() -> Path:
     """
     Get the uploads directory path
@@ -122,6 +131,7 @@ def ensure_data_directories() -> None:
         get_vector_store_dir(),
         get_database_dir(),
         get_uploads_dir(),
+        get_engine_dir(),
         get_logs_dir(),
     ]
     

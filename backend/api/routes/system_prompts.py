@@ -2,18 +2,17 @@
 System prompts API routes
 Handles system prompt library management
 """
-from typing import List, Optional
 from datetime import datetime
+from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, desc
-from pydantic import BaseModel, Field
 from loguru import logger
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import desc, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from database.db import get_db
-from database.models import SystemPrompt
-
+from database.models import SystemPrompt, utcnow
 
 router = APIRouter()
 
@@ -21,6 +20,8 @@ router = APIRouter()
 # Pydantic models
 class SystemPromptResponse(BaseModel):
     """Response model for a system prompt"""
+    model_config = ConfigDict(from_attributes=True)
+
     id: int
     name: str
     description: Optional[str] = None
@@ -31,9 +32,6 @@ class SystemPromptResponse(BaseModel):
     default_settings: Optional[dict] = None
     created_at: datetime
     updated_at: datetime
-    
-    class Config:
-        from_attributes = True
 
 
 class SystemPromptCreate(BaseModel):
@@ -164,7 +162,7 @@ async def update_system_prompt(
     for field, value in update_data.items():
         setattr(prompt, field, value)
     
-    prompt.updated_at = datetime.utcnow()
+    prompt.updated_at = utcnow()
     
     await db.commit()
     await db.refresh(prompt)

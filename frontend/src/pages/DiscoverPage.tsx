@@ -1,0 +1,258 @@
+import { useEffect, useState } from 'react';
+import { Download, Heart, Search } from 'lucide-react';
+import clsx from 'clsx';
+import { useSearchParams } from 'react-router-dom';
+import { Downloads } from '@/components/Downloads';
+import { FitBadge } from '@/components/FitBadge';
+import { HardwareSummary } from '@/components/HardwareSummary';
+import { ModelDetails } from '@/components/ModelDetails';
+import type { HubModel, HubSort } from '@/types';
+import { api, errorText } from '@/utils/api';
+import { formatAgo, formatCount, formatParams, formatSize } from '@/utils/format';
+
+const SORTS: { value: HubSort; label: string }[] = [
+  { value: 'trending', label: 'Trending' },
+  { value: 'downloads', label: 'Most downloads' },
+  { value: 'likes', label: 'Most likes' },
+  { value: 'updated', label: 'Recently updated' },
+  { value: 'created', label: 'Newest' },
+];
+
+interface Page {
+  models: HubModel[];
+  next_cursor: string | null;
+}
+interface Results extends Page {
+  key: string;
+  error: string | null;
+}
+
+const EMPTY: Results = { key: '', models: [], next_cursor: null, error: null };
+const MIN_VISIBLE = 12;
+const MAX_PAGES = 4;
+const fits = (model: HubModel) => model.fit !== 'too_big';
+
+/**
+ * Read on from a page until there are enough models to show. Popular models are often
+ * too big, so with the filter on, one page can add very little.
+ */
+async function readPages(
+  search: Record<string, string>,
+  start: Page,
+  enough: (models: HubModel[]) => boolean,
+  signal?: AbortSignal,
+): Promise<Page> {
+  let { models, next_cursor } = start;
+  for (let page = 0; next_cursor && page < MAX_PAGES && !enough(models); page++) {
+    const query = new URLSearchParams({ ...search, cursor: next_cursor });
+    const next: Page = await api.get<Page>(`/hub/search?${query}`, signal);
+    const known = new Set(models.map((m) => m.id));
+    models = [...models, ...next.models.filter((m) => !known.has(m.id))];
+    next_cursor = next.next_cursor;
+  }
+  return { models, next_cursor };
+}
+
+function Row({ model, sort, selected, onSelect }: {
+  model: HubModel;
+  sort: HubSort;
+  selected: boolean;
+  onSelect: () => void;
+}) {
+  const date = sort === 'created' ? model.created_at : model.updated_at;
+  return (
+    <button
+      className={clsx('w-full rounded-xl px-4 py-3 text-left hover:bg-hover', selected && 'bg-hover')}
+      aria-current={selected}
+      onClick={onSelect}
+    >
+      <span className="flex items-start gap-3">
+        <span className="min-w-0 flex-1">
+          <span className="block truncate font-medium">{model.name}</span>
+          <span className="block truncate text-sm text-muted">{model.author}</span>
+        </span>
+        <FitBadge model={model} />
+      </span>
+      <span className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted">
+        {model.params && (
+          <span>
+            {formatParams(model.params)}
+            {model.typical_size && `, about ${formatSize(model.typical_size)}`}
+          </span>
+        )}
+        <span className="flex items-center gap-1" title="Downloads last month">
+          <Download className="size-3.5" /> {formatCount(model.downloads)}
+        </span>
+        <span className="flex items-center gap-1" title="Likes">
+          <Heart className="size-3.5" /> {formatCount(model.likes)}
+        </span>
+        {date && <span>{`${sort === 'created' ? 'Added' : 'Updated'} ${formatAgo(date)}`}</span>}
+      </span>
+    </button>
+  );
+}
+
+export function DiscoverPage() {
+  const [params, setParams] = useSearchParams();
+  const query = params.get('q') ?? '';
+  const sort = SORTS.find((s) => s.value === params.get('sort'))?.value ?? 'trending';
+  const onlyFitting = params.get('fits') !== 'all';
+  const selected = params.get('model');
+
+  const [text, setText] = useState(query);
+  const [results, setResults] = useState<Results>(EMPTY);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const key = `${sort}:${query}`;
+
+  const update = (changes: Record<string, string | null>, replace = false) =>
+    setParams(
+      (current) => {
+        const next = new URLSearchParams(current);
+        for (const [name, value] of Object.entries(changes)) {
+          if (value) next.set(name, value);
+          else next.delete(name);
+        }
+        return next;
+      },
+      { replace },
+    );
+
+  // Search shortly after typing stops.
+  useEffect(() => {
+    if (text.trim() === query) return;
+    const timer = setTimeout(() => {
+      setParams(
+        (current) => {
+          const next = new URLSearchParams(current);
+          if (text.trim()) next.set('q', text.trim());
+          else next.delete('q');
+          next.delete('model');
+          return next;
+        },
+        { replace: true },
+      );
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [text, query, setParams]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    api
+      .get<Page>(`/hub/search?${new URLSearchParams({ q: query, sort })}`, controller.signal)
+      .then((page) =>
+        readPages({ q: query, sort }, page, (m) => m.filter(fits).length >= MIN_VISIBLE, controller.signal),
+      )
+      .then((page) => setResults({ ...page, key, error: null }))
+      .catch((caught) => {
+        if (!controller.signal.aborted) setResults({ ...EMPTY, key, error: errorText(caught) });
+      });
+    return () => controller.abort();
+  }, [query, sort, key]);
+
+  const loading = results.key !== key;
+  const visible = onlyFitting ? results.models.filter(fits) : results.models;
+  const hidden = results.models.length - visible.length;
+
+  const loadMore = async () => {
+    setLoadingMore(true);
+    try {
+      const count = (models: HubModel[]) => (onlyFitting ? models.filter(fits) : models).length;
+      const target = visible.length + MIN_VISIBLE;
+      const more = await readPages({ q: query, sort }, results, (m) => count(m) >= target);
+      const page = { ...more, key, error: null };
+      setResults((current) => (current.key === key ? page : current));
+    } catch (caught) {
+      setResults((current) => ({ ...current, error: errorText(caught) }));
+    } finally {
+      setLoadingMore(false);
+    }
+  };
+
+  return (
+    <div className="flex h-full">
+      <div className={clsx('min-w-0 flex-1 overflow-y-auto', selected && 'hidden lg:block')}>
+        <div className="mx-auto max-w-3xl space-y-4 px-5 pt-3 pb-10">
+          <h1 className="text-xl font-semibold">Find models</h1>
+          <HardwareSummary />
+          <Downloads />
+          <div className="relative">
+            <Search className="absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted" />
+            <input
+              className="field py-2.5 pl-9"
+              type="search"
+              placeholder="Search by name or author, such as qwen or gemma"
+              aria-label="Search models"
+              value={text}
+              onChange={(event) => setText(event.target.value)}
+            />
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-3 text-sm">
+            <label className="flex items-center gap-2">
+              Sort by
+              <select
+                className="rounded-lg border bg-raised px-2 py-1.5"
+                value={sort}
+                onChange={(event) => update({ sort: event.target.value })}
+              >
+                {SORTS.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                className="size-4 accent-accent"
+                checked={onlyFitting}
+                onChange={(event) => update({ fits: event.target.checked ? null : 'all' })}
+              />
+              Only show models that fit this PC
+            </label>
+          </div>
+          {results.error && !loading && (
+            <p role="alert" className="text-sm text-bad">
+              {results.error}
+            </p>
+          )}
+          {loading ? (
+            <p className="py-8 text-center text-sm text-muted">Searching</p>
+          ) : (
+            <div className="-mx-2 space-y-0.5">
+              {visible.map((model) => (
+                <Row
+                  key={model.id}
+                  model={model}
+                  sort={sort}
+                  selected={model.id === selected}
+                  onSelect={() => update({ model: model.id }, Boolean(selected))}
+                />
+              ))}
+              {visible.length === 0 && !results.error && (
+                <p className="py-8 text-center text-sm text-muted">
+                  {hidden ? 'The models found so far are too big for this PC.' : 'No models match.'}
+                </p>
+              )}
+              {hidden > 0 && (
+                <p className="px-4 pt-2 text-xs text-muted">
+                  {hidden} hidden because {hidden === 1 ? "it's" : "they're"} too big.
+                </p>
+              )}
+            </div>
+          )}
+          {!loading && results.next_cursor && (
+            <button className="btn-plain w-full" disabled={loadingMore} onClick={() => void loadMore()}>
+              {loadingMore ? 'Loading' : 'Show more'}
+            </button>
+          )}
+        </div>
+      </div>
+      {selected && (
+        <aside className="w-full shrink-0 overflow-y-auto border-l lg:w-[26rem]" aria-label="Model details">
+          <ModelDetails key={selected} id={selected} onClose={() => update({ model: null })} />
+        </aside>
+      )}
+    </div>
+  );
+}
