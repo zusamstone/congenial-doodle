@@ -124,12 +124,24 @@ class ReplyRequest(BaseModel):
     Ask for a reply. With `content` this sends a message, without it the last
     reply is written again. `replace_from` first removes that message and every
     later one, which is how an earlier message is edited. Its files stay attached
-    unless `files` has others.
+    unless `files` has others. `continue_reply` goes on with the last reply where it
+    stopped.
     """
 
     content: Optional[str] = Field(None, min_length=1)
     replace_from: Optional[int] = None
     files: Optional[List[AttachedFile]] = Field(None, max_length=20)
+    continue_reply: bool = False
+
+
+class ReplyEdit(BaseModel):
+    content: str = Field(min_length=1, max_length=1_000_000)
+
+
+class CopyRequest(BaseModel):
+    """Copy the chat up to and including this message, or all of it."""
+
+    until: Optional[int] = None
 
 
 async def _get_chat(db: AsyncSession, chat_id: int) -> Chat:
@@ -252,6 +264,64 @@ async def delete_chat(chat_id: int, db: AsyncSession = Depends(get_db)) -> None:
 async def list_messages(chat_id: int, db: AsyncSession = Depends(get_db)) -> List[Message]:
     await _get_chat(db, chat_id)
     return await _get_messages(db, chat_id)
+
+
+@router.post("/{chat_id}/copy", response_model=ChatResponse, status_code=201)
+async def copy_chat(
+    chat_id: int, request: CopyRequest, db: AsyncSession = Depends(get_db)
+) -> Chat:
+    """Copy a chat, so that it can go another way while the original stays."""
+    chat = await _get_chat(db, chat_id)
+    messages = [
+        message for message in await _get_messages(db, chat_id)
+        if request.until is None or message.id <= request.until
+    ]
+    copy = Chat(
+        title=f"{chat.title[:240]} (copy)", model=chat.model, system_prompt=chat.system_prompt
+    )
+    db.add(copy)
+    await db.flush()
+    new_ids: Dict[int, int] = {}
+    for message in messages:
+        new = Message(
+            chat_id=copy.id, role=message.role, content=message.content,
+            thinking_content=message.thinking_content, tokens=message.tokens,
+            extra=message.extra, created_at=message.created_at,
+        )
+        db.add(new)
+        await db.flush()
+        new_ids[message.id] = new.id
+    for summary in await _get_summaries(db, chat_id):
+        covered = summary.message_range
+        if covered["start"] in new_ids and covered["end"] in new_ids:
+            db.add(Summary(
+                chat_id=copy.id, summary=summary.summary,
+                message_range={name: new_ids[covered[name]] for name in ("start", "end")},
+            ))
+    await db.commit()
+    return copy
+
+
+@router.put("/{chat_id}/messages/{message_id}", response_model=MessageResponse)
+async def edit_reply(
+    chat_id: int, message_id: int, request: ReplyEdit, db: AsyncSession = Depends(get_db)
+) -> Message:
+    """Change what the model said. It takes that as its own words from then on."""
+    message = await db.get(Message, message_id)
+    if message is None or message.chat_id != chat_id or message.role != "assistant":
+        raise HTTPException(404, "Reply not found")
+    message.content = request.content
+    message.extra = {**(message.extra or {}), "edited": True}
+    await _forget_summaries(db, chat_id, message_id)
+    await db.commit()
+    return message
+
+
+async def _forget_summaries(db: AsyncSession, chat_id: int, message_id: int) -> None:
+    """A summary that covers a changed message would still tell the model the old text."""
+    for summary in await _get_summaries(db, chat_id):
+        if summary.message_range["end"] >= message_id:
+            await db.delete(summary)
 
 
 @router.get("/{chat_id}/messages/{message_id}/pictures/{index}")
@@ -502,12 +572,15 @@ async def reply(
         await db.execute(
             delete(Message).where(Message.chat_id == chat_id, Message.id >= request.replace_from)
         )
-        # A summary that covers a removed message would still tell the model about it.
-        for summary in await _get_summaries(db, chat_id):
-            if summary.message_range["end"] >= request.replace_from:
-                await db.delete(summary)
+        await _forget_summaries(db, chat_id, request.replace_from)
     user_message: Optional[Message] = None
-    if request.content is not None:
+    unfinished: Optional[Message] = None
+    if request.continue_reply:
+        existing = await _get_messages(db, chat_id)
+        if not existing or existing[-1].role != "assistant":
+            raise HTTPException(400, "There is no reply to continue.")
+        unfinished = existing[-1]
+    elif request.content is not None:
         user_message = Message(
             chat_id=chat_id, role="user", content=request.content,
             extra={"files": files} if files else None,
@@ -527,6 +600,14 @@ async def reply(
     await db.commit()
 
     earlier, turns = await _what_the_model_sees(db, chat_id)
+    started: List[Dict[str, Any]] = []  # llama.cpp goes on with a reply at the end
+    if unfinished:
+        turns = [turn for turn in turns if turn.id != unfinished.id]
+        started = [{
+            "role": "assistant", "content": unfinished.content,
+            "reasoning_content": unfinished.thinking_content or "",
+        }]
+    unfinished_id = unfinished.id if unfinished else None
     system = settings.system_prompt if chat.system_prompt is None else chat.system_prompt
     title = chat.title
     sent = MessageResponse.model_validate(user_message) if user_message else None
@@ -542,15 +623,21 @@ async def reply(
             async with async_session_maker() as session:
                 if await session.get(Chat, chat_id) is None:
                     return None  # The chat was deleted while the reply was being written
-                message = Message(
-                    chat_id=chat_id, role="assistant", content=text,
-                    thinking_content=thinking or None, tokens=stats.get("tokens"),
-                    extra={
-                        "model": model, "tokens_per_second": stats.get("tokens_per_second"),
-                        "context_used": stats.get("context_used"),
-                        "left_out": left_out, "cut": stats.get("cut", False),
-                    },
+                message = (
+                    await session.get(Message, unfinished_id) if unfinished_id
+                    else Message(chat_id=chat_id, role="assistant", content="")
                 )
+                if message is None:
+                    return None
+                message.content += text
+                message.thinking_content = (message.thinking_content or "") + thinking or None
+                message.tokens = (message.tokens or 0) + stats.get("tokens", 0) or None
+                message.extra = {
+                    **(message.extra or {}),
+                    "model": model, "tokens_per_second": stats.get("tokens_per_second"),
+                    "context_used": stats.get("context_used"),
+                    "left_out": left_out, "cut": stats.get("cut", False),
+                }
                 session.add(message)
                 await session.commit()
                 return MessageResponse.model_validate(message)
@@ -569,6 +656,7 @@ async def reply(
             history = [
                 turn.message_with_pictures() if sees else turn.message() for turn in recent
             ]
+            history += started
             instructions = compaction.system_with(system, summary)
             async with aclosing(_generate(services, history, instructions, sampling)) as pieces:
                 async for piece in pieces:

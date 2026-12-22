@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import type { Chat, ChatSummary, Download, EngineState, Hardware, LocalModel, Message } from '@/types';
+import type { AttachedFile, Chat, ChatSummary, Download, EngineState, Hardware, LocalModel, Message } from '@/types';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { ApiError, api, errorText, streamReply, streamShortening } from '@/utils/api';
 import { AppContext, type AppState, type LiveReply } from './app';
@@ -219,8 +219,28 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [addSummary, ensureModel],
   );
 
-  const reply = useCallback<AppState['reply']>(
-    async (chatId, content, replaceFrom, files) => {
+  const copyChat = useCallback<AppState['copyChat']>(
+    async (chatId, until) => {
+      const chat = await api.post<Chat>(`/chat/${chatId}/copy`, { until });
+      await refreshChats();
+      return chat;
+    },
+    [refreshChats],
+  );
+
+  const editReply = useCallback<AppState['editReply']>(
+    async (chatId, messageId, content) => {
+      await api.put(`/chat/${chatId}/messages/${messageId}`, { content });
+      await openChat(chatId);
+    },
+    [openChat],
+  );
+
+  const write = useCallback(
+    async (
+      chatId: number, content?: string, replaceFrom?: number, files?: AttachedFile[],
+      continuing = false,
+    ) => {
       if (abort.current) return;
       const controller = new AbortController();
       abort.current = controller;
@@ -228,10 +248,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
         setMessages((all) => ({ ...all, [chatId]: [...(all[chatId] ?? []), message] }));
       setLive({ chatId, text: '', thinking: '', error: null, running: true });
       let error: string | null = null;
+      const unfinished = continuing ? messages[chatId]?.at(-1) : undefined;
       try {
         await ensureModel();
         const request = {
           content,
+          continue_reply: continuing,
           replace_from: replaceFrom,
           files: files?.map(({ name, text, picture }) => ({ name, text, picture })),
         };
@@ -251,6 +273,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
                 [chatId]: (all[chatId] ?? []).filter((summary) => summary.until < replaceFrom),
               }));
             }
+            if (unfinished) {
+              // What there is of the reply moves to the live one, and grows there.
+              setLive((state) => state && {
+                ...state, text: unfinished.content, thinking: unfinished.thinking_content ?? '',
+              });
+            }
             refreshChats().catch(() => undefined);
           } else if (event.type === 'shortening') {
             setLive((state) => state && { ...state, shortening: event.progress });
@@ -259,6 +287,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
             setLive((state) => state && { ...state, shortening: null });
           } else if (event.type === 'done') {
             if (event.message) append(event.message);
+            else await openChat(chatId);
           } else if (event.type === 'error') {
             error = event.error;
           } else {
@@ -280,19 +309,29 @@ export function AppProvider({ children }: { children: ReactNode }) {
         setLive(error ? { chatId, text: '', thinking: '', error, running: false } : null);
       }
     },
-    [addSummary, ensureModel, openChat, refreshChats],
+    [addSummary, ensureModel, messages, openChat, refreshChats],
+  );
+  const reply = useCallback<AppState['reply']>(
+    (chatId, content, replaceFrom, files) => write(chatId, content, replaceFrom, files),
+    [write],
+  );
+  const continueReply = useCallback<AppState['continueReply']>(
+    (chatId) => write(chatId, undefined, undefined, undefined, true),
+    [write],
   );
 
   const value = useMemo<AppState>(
     () => ({
       chats, models, hardware, engine, downloads, offline, messages, summaries, live,
       refreshModels, refreshHardware, refreshDownloads, loadModel, unloadModel, installEngine,
-      openChat, createChat, updateChat, deleteChat, reply, shorten, updateSummary, stop,
+      openChat, createChat, updateChat, deleteChat, reply, continueReply,
+      editReply, copyChat, shorten, updateSummary, stop,
     }),
     [
       chats, models, hardware, engine, downloads, offline, messages, summaries, live,
       refreshModels, refreshHardware, refreshDownloads, loadModel, unloadModel, installEngine,
-      openChat, createChat, updateChat, deleteChat, reply, shorten, updateSummary, stop,
+      openChat, createChat, updateChat, deleteChat, reply, continueReply,
+      editReply, copyChat, shorten, updateSummary, stop,
     ],
   );
   return (

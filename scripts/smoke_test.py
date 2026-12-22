@@ -170,6 +170,16 @@ def check(client: httpx.Client) -> None:
     story = "The garden has beans, peas and twelve tomato plants. Anna waters it daily. " * 80
     for content in (story, "Thanks!"):
         ok(client.post(f"/api/chat/{chat['id']}/reply", json={"content": content}))
+    # Going on with a reply that was cut must not repeat what is there already.
+    edited = "The garden has beans, peas and"
+    path = f"/api/chat/{chat['id']}"
+    last = ok(client.get(f"{path}/messages")).json()[-1]["id"]
+    ok(client.put(f"{path}/messages/{last}", json={"content": edited}))
+    longer = ok(client.post(f"{path}/reply", json={"continue_reply": True})).text.splitlines()
+    content = json.loads(longer[-1])["message"]["content"]
+    print("Continued:", content)
+    assert content.startswith(edited) and len(content) > len(edited)
+    assert content.count(edited) == 1, content
     shortened = ok(client.post(f"/api/chat/{chat['id']}/compact")).text.splitlines()
     print("Shortened:", shortened[-1])
     assert json.loads(shortened[-1])["type"] == "shortened"

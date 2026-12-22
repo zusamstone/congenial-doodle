@@ -65,6 +65,7 @@ export interface Message {
     context_used?: number | null;
     /** Files attached to the person's message. */
     files?: { name: string; picture?: boolean }[];
+    edited?: boolean;
   } | null;
   created_at: string;
 }

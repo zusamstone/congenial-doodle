@@ -81,7 +81,12 @@ export async function* readEvents(body: ReadableStream<Uint8Array>): AsyncGenera
 
 export async function* streamReply(
   chatId: number,
-  request: { content?: string; replace_from?: number; files?: Omit<AttachedFile, 'tokens'>[] },
+  request: {
+    content?: string;
+    replace_from?: number;
+    files?: Omit<AttachedFile, 'tokens'>[];
+    continue_reply?: boolean;
+  },
   signal: AbortSignal,
 ): AsyncGenerator<ReplyEvent> {
   const response = await send('POST', `/chat/${chatId}/reply`, request, signal);

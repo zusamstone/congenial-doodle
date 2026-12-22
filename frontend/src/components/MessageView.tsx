@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { Check, ChevronRight, Copy, FileText, Pencil, RotateCcw } from 'lucide-react';
+import { useState, type ReactNode } from 'react';
+import { Check, ChevronRight, Copy, FileText, GitBranch, Pencil, RotateCcw, StepForward } from 'lucide-react';
 import type { Message } from '@/types';
 import { modelName } from '@/utils/format';
 import { Markdown } from './Markdown';
@@ -23,9 +23,11 @@ interface Props {
   onEdit: (text: string) => void;
   /** Set on the last reply only. */
   onRegenerate?: () => void;
+  onContinue?: () => void;
+  onBranch: () => void;
 }
 
-export function MessageView({ message, chatId, busy, onEdit, onRegenerate }: Props) {
+export function MessageView({ message, chatId, busy, onEdit, onRegenerate, onContinue, onBranch }: Props) {
   const [copied, setCopied] = useState(false);
   const [draft, setDraft] = useState<string | null>(null);
   const copy = async () => {
@@ -39,37 +41,39 @@ export function MessageView({ message, chatId, busy, onEdit, onRegenerate }: Pro
     </button>
   );
 
-  if (message.role === 'user') {
-    if (draft !== null) {
-      return (
-        <div className="rounded-3xl border bg-raised p-4">
-          <textarea
-            autoFocus
-            aria-label="Edit message"
-            className="w-full resize-none bg-transparent outline-none"
-            rows={Math.min(12, draft.split('\n').length + 1)}
-            value={draft}
-            onChange={(event) => setDraft(event.target.value)}
-          />
-          <div className="flex items-center justify-end gap-2">
-            <span className="mr-auto text-xs text-muted">Later messages will be replaced.</span>
-            <button className="btn-plain" onClick={() => setDraft(null)}>
-              Cancel
-            </button>
-            <button
-              className="btn-primary"
-              disabled={!draft.trim() || busy}
-              onClick={() => {
-                onEdit(draft.trim());
-                setDraft(null);
-              }}
-            >
-              Send
-            </button>
-          </div>
+  const reply = message.role === 'assistant';
+  if (draft !== null) {
+    return (
+      <div className="rounded-3xl border bg-raised p-4">
+        <textarea
+          autoFocus
+          aria-label="Edit message"
+          className="w-full resize-none bg-transparent outline-none"
+          rows={Math.min(reply ? 24 : 12, Math.max(reply ? 6 : 0, draft.split('\n').length + 1))}
+          value={draft}
+          onChange={(event) => setDraft(event.target.value)}
+        />
+        <div className="flex items-center justify-end gap-2">
+          <span className="mr-auto text-xs text-muted">{reply ? 'The model will take this as its own words.' : 'Later messages will be replaced.'}</span>
+          <button className="btn-plain" onClick={() => setDraft(null)}>
+            Cancel
+          </button>
+          <button
+            className="btn-primary"
+            disabled={!draft.trim() || busy}
+            onClick={() => {
+              onEdit(draft.trim());
+              setDraft(null);
+            }}
+          >
+            {reply ? 'Save' : 'Send'}
+          </button>
         </div>
-      );
-    }
+      </div>
+    );
+  }
+
+  if (!reply) {
     return (
       <div className="group flex flex-col items-end">
         {message.extra?.files && (
@@ -93,7 +97,7 @@ export function MessageView({ message, chatId, busy, onEdit, onRegenerate }: Pro
         <div className="max-w-[80%] rounded-3xl bg-panel px-5 py-2.5 leading-7 break-words whitespace-pre-wrap">
           {message.content}
         </div>
-        <div className="mt-1 flex opacity-0 group-focus-within:opacity-100 group-hover:opacity-100">
+        <div className="mt-1 -mb-4 flex opacity-0 group-focus-within:opacity-100 group-hover:opacity-100">
           {copyButton}
           <button
             className="btn-icon"
@@ -109,6 +113,11 @@ export function MessageView({ message, chatId, busy, onEdit, onRegenerate }: Pro
     );
   }
 
+  const button = (label: string, icon: ReactNode, onClick: () => void) => (
+    <button className="btn-icon" aria-label={label} title={label} disabled={busy} onClick={onClick}>
+      {icon}
+    </button>
+  );
   const leftOut = message.extra?.left_out;
   const speed = message.extra?.tokens_per_second;
   return (
@@ -117,19 +126,19 @@ export function MessageView({ message, chatId, busy, onEdit, onRegenerate }: Pro
       <Markdown>{message.content}</Markdown>
       <div className="mt-1 -ml-2 flex items-center">
         {copyButton}
-        {onRegenerate && (
-          <button className="btn-icon" aria-label="Try again" title="Try again" disabled={busy} onClick={onRegenerate}>
-            <RotateCcw className="size-4" />
-          </button>
-        )}
+        {onRegenerate && button('Try again', <RotateCcw className="size-4" />, onRegenerate)}
+        {onContinue && button('Continue this reply', <StepForward className="size-4" />, onContinue)}
+        {message.content && button('Edit', <Pencil className="size-4" />, () => setDraft(message.content))}
+        {button('Copy the chat up to here', <GitBranch className="size-4" />, onBranch)}
         <span className="ml-2 truncate text-xs text-muted">
           {message.extra?.model && modelName(message.extra.model)}
           {speed ? `, ${speed.toFixed(1)} tokens per second` : ''}
+          {message.extra?.edited && ', edited'}
         </span>
       </div>
       {message.extra?.cut && (
         <p className="mt-1 text-xs text-muted">
-          This reply stopped at its length limit. The limit is in the model's settings, and a long
+          This reply stopped at its length limit. {onContinue && 'You can continue it. '}The limit is in the model's settings, and a long
           chat leaves less room too.
         </p>
       )}

@@ -44,6 +44,12 @@ export interface AppState {
     replaceFrom?: number,
     files?: AttachedFile[],
   ) => Promise<void>;
+  /** Go on with the last reply where it stopped. */
+  continueReply: (chatId: number) => Promise<void>;
+  /** Change what the model said. */
+  editReply: (chatId: number, messageId: number, content: string) => Promise<void>;
+  /** Copy a chat up to a message, or all of it. */
+  copyChat: (chatId: number, until?: number) => Promise<Chat>;
   /** Sum up everything but the last question and its answer. */
   shorten: (chatId: number) => Promise<void>;
   /** Change what the model sees in place of older messages, or undo that with null. */

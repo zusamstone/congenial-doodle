@@ -337,6 +337,7 @@ class Engine:
 
     async def _stop(self) -> None:
         await self._stop_process()
+        self.sees_pictures = False
         self.status, self.model, self.context, self.error = "idle", None, None, None
         self.memory = self.gpu_layers = None
         self.unused_gpu = False

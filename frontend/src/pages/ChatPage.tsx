@@ -5,12 +5,12 @@ import { Markdown } from '@/components/Markdown';
 import { ContextUse, SummaryNote } from '@/components/ContextUse';
 import { MessageView, Thinking } from '@/components/MessageView';
 import { useApp } from '@/state/app';
-import type { AttachedFile } from '@/types';
+import type { AttachedFile, Message } from '@/types';
 import { errorText } from '@/utils/api';
 
 export function ChatPage() {
   const chatId = Number(useParams().chatId) || null;
-  const { chats, messages, summaries, live, models, engine, openChat, createChat, reply, stop } = useApp();
+  const { chats, messages, summaries, live, models, engine, openChat, createChat, reply, continueReply, editReply, copyChat, stop } = useApp();
   const [problem, setProblem] = useState<{ chatId: number | null; text: string } | null>(null);
   const navigate = useNavigate();
   const scroller = useRef<HTMLDivElement>(null);
@@ -77,6 +77,20 @@ export function ChatPage() {
     );
   }
 
+  const edit = async (message: Message, text: string) => {
+    if (message.role === 'user') return reply(chatId, text, message.id);
+    await editReply(chatId, message.id, text).catch((caught) =>
+      setProblem({ chatId, text: errorText(caught) }),
+    );
+  };
+  const branch = async (until: number) => {
+    try {
+      navigate(`/chat/${(await copyChat(chatId, until)).id}`);
+    } catch (caught) {
+      setProblem({ chatId, text: errorText(caught) });
+    }
+  };
+
   const lastReply = shown?.findLast((message) => message.role === 'assistant');
   const newestSummary = summaries[chatId]?.at(-1);
   const waiting =
@@ -103,8 +117,10 @@ export function ChatPage() {
                 message={message}
                 chatId={chatId}
                 busy={running}
-                onEdit={(text) => void reply(chatId, text, message.id)}
+                onEdit={(text) => void edit(message, text)}
+                onBranch={() => void branch(message.id)}
                 onRegenerate={message === lastReply ? () => void reply(chatId) : undefined}
+                onContinue={message === shown.at(-1) ? () => void continueReply(chatId) : undefined}
               />
               {newestSummary?.until === message.id && (
                 <SummaryNote key={newestSummary.id} chatId={chatId} summary={newestSummary} busy={running} />

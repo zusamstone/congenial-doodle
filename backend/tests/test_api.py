@@ -389,3 +389,35 @@ def test_sends_pictures_to_models_that_see_them(client: TestClient, engine: Fake
     for bad in ("data:image/svg+xml;base64,PHN2Zz4=", "https://x.com/a.png", picture + "!"):
         body = {"content": "Hi", "files": [{"name": "a", "picture": bad}]}
         assert client.post(f"/api/chat/{chat}/reply", json=body).status_code == 422
+
+
+def test_continues_and_edits_a_reply(client: TestClient, engine: FakeEngine) -> None:
+    chat = new_chat(client)
+    first = reply(client, chat, content="Hi")[-1]["message"]
+    longer = reply(client, chat, continue_reply=True)[-1]["message"]
+    assert longer["id"] == first["id"] and longer["content"] == first["content"] * 2
+    last = engine.requests[-1][-1]
+    assert (last["role"], last["content"]) == ("assistant", first["content"])
+
+    path = f"/api/chat/{chat}/messages/{first['id']}"
+    assert client.put(path, json={"content": "Sure:"}).json()["extra"]["edited"]
+    reply(client, chat, continue_reply=True)
+    assert engine.requests[-1][-1]["content"] == "Sure:"
+    question = client.get(f"/api/chat/{chat}/messages").json()[0]["id"]
+    assert client.put(path.replace(str(first["id"]), str(question)), json={"content": "x"}
+                      ).status_code == 404
+    empty = client.post(f"/api/chat/{new_chat(client)}/reply", json={"continue_reply": True})
+    assert empty.status_code == 400
+
+
+def test_copies_a_chat_up_to_a_message(client: TestClient) -> None:
+    chat = new_chat(client)
+    answer = reply(client, chat, content="One")[-1]["message"]
+    reply(client, chat, content="Two")
+    part = client.post(f"/api/chat/{chat}/copy", json={"until": answer["id"]}).json()
+    messages = client.get(f"/api/chat/{part['id']}/messages").json()
+    assert part["title"] == "One (copy)" and [m["content"] for m in messages][0] == "One"
+    assert len(messages) == 2 and messages[0]["id"] != answer["id"] - 1
+    whole = client.post(f"/api/chat/{chat}/copy", json={}).json()
+    assert len(client.get(f"/api/chat/{whole['id']}/messages").json()) == 4
+    assert len(client.get(f"/api/chat/{chat}/messages").json()) == 4
