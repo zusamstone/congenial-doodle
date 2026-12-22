@@ -169,6 +169,9 @@ class DownloadManager:
             size_before = part.stat().st_size if part.exists() else 0
             try:
                 await self._stream(download, url, part, before)
+                if part.stat().st_size < file["size"]:
+                    # Such as the login page of a hotel's network, sent in place of the file.
+                    raise httpx.ReadError("The answer was shorter than the file")
             except httpx.HTTPError as error:
                 # Only count attempts that got nowhere, so a flaky line still finishes.
                 progressed = part.exists() and part.stat().st_size > size_before

@@ -70,6 +70,26 @@ async def test_resumes_a_partial_file(tmp_path: Path, monkeypatch: pytest.Monkey
     assert part.with_suffix("").read_bytes() == DATA
 
 
+async def test_gives_up_on_answers_that_are_not_the_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked = 0
+
+    def handler(_: httpx.Request) -> httpx.Response:
+        nonlocal asked
+        asked += 1
+        return httpx.Response(200, text="Log in to use this network")
+
+    async def no_wait(_: float) -> None:
+        pass
+
+    serve(monkeypatch, handler)
+    monkeypatch.setattr("hub.downloads.asyncio.sleep", no_wait)
+    result = await run(tmp_path, files())
+    assert result["status"] == "error" and "connection" in result["error"]
+    assert asked < 10
+
+
 async def test_rejects_a_damaged_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     serve(monkeypatch, ranged)
     result = await run(tmp_path, files(sha256="0" * 64))
