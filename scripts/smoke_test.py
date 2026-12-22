@@ -56,14 +56,7 @@ def check_window(app: subprocess.Popen[bytes]) -> None:
     print(f"The window showed the app after {time.monotonic() - started:.0f} more seconds")
     ctypes.windll.user32.SetForegroundWindow(find_window())
     time.sleep(3)
-    picture = ImageGrab.grab()
-    picture.save(ROOT / "window.png")
-    import base64
-    import io
-
-    small = io.BytesIO()
-    picture.convert("RGB").save(small, "JPEG", quality=50)
-    print("TEMP-SHOT 2", base64.b64encode(small.getvalue()).decode())
+    ImageGrab.grab().save(ROOT / "window.png")
 
 
 def check_closing(app: subprocess.Popen[bytes]) -> None:

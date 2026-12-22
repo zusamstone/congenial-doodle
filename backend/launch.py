@@ -95,6 +95,8 @@ class Backend:
             self.server = uvicorn.Server(config)
             self.server.run()
             self.failed = not self.server.started
+        except KeyboardInterrupt:
+            pass  # Ctrl+C is how to quit when there is no window
         except BaseException:
             self.failed = True
             get_logs_dir().mkdir(parents=True, exist_ok=True)
