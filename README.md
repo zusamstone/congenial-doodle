@@ -47,7 +47,7 @@ npm run lint
 npm run build && npm start
 ```
 
-To build the installer, use Windows with [Inno Setup 6](https://jrsoftware.org/isdl.php), run `pip install -r backend/requirements-build.txt` and then `python packaging/build.py`. Every pull request builds one too, under the CI run's artifacts. Pushing a tag such as `v0.3.0` publishes it as a release.
+To build the installer, use Windows with [Inno Setup 6](https://jrsoftware.org/isdl.php), run `pip install --require-hashes -r backend/requirements-build.lock` and then `python packaging/build.py`. Every pull request builds one too, under the CI run's artifacts. Pushing a tag such as `v0.3.0` publishes it as a release.
 
 | Folder | Contents |
 | --- | --- |

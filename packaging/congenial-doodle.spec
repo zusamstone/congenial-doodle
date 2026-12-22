@@ -33,6 +33,10 @@ analysis = Analysis(
     hiddenimports=["aiosqlite", "sqlalchemy.dialects.sqlite.aiosqlite"],
     excludes=["tkinter"],
 )
+# The window library also brings its parts for Android and for other processors.
+UNUSED = ("pywebview-android.jar", "win-arm64", "win-x86")
+analysis.datas = [entry for entry in analysis.datas if not any(u in entry[0] for u in UNUSED)]
+analysis.binaries = [entry for entry in analysis.binaries if not any(u in entry[0] for u in UNUSED)]
 executable = EXE(
     PYZ(analysis.pure),
     analysis.scripts,
