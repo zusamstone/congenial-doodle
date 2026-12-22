@@ -1,0 +1,93 @@
+# Temporary: finds out why Windows Defender warns about the installer.
+name: Defender check
+on:
+  push:
+    branches: ['claude/project-thread-aypxic']
+    paths: ['.github/workflows/defender-check.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  scan:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - run: pip install -r backend/requirements-build.txt
+      - name: Set up Defender
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          Set-Service WinDefend -StartupType Automatic -ErrorAction Continue
+          Start-Service WinDefend -ErrorAction Continue
+          # Checks with Microsoft by fingerprint only. No file is sent anywhere.
+          Set-MpPreference -SubmitSamplesConsent NeverSend -MAPSReporting Advanced -CloudBlockLevel High
+          Set-MpPreference -DisableRealtimeMonitoring $true
+          & "$env:ProgramFiles\Windows Defender\MpCmdRun.exe" -SignatureUpdate
+          & "$env:ProgramFiles\Windows Defender\MpCmdRun.exe" -ValidateMapsConnection
+          Get-MpComputerStatus | Format-List AMEngineVersion,AMProductVersion,AntivirusSignatureVersion,AntivirusSignatureLastUpdated,AMServiceEnabled,AntivirusEnabled,RealTimeProtectionEnabled
+      - name: Scan
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $mp = "$env:ProgramFiles\Windows Defender\MpCmdRun.exe"
+          function Scan($path) {
+            $out = & $mp -Scan -ScanType 3 -File $path -DisableRemediation 2>&1 | Out-String
+            "SCAN $path exit=$LASTEXITCODE"; $out.Trim()
+          }
+          New-Item -ItemType Directory C:\w | Out-Null
+          # The harmless standard test file, to prove that the scanner works.
+          [IO.File]::WriteAllText('C:\w\control.txt', 'X5O!P%@AP[4\PZX54(P^)7CC)7}$EICAR' + '-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*')
+          Scan C:\w\control.txt
+          $builds = [ordered]@{ '81e1812'='17519605449'; 'e079ad2-pr14'='17520329331'; '74d8d6f-merged'='17520109747'; '6eee035-pr15'='17522325533'; '3df5169-pr15fix'='17522012715' }
+          foreach ($name in $builds.Keys) {
+            $zip = "C:\w\$name.zip"
+            Invoke-WebRequest "https://api.github.com/repos/$env:GITHUB_REPOSITORY/actions/artifacts/$($builds[$name])/zip" -Headers @{Authorization="Bearer $env:GH_TOKEN"} -OutFile $zip
+            Expand-Archive $zip "C:\w\$name"
+            $exe = "C:\w\$name\Congenial-Doodle-Setup.exe"
+            "SHA256 $name $((Get-FileHash $exe).Hash) $((Get-Item $exe).Length) bytes"
+            Scan $exe
+          }
+          $setup = Start-Process C:\w\e079ad2-pr14\Congenial-Doodle-Setup.exe '/VERYSILENT','/SUPPRESSMSGBOXES' -Wait -PassThru
+          "installed: $($setup.ExitCode)"
+          $app = "$env:LOCALAPPDATA\Programs\Congenial Doodle"
+          Scan $app
+          Get-ChildItem $app -Recurse -File -Include *.exe,*.dll,*.pyd | ForEach-Object {
+            $out = & $mp -Scan -ScanType 3 -File $_.FullName -DisableRemediation 2>&1 | Out-String
+            if ($LASTEXITCODE -ne 0) { "FLAGGED $($_.FullName) $out" }
+          }
+          Get-MpThreatDetection | Format-List ThreatID,Resources,InitialDetectionTime
+          Get-MpThreat | Format-List ThreatName,ThreatID,SeverityID,Resources
+      - name: Where every file comes from
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          pip list --format=freeze
+          @'
+          import hashlib, os, sys, sysconfig
+          from pathlib import Path
+          def digest(p): return hashlib.sha256(p.read_bytes()).hexdigest()
+          app = Path(os.environ["LOCALAPPDATA"]) / "Programs" / "Congenial Doodle"
+          known = {}
+          for name, root in (("site-packages", sysconfig.get_path("purelib")), ("python", sys.base_prefix)):
+              for p in Path(root).rglob("*"):
+                  if p.is_file():
+                      try: known.setdefault(digest(p), f"{name}/{p.relative_to(root)}")
+                      except OSError: pass
+          for p in Path(r"C:\Windows\System32").glob("*.dll"):
+              try: known.setdefault(digest(p), f"System32/{p.name}")
+              except OSError: pass
+          for p in sorted(app.rglob("*")):
+              if p.is_file():
+                  d = digest(p)
+                  print("FILE", d[:16], p.stat().st_size, p.relative_to(app), "<-", known.get(d, "UNMATCHED"))
+          '@ | Set-Content C:\w\origin.py
+          python C:\w\origin.py
+          Get-ChildItem "$env:LOCALAPPDATA\Programs\Congenial Doodle" -Recurse -Include *.exe,*.dll,*.pyd | ForEach-Object { $s = Get-AuthenticodeSignature $_.FullName; "SIGN $($_.Name) $($s.Status) $($s.SignerCertificate.Subject)" }
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          Get-Item $iscc | ForEach-Object { "INNO $($_.VersionInfo.ProductVersion) $((Get-FileHash $_).Hash) $((Get-AuthenticodeSignature $_).Status) $((Get-AuthenticodeSignature $_).SignerCertificate.Subject)" }
