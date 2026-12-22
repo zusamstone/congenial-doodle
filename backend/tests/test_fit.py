@@ -81,6 +81,19 @@ def test_splits_a_model_between_graphics_and_system_memory(
     assert found.gpu_memory <= fit.gpu_budget(pc)
 
 
+def test_a_split_chosen_by_hand(laptop: HardwareInfo) -> None:
+    pc = replace(laptop, ram_total=64 * fit.GIB)
+    size = int(18.49 * fit.GIB)
+    few = fit.estimate(size, pc, shape=QWEN_32B, gpu_layers=8)
+    assert (few.fit, few.gpu_share, few.over_gpu) == (fit.PARTIAL, 0.125, False)
+    assert fit.estimate(size, pc, shape=QWEN_32B, gpu_layers=0).fit == fit.CPU
+    # One more than what fits is already too much, and so is everything.
+    assert fit.estimate(size, pc, shape=QWEN_32B, gpu_layers=19).over_gpu is False
+    assert fit.estimate(size, pc, shape=QWEN_32B, gpu_layers=20).over_gpu is True
+    every = fit.estimate(size, pc, shape=QWEN_32B, gpu_layers=64)
+    assert every.fit == fit.TOO_BIG and every.ram_memory == 0
+
+
 def test_ram_decides_what_can_be_split(laptop: HardwareInfo) -> None:
     more_memory = replace(laptop, ram_total=64 * fit.GIB)
     assert verdict(30e9, laptop, 49e9) == fit.TOO_BIG

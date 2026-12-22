@@ -109,6 +109,7 @@ class Estimate:
     gpu_memory: int = 0
     ram_memory: int = 0
     gpu_share: float = 0  # The part of the model on the graphics card, from 0 to 1
+    over_gpu: bool = False  # Whether a split chosen by hand asks too much of the card
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -120,30 +121,37 @@ def estimate(
     params: Optional[int] = None,
     context: int = DEFAULT_CONTEXT,
     shape: Optional[Shape] = None,
+    gpu_layers: Optional[int] = None,
 ) -> Estimate:
     """
     Say how a model file of this size would run on this PC.
 
     A model that is too big for the graphics card is split: as many whole layers as fit
-    go on the card, and system memory must have room for the rest.
+    go on the card, and system memory must have room for the rest. `gpu_layers` is a
+    split that the person chose instead.
     """
     if not file_size:
         return Estimate(UNKNOWN)
     model = model_memory(file_size, params, context, shape)
     gpu = gpu_budget(hardware)
-    if model + COMPUTE_BUFFER <= gpu:
-        return Estimate(GPU, model + COMPUTE_BUFFER, 0, 1)
-    share = max(0, gpu - COMPUTE_BUFFER) / model
-    if shape:
-        share = math.floor(share * shape.layers) / shape.layers
-    on_gpu = int(model * share)
-    ram = model - on_gpu + PROCESS_MEMORY + (0 if share else COMPUTE_BUFFER)
-    # With unified memory, the graphics budget is all there is.
-    if hardware.unified_memory or ram > ram_budget(hardware.ram_total):
-        fit = TOO_BIG
+    if gpu_layers is not None and shape and hardware.used_gpus:
+        share = min(gpu_layers, shape.layers) / shape.layers
+    elif model + COMPUTE_BUFFER <= gpu:
+        share = 1.0
     else:
-        fit = PARTIAL if share else CPU
-    return Estimate(fit, on_gpu + COMPUTE_BUFFER if share else 0, ram, round(share, 3))
+        share = max(0, gpu - COMPUTE_BUFFER) / model
+        if shape:
+            share = math.floor(share * shape.layers) / shape.layers
+    on_gpu = int(model * share)
+    needs_gpu = on_gpu + COMPUTE_BUFFER if share else 0
+    if share == 1 and needs_gpu <= gpu:
+        return Estimate(GPU, needs_gpu, 0, 1)
+    over_gpu = needs_gpu > gpu
+    ram = 0 if share == 1 else model - on_gpu + PROCESS_MEMORY + (0 if share else COMPUTE_BUFFER)
+    # With unified memory, both parts come out of the graphics budget.
+    room = gpu - needs_gpu if hardware.unified_memory else ram_budget(hardware.ram_total)
+    fit = TOO_BIG if over_gpu or ram > room else PARTIAL if share else CPU
+    return Estimate(fit, needs_gpu, ram, round(share, 3), over_gpu)
 
 
 @dataclass

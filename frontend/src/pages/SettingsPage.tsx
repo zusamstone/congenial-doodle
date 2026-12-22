@@ -83,7 +83,7 @@ export function SettingsPage() {
             </Row>
             <Row
               title={`Creativity: ${settings.temperature}`}
-              hint="Lower is more focused and predictable. Higher is more varied."
+              hint="Lower is more focused and predictable. Higher is more varied. Each model can have its own, under My models."
             >
               <input
                 type="range"
@@ -100,8 +100,8 @@ export function SettingsPage() {
               />
             </Row>
             <Row
-              title="Context length"
-              hint="How much of a chat the model can see. Longer needs more memory. Applies the next time a model loads."
+              title="Conversation length"
+              hint="How much of a chat a model can look back on. More needs more memory. Applies the next time a model loads. Each model can have its own, under My models."
             >
               <select
                 className="field"

@@ -14,7 +14,7 @@ const LABELS: Record<Fit, { text: string; hint: string; color: string }> = {
   },
   cpu: {
     text: 'Fits, on processor',
-    hint: 'Runs on your processor, because no graphics card was found.',
+    hint: 'Runs on your processor, without a graphics card.',
     color: 'text-warn bg-warn/12',
   },
   too_big: {
@@ -25,15 +25,17 @@ const LABELS: Record<Fit, { text: string; hint: string; color: string }> = {
   unknown: { text: 'Size unknown', hint: 'Open it to see its files.', color: 'text-muted bg-hover' },
 };
 
-export function FitBadge({ model }: { model: Pick<Estimate, 'fit' | 'gpu_share'> }) {
+export function FitBadge({ model }: { model: Pick<Estimate, 'fit' | 'gpu_share' | 'over_gpu'> }) {
   const { text, hint, color } = LABELS[model.fit];
   const share = Math.round(model.gpu_share * 100);
+  let label = model.fit === 'partial' ? `Slower, ${share}% on GPU` : text;
+  if (model.over_gpu) label = 'Too much for your GPU';
   return (
     <span
-      title={hint}
+      title={model.over_gpu ? 'Asks for more graphics memory than is free.' : hint}
       className={clsx('rounded-md px-1.5 py-0.5 text-xs font-medium whitespace-nowrap', color)}
     >
-      {model.fit === 'partial' ? `Slower, ${share}% on GPU` : text}
+      {label}
     </span>
   );
 }

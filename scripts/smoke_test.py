@@ -122,9 +122,14 @@ def check(client: httpx.Client) -> None:
     models = ok(client.get("/api/models/")).json()
     print("Downloaded:", models)
 
-    state = ok(client.post("/api/models/load", json={"model": models[0]["id"]})).json()
+    which = {"model": models[0]["id"]}
+    chosen = {"context": 4096, "gpu_layers": 0, "temperature": 0.1}
+    saved = ok(client.put("/api/models/settings", params=which, json=chosen)).json()
+    print("Settings:", saved)
+    assert saved["max_context"] >= 4096 and saved["estimate"]["ram_memory"] > 0
+    state = ok(client.post("/api/models/load", json=which)).json()
     print("Engine:", state)
-    assert state["status"] == "ready"
+    assert state["status"] == "ready" and state["context"] == 4096
     assert state["memory"]["ram"] > 50e6, "The engine's memory report wasn't understood"
 
     chat = ok(client.post("/api/chat/", json={})).json()

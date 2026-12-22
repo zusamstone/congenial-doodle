@@ -15,6 +15,7 @@ from loguru import logger
 
 from engine import runtime
 from engine.runtime import EngineError
+from hub import gguf
 from utils.hardware_detection import HardwareInfo
 from utils.portable_paths import get_engine_dir, get_logs_dir
 
@@ -67,6 +68,7 @@ class Engine:
         self.status = "idle"  # idle, installing, loading, ready or error
         self.model: Optional[str] = None
         self.context: Optional[int] = None
+        self.gpu_layers: Optional[int] = None  # None when llama.cpp decides
         self.error: Optional[str] = None
         self.memory: Optional[Dict[str, int]] = None
         self.received = 0
@@ -84,6 +86,7 @@ class Engine:
             "status": self.status,
             "model": self.model,
             "context": self.context,
+            "gpu_layers": self.gpu_layers,
             "memory": self.memory,
             "error": self.error,
             "received": self.received,
@@ -92,6 +95,12 @@ class Engine:
             "version": installed["version"] if installed else None,
             "backend": installed["backend"] if installed else None,
         }
+
+    def has_loaded(self, model_id: str, context: int, gpu_layers: Optional[int]) -> bool:
+        """Whether this model is ready with these settings, so loading it changes nothing."""
+        wanted = (model_id, context, gpu_layers)
+        current = (self.model, self.context, self.gpu_layers)
+        return self.status == "ready" and self._running() and current == wanted
 
     def ram_in_use(self) -> int:
         """System memory the loaded model holds, which unloading it frees."""
@@ -105,7 +114,7 @@ class Engine:
 
     def _fail(self, message: str) -> None:
         self.status, self.error, self.model, self.context = "error", message, None, None
-        self.memory = None
+        self.memory = self.gpu_layers = None
 
     def _on_progress(self, received: int, total: int) -> None:
         self.received, self.total = received, total
@@ -129,20 +138,24 @@ class Engine:
             raise EngineError(self.error or "") from error
 
     async def load(
-        self, model_id: str, path: Path, hardware: HardwareInfo, context: int
+        self,
+        model_id: str,
+        path: Path,
+        hardware: HardwareInfo,
+        context: int,
+        gpu_layers: Optional[int] = None,
     ) -> None:
         """Load a model, installing llama.cpp first if this is the first time."""
         async with self._lock:
-            if self.status == "ready" and self._running():
-                if (self.model, self.context) == (model_id, context):
-                    return
+            if self.has_loaded(model_id, context, gpu_layers):
+                return
             await self._stop()
             if runtime.installed() is None:
                 await self._install(hardware)
             self.status, self.error = "loading", None
-            self.model, self.context = model_id, context
+            self.model, self.context, self.gpu_layers = model_id, context, gpu_layers
             try:
-                await self._start(path, context)
+                await self._start(path, context, gpu_layers)
             except EngineError as error:
                 await self._stop()
                 self._fail(str(error))
@@ -157,13 +170,13 @@ class Engine:
         async with self._lock:
             await self._stop()
 
-    async def _start(self, path: Path, context: int) -> None:
+    async def _start(self, path: Path, context: int, gpu_layers: Optional[int]) -> None:
         installed = runtime.installed()
         if installed is None:
             raise EngineError("The engine isn't installed.")
         self._port = _free_port()
-        # The number of GPU layers is left out on purpose: llama.cpp then measures
-        # free graphics memory and puts as many layers there as fit, leaving 1 GiB, so
+        # The number of GPU layers is left out unless the person chose it. llama.cpp then
+        # measures free graphics memory and puts as many layers there as fit, leaving 1 GiB, so
         # the driver never spills into slow shared memory. It doesn't check system
         # memory, which is why the load route does.
         command = [
@@ -175,6 +188,11 @@ class Engine:
             # Detailed enough to say how much memory the model took.
             "--verbosity", "4",
         ]
+        if gpu_layers is not None:
+            # llama.cpp counts the output as one more layer.
+            shape = gguf.shape_of_file(path)
+            everything = shape is not None and gpu_layers >= shape.layers
+            command += ["--gpu-layers", "all" if everything else str(gpu_layers)]
         # Keeps websites, which can reach local ports too, from using the model.
         self._key = secrets.token_urlsafe(32)
         log_path = get_logs_dir() / "llama-server.log"
@@ -224,7 +242,7 @@ class Engine:
                 await asyncio.to_thread(process.wait)
         (get_engine_dir() / "server.pid").unlink(missing_ok=True)
         self.status, self.model, self.context, self.error = "idle", None, None, None
-        self.memory = None
+        self.memory = self.gpu_layers = None
 
     async def chat(
         self, messages: List[Dict[str, str]], sampling: Dict[str, Any]

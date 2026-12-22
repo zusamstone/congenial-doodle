@@ -6,6 +6,26 @@ export interface Estimate {
   gpu_memory: number;
   ram_memory: number;
   gpu_share: number;
+  /** Whether a split chosen by hand asks too much of the graphics card. */
+  over_gpu?: boolean;
+}
+
+/** What the person chose for one model. Null is decided for them. */
+export interface ModelChoices {
+  context: number | null;
+  gpu_layers: number | null;
+  temperature: number | null;
+}
+
+/** A model's settings, and the memory it needs with them. */
+export interface ModelSettingsInfo {
+  chosen: ModelChoices;
+  defaults: { context: number; temperature: number };
+  estimate: Estimate;
+  warning: string | null;
+  /** Null when there is no graphics card to put layers on. */
+  layers: number | null;
+  max_context: number | null;
 }
 
 export interface Chat {

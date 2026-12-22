@@ -17,6 +17,7 @@
 - **Data** of the installed app is in `%LOCALAPPDATA%\Congenial Doodle`, never next to the program, because updates replace that folder.
 - **Models** run in llama.cpp's official prebuilt `llama-server`, which `backend/engine/runtime.py` downloads and `backend/engine/server.py` runs. Don't bring back `llama-cpp-python`: it has no Windows wheels on PyPI, so installing it needs a C++ compiler.
 - **What fits a PC** is decided only in `backend/hub/fit.py`. The search filter, labels, advice and recommended version must all use it, so they never contradict each other. It splits a model between graphics and system memory, and `hub/gguf.py` reads the model's shape for the cache size.
+- **Settings of one model** are rows in the settings table with the key `model:<id>` (`ModelSettings` in `backend/services.py`). A field that is missing is decided by the app. The settings panel previews memory with `POST /api/models/settings/preview`, which uses `fit.py` too.
 - **The models folder is the list of models** (`backend/library.py`). There is no models table.
 - **Replies** stream as one JSON object per line from `POST /api/chat/{id}/reply`. There is no WebSocket.
 - **Interface**: shared state is in `frontend/src/state`, and colors are CSS variables in `globals.css`.

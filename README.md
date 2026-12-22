@@ -7,6 +7,7 @@ Chat with AI models that run on your own PC. Nothing you type leaves it.
 - **Chat** with streamed replies, visible thinking, editing, retrying, and saved chats
 - **Find models** on Hugging Face, sorted by trend, downloads, likes or date
 - **Know what fits**: the app reads your graphics card and memory, labels every model, and picks the version that suits your PC
+- **Adjust each model** with settings in plain words that show the memory they need, and warn before a choice won't fit
 - **Download** with progress, resume and checksum checks
 
 It runs models with [llama.cpp](https://github.com/ggml-org/llama.cpp), which the app downloads ready-made for your graphics card. No compiler is needed.

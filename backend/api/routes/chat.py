@@ -17,7 +17,13 @@ from database.db import async_session_maker, get_db
 from database.models import Chat, Message, utcnow
 from engine.runtime import EngineError
 from engine.server import ContextFullError
-from services import AppSettings, Services, get_services, load_settings
+from services import (
+    AppSettings,
+    Services,
+    get_services,
+    load_model_settings,
+    load_settings,
+)
 
 router = APIRouter()
 
@@ -194,6 +200,9 @@ async def reply(
     if services.engine.state()["status"] != "ready":
         raise HTTPException(409, "Load a model first.")
     settings = await load_settings(db)
+    chosen = await load_model_settings(db, services.engine.model or "")
+    if chosen.temperature is not None:
+        settings = settings.model_copy(update={"temperature": chosen.temperature})
 
     if request.replace_from is not None:
         await db.execute(

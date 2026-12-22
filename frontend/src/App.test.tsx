@@ -29,6 +29,7 @@ const RESPONSES: Record<string, unknown> = {
   },
 };
 const requests: string[] = [];
+const bodies: unknown[] = [];
 
 beforeEach(() => {
   requests.length = 0;
@@ -39,6 +40,7 @@ beforeEach(() => {
   };
   vi.stubGlobal('fetch', (url: string, init?: RequestInit) => {
     requests.push(url);
+    if (init?.method === 'PUT') bodies.push(JSON.parse(String(init.body)));
     if (url === '/api/models/load' && !String(init?.body).includes('"force":true')) {
       return Promise.resolve(Response.json({ detail: 'It needs 40 GB.' }, { status: 409 }));
     }
@@ -81,4 +83,34 @@ it('asks before loading a model that does not fit', async () => {
   await userEvent.click(screen.getByRole('button', { name: 'Load anyway' }));
   await waitFor(() => expect(requests.filter((url) => url === '/api/models/load')).toHaveLength(2));
   expect(screen.queryByText('It needs 40 GB.')).toBeNull();
+});
+
+it('previews memory, warns, and saves settings for one model', async () => {
+  const model = { id: 'a/b/m.gguf', name: 'm', quant: null, size: 4e9, params: null, fit: 'gpu', gpu_share: 1 };
+  RESPONSES['/api/models/'] = [model];
+  const estimate = { fit: 'gpu', gpu_memory: 6 * GIB, ram_memory: 0, gpu_share: 1 };
+  const chosen = { context: null, gpu_layers: null, temperature: null };
+  const info = {
+    chosen, defaults: { context: 8192, temperature: 0.7 }, estimate, warning: null,
+    layers: 32, max_context: 40960,
+  };
+  RESPONSES['/api/models/settings'] = info;
+  RESPONSES['/api/models/settings/preview'] = info;
+  window.history.pushState({}, '', '/library');
+  render(<App />);
+  await userEvent.click(await screen.findByRole('button', { name: 'Settings for m' }));
+  expect(await screen.findByText('32 of 32 layers')).toBeTruthy();
+  expect(screen.getByText('Needs about 6 GB graphics memory')).toBeTruthy();
+  expect(screen.queryByRole('option', { name: /65,536/ })).toBeNull();
+
+  RESPONSES['/api/models/settings/preview'] = { ...info, warning: 'Too much.' };
+  await userEvent.selectOptions(
+    screen.getByRole('combobox', { name: 'Conversation length' }), '40960',
+  );
+  expect(await screen.findByText('Too much.')).toBeTruthy();
+  await userEvent.click(screen.getByRole('checkbox', { name: 'Let the app choose' }));
+  expect(screen.getByRole('slider', { name: 'Layers on the graphics card' })).toBeTruthy();
+  await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+  await waitFor(() => expect(screen.queryByText('Model settings')).toBeNull());
+  expect(bodies.at(-1)).toEqual({ context: 40960, gpu_layers: 32, temperature: null });
 });

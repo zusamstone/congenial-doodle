@@ -1,5 +1,6 @@
 import asyncio
 import json
+from dataclasses import replace
 from typing import Any, AsyncGenerator, Iterator
 
 import pytest
@@ -11,6 +12,8 @@ from engine.server import ContextFullError
 from hub import fit
 from main import app
 from services import Services, get_services
+from tests.test_gguf import LLAMA, header
+from utils.hardware_detection import HardwareInfo
 from utils.portable_paths import get_models_dir
 
 
@@ -31,6 +34,7 @@ class FakeEngine:
         self, messages: list[dict[str, str]], _sampling: dict[str, Any]
     ) -> AsyncGenerator[dict[str, Any], None]:
         self.requests.append(messages)
+        self.sampling = _sampling
         if len(messages) > self.max_messages:
             raise ContextFullError("too long")
         yield {"thinking": "Hmm"}
@@ -40,8 +44,11 @@ class FakeEngine:
         yield {"text": "there"}
         yield {"stats": {"tokens": 2, "tokens_per_second": 50.0}}
 
-    async def load(self, model: str, *_: Any) -> None:
-        self.model = model
+    async def load(self, model: str, _path: Any, _hardware: Any, *settings: Any) -> None:
+        self.model, self.loaded_with = model, settings
+
+    def has_loaded(self, *_: Any) -> bool:
+        return False
 
     def ram_in_use(self) -> int:
         return 0
@@ -213,3 +220,43 @@ def test_warns_when_other_apps_use_the_memory() -> None:
     assert memory_warning(split, 10 * gib) is None
     warning = memory_warning(split, 4 * gib)
     assert warning is not None and "9.0 GB of system memory, and only 4.0 GB" in warning
+
+
+def test_each_model_keeps_its_own_settings(
+    client: TestClient, engine: FakeEngine, monkeypatch: pytest.MonkeyPatch, laptop: HardwareInfo
+) -> None:
+    model = "acme/own/own-8B-Q4_K_M.gguf"
+    file = get_models_dir() / model
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_bytes(header(arch="llama", **LLAMA))
+    monkeypatch.setattr("library.size_of", lambda _path: int(4.9e9))
+    monkeypatch.setattr("services.get_hardware_info", lambda: replace(laptop, ram_total=64 * 2**30))
+    monkeypatch.setattr("api.routes.models.memory_available", lambda: 60 * 2**30)
+    client.get("/api/system/hardware")
+    where = {"params": {"model": model}}
+
+    start = client.get("/api/models/settings", **where).json()
+    assert start["layers"] == 32 and start["max_context"] == 131072
+    assert start["estimate"]["fit"] == fit.GPU and start["warning"] is None
+
+    longer = client.post("/api/models/settings/preview", json={"context": 32768}, **where).json()
+    assert longer["estimate"]["fit"] == fit.PARTIAL
+    pushed = {"context": 32768, "gpu_layers": 32}
+    forced = client.post("/api/models/settings/preview", json=pushed, **where).json()
+    assert forced["estimate"]["over_gpu"] and "graphics card" in forced["warning"]
+    assert client.get("/api/models/settings", **where).json() == start, "A preview saved something"
+
+    chosen = {"context": 4096, "gpu_layers": 10, "temperature": 0.2}
+    assert client.put("/api/models/settings", json=chosen, **where).json()["chosen"] == chosen
+    listed = {m["id"]: m for m in client.get("/api/models/").json()}
+    assert listed[model]["gpu_share"] == round(10 / 32, 3)
+    assert client.post("/api/models/load", json={"model": model}).is_success
+    assert engine.loaded_with == (4096, 10)
+    reply(client, new_chat(client), content="Hi")
+    assert engine.sampling["temperature"] == 0.2
+
+    assert client.put("/api/models/settings", json={"context": 1}, **where).status_code == 422
+    assert client.delete(f"/api/models/{model}").status_code == 204
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_bytes(header(arch="llama", **LLAMA))
+    assert client.get("/api/models/settings", **where).json()["chosen"]["context"] is None

@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
-import { Check, ChevronDown, LoaderCircle, Power } from 'lucide-react';
+import { Check, ChevronDown, LoaderCircle, Power, SlidersHorizontal } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { useApp } from '@/state/app';
 import type { EngineState } from '@/types';
 import { describeMemory, formatSize, modelName } from '@/utils/format';
 import { FitBadge } from './FitBadge';
+import { ModelSettings } from './ModelSettings';
 
 function label(engine: EngineState | null): string {
   if (engine?.status === 'installing') {
@@ -21,6 +22,7 @@ function label(engine: EngineState | null): string {
 export function ModelPicker() {
   const { engine, models, loadModel, unloadModel } = useApp();
   const [open, setOpen] = useState(false);
+  const [adjusting, setAdjusting] = useState<string | null>(null);
   const root = useRef<HTMLDivElement>(null);
   const busy = engine?.status === 'installing' || engine?.status === 'loading';
 
@@ -92,6 +94,17 @@ export function ModelPicker() {
             </Link>
             {engine?.status === 'ready' && (
               <button
+                className="btn ml-auto text-muted hover:bg-hover"
+                onClick={() => {
+                  setOpen(false);
+                  setAdjusting(engine.model);
+                }}
+              >
+                <SlidersHorizontal className="size-4" /> Settings
+              </button>
+            )}
+            {engine?.status === 'ready' && (
+              <button
                 className="btn text-muted hover:bg-hover"
                 onClick={() => {
                   setOpen(false);
@@ -104,6 +117,7 @@ export function ModelPicker() {
           </div>
         </div>
       )}
+      {adjusting && <ModelSettings id={adjusting} onClose={() => setAdjusting(null)} />}
       {!open && engine?.status === 'error' && engine.error && (
         <p role="alert" className="absolute left-3 z-10 mt-1 w-96 max-w-[80vw] rounded-lg border bg-raised p-3 text-sm text-bad shadow">
           {engine.error}

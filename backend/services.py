@@ -3,7 +3,8 @@ import asyncio
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from database.models import Setting
@@ -14,6 +15,7 @@ from utils.hardware_detection import HardwareInfo, get_hardware_info
 from utils.portable_paths import get_models_dir
 
 _SETTINGS_KEY = "app"
+_MODEL_PREFIX = "model:"
 
 
 class AppSettings(BaseModel):
@@ -37,6 +39,42 @@ class AppSettings(BaseModel):
 
     def models_path(self) -> Path:
         return Path(self.models_dir) if self.models_dir else get_models_dir()
+
+
+class ModelSettings(BaseModel):
+    """What the person chose for one model. Anything left out is decided for them."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    context: Optional[int] = Field(None, ge=512, le=1_048_576)
+    gpu_layers: Optional[int] = Field(None, ge=0, le=10_000)
+    temperature: Optional[float] = Field(None, ge=0, le=2)
+
+
+async def load_model_settings(db: AsyncSession, model_id: str) -> ModelSettings:
+    row = await db.get(Setting, _MODEL_PREFIX + model_id)
+    return ModelSettings.model_validate(row.value) if row else ModelSettings()
+
+
+async def all_model_settings(db: AsyncSession) -> Dict[str, ModelSettings]:
+    rows = await db.scalars(select(Setting).where(Setting.key.startswith(_MODEL_PREFIX)))
+    return {
+        row.key.removeprefix(_MODEL_PREFIX): ModelSettings.model_validate(row.value)
+        for row in rows
+    }
+
+
+async def save_model_settings(db: AsyncSession, model_id: str, chosen: ModelSettings) -> None:
+    """Store what was chosen for a model. Nothing is kept when that is nothing."""
+    values = chosen.model_dump(exclude_none=True)
+    row = await db.get(Setting, _MODEL_PREFIX + model_id)
+    if row and values:
+        row.value = values
+    elif row:
+        await db.delete(row)
+    elif values:
+        db.add(Setting(key=_MODEL_PREFIX + model_id, value=values))
+    await db.commit()
 
 
 async def load_settings(db: AsyncSession) -> AppSettings:

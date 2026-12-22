@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
-import { Trash2 } from 'lucide-react';
+import { SlidersHorizontal, Trash2 } from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { Downloads } from '@/components/Downloads';
 import { FitBadge } from '@/components/FitBadge';
+import { ModelSettings } from '@/components/ModelSettings';
 import { useApp } from '@/state/app';
 import type { LocalModel } from '@/types';
 import { api, encodePath, errorText } from '@/utils/api';
@@ -12,6 +13,7 @@ import { formatSize } from '@/utils/format';
 export function LibraryPage() {
   const { models, engine, refreshModels, loadModel } = useApp();
   const [deleting, setDeleting] = useState<LocalModel | null>(null);
+  const [adjusting, setAdjusting] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const navigate = useNavigate();
   const total = models.reduce((sum, model) => sum + model.size, 0);
@@ -73,6 +75,14 @@ export function LibraryPage() {
                 </button>
                 <button
                   className="btn-icon"
+                  aria-label={`Settings for ${model.name}`}
+                  title="Settings"
+                  onClick={() => setAdjusting(model.id)}
+                >
+                  <SlidersHorizontal className="size-4" />
+                </button>
+                <button
+                  className="btn-icon"
                   aria-label={`Delete ${model.name}`}
                   title="Delete"
                   onClick={() => setDeleting(model)}
@@ -84,6 +94,7 @@ export function LibraryPage() {
           </ul>
         )}
       </div>
+      {adjusting && <ModelSettings id={adjusting} onClose={() => setAdjusting(null)} />}
       {deleting && (
         <ConfirmDialog
           title="Delete model?"

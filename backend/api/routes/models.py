@@ -1,5 +1,6 @@
 """Routes for the models on this PC."""
 import asyncio
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import psutil
@@ -10,8 +11,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 import library
 from database.db import get_db
 from engine.runtime import EngineError
-from hub import fit
-from services import Services, get_services, load_settings
+from hub import fit, gguf
+from services import (
+    AppSettings,
+    ModelSettings,
+    Services,
+    all_model_settings,
+    get_services,
+    load_model_settings,
+    load_settings,
+    save_model_settings,
+)
 
 router = APIRouter()
 
@@ -22,18 +32,35 @@ class LoadRequest(BaseModel):
     force: bool = False  # Load it even if it doesn't seem to fit
 
 
+def _find(settings: AppSettings, model_id: str) -> Path:
+    path = library.resolve(settings.models_path(), model_id)
+    if path is None:
+        raise HTTPException(404, "That model isn't in your models folder.")
+    return path
+
+
 def _gb(size: int) -> str:
     return f"{size / fit.GIB:.1f} GB"
 
 
+def memory_available() -> int:
+    return psutil.virtual_memory().available
+
+
 def memory_warning(estimate: fit.Estimate, ram_available: int) -> Optional[str]:
     """Say why loading a model now could slow the PC to a crawl, if it could."""
+    if estimate.over_gpu:
+        return (
+            f"This puts about {_gb(estimate.gpu_memory)} on your graphics card, which is more "
+            "than it has free. The model may not load, or replies can be very slow. Put fewer "
+            "layers on the card, or let the app choose."
+        )
     if estimate.fit == fit.TOO_BIG:
         needed = _gb(estimate.gpu_memory + estimate.ram_memory)
         return (
             f"This model needs about {needed} of memory, which is more than this PC can "
-            "give it. Loading it can make the PC very slow. A smaller version or model "
-            "is a better choice."
+            "give it. Loading it can make the PC very slow. A smaller version, a "
+            "smaller model or a shorter context length is a better choice."
         )
     if estimate.ram_memory > ram_available:
         return (
@@ -44,14 +71,91 @@ def memory_warning(estimate: fit.Estimate, ram_available: int) -> Optional[str]:
     return None
 
 
+async def _estimate(
+    services: Services, path: Path, context: int, gpu_layers: Optional[int]
+) -> tuple[fit.Estimate, Optional[str], Optional[gguf.Shape]]:
+    """How a model would run with these settings, and a warning if that is a bad idea."""
+    try:
+        size = await asyncio.to_thread(library.size_of, path)
+    except OSError as error:
+        raise HTTPException(404, "Part of this model is missing. Download it again.") from error
+    shape = await asyncio.to_thread(gguf.shape_of_file, path)
+    estimate = library.estimate(
+        path, size, await services.hardware(), context, gpu_layers, shape
+    )
+    # The model that is loaded now makes room first.
+    free = memory_available() + services.engine.ram_in_use()
+    return estimate, memory_warning(estimate, free), shape
+
+
+async def _describe(
+    services: Services, db: AsyncSession, model_id: str, chosen: ModelSettings
+) -> Dict[str, Any]:
+    """Everything the settings panel shows for these choices."""
+    settings = await load_settings(db)
+    path = _find(settings, model_id)
+    estimate, warning, shape = await _estimate(
+        services, path, chosen.context or settings.context, chosen.gpu_layers
+    )
+    hardware = await services.hardware()
+    return {
+        "chosen": chosen.model_dump(),
+        "defaults": {"context": settings.context, "temperature": settings.temperature},
+        "estimate": estimate.to_dict(),
+        "warning": warning,
+        # Without a graphics card, or for a file it can't read, there is nothing to split.
+        "layers": shape.layers if shape and hardware.used_gpus else None,
+        "max_context": shape.trained_context if shape else None,
+    }
+
+
+@router.get("/settings")
+async def get_model_settings(
+    model: str,
+    services: Services = Depends(get_services),
+    db: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    """A model's settings, and the memory it needs with them."""
+    return await _describe(services, db, model, await load_model_settings(db, model))
+
+
+@router.post("/settings/preview")
+async def preview_model_settings(
+    model: str,
+    chosen: ModelSettings,
+    services: Services = Depends(get_services),
+    db: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    """The memory a model would need with other settings. This changes nothing."""
+    return await _describe(services, db, model, chosen)
+
+
+@router.put("/settings")
+async def put_model_settings(
+    model: str,
+    chosen: ModelSettings,
+    services: Services = Depends(get_services),
+    db: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    """Save a model's settings. Those about memory apply the next time it loads."""
+    described = await _describe(services, db, model, chosen)
+    await save_model_settings(db, model, chosen)
+    return described
+
+
 @router.get("/")
 async def list_models(
     services: Services = Depends(get_services), db: AsyncSession = Depends(get_db)
 ) -> List[Dict[str, Any]]:
     """List the models in the models folder."""
     settings = await load_settings(db)
+    chosen = {
+        model: (own.context, own.gpu_layers)
+        for model, own in (await all_model_settings(db)).items()
+    }
     return await asyncio.to_thread(
-        library.list_models, settings.models_path(), await services.hardware(), settings.context
+        library.list_models, settings.models_path(), await services.hardware(),
+        settings.context, chosen,
     )
 
 
@@ -66,23 +170,18 @@ async def load_model(
     fit, this answers 409 with the reason, and `force` loads it anyway.
     """
     settings = await load_settings(db)
-    path = library.resolve(settings.models_path(), request.model)
-    if path is None:
-        raise HTTPException(404, "That model isn't in your models folder.")
-    context = request.context or settings.context
-    hardware = await services.hardware()
-    if not request.force and services.engine.model != request.model:
-        try:
-            size = await asyncio.to_thread(library.size_of, path)
-        except OSError as error:
-            raise HTTPException(404, "Part of this model is missing. Download it again.") from error
-        estimate = await asyncio.to_thread(library.estimate, path, size, hardware, context)
-        # The model that is loaded now makes room first.
-        free = psutil.virtual_memory().available + services.engine.ram_in_use()
-        if warning := memory_warning(estimate, free):
+    path = _find(settings, request.model)
+    chosen = await load_model_settings(db, request.model)
+    context = request.context or chosen.context or settings.context
+    wanted = (request.model, context, chosen.gpu_layers)
+    if not request.force and not services.engine.has_loaded(*wanted):
+        _, warning, _ = await _estimate(services, path, context, chosen.gpu_layers)
+        if warning:
             raise HTTPException(409, warning)
     try:
-        await services.engine.load(request.model, path, hardware, context)
+        await services.engine.load(
+            request.model, path, await services.hardware(), context, chosen.gpu_layers
+        )
     except EngineError as error:
         raise HTTPException(502, str(error)) from error
     return services.engine.state()
@@ -102,13 +201,12 @@ async def delete_model(
     db: AsyncSession = Depends(get_db),
 ) -> None:
     """Delete a model's files from the PC."""
-    root = (await load_settings(db)).models_path()
-    path = library.resolve(root, model_id)
-    if path is None:
-        raise HTTPException(404, "That model isn't in your models folder.")
+    settings = await load_settings(db)
+    path = _find(settings, model_id)
     if services.engine.model == model_id:
         await services.engine.unload()
     try:
-        await asyncio.to_thread(library.delete, root, path)
+        await asyncio.to_thread(library.delete, settings.models_path(), path)
     except OSError as error:
         raise HTTPException(409, f"Couldn't delete the model: {error.strerror}") from error
+    await save_model_settings(db, model_id, ModelSettings())

@@ -7,7 +7,7 @@ LM Studio models folder works.
 """
 import re
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from hub import fit, gguf
 from utils.hardware_detection import HardwareInfo
@@ -28,10 +28,18 @@ def _parts(path: Path) -> List[Path]:
     ]
 
 
-def estimate(path: Path, size: int, hardware: HardwareInfo, context: int) -> fit.Estimate:
+def estimate(
+    path: Path,
+    size: int,
+    hardware: HardwareInfo,
+    context: int,
+    gpu_layers: Optional[int] = None,
+    shape: Optional[gguf.Shape] = None,
+) -> fit.Estimate:
     """Say how a downloaded model would run on this PC."""
     params = fit.params_from_name(path.stem)
-    return fit.estimate(size, hardware, params, context, gguf.shape_of_file(path))
+    shape = shape or gguf.shape_of_file(path)
+    return fit.estimate(size, hardware, params, context, shape, gpu_layers)
 
 
 def size_of(path: Path) -> int:
@@ -40,9 +48,15 @@ def size_of(path: Path) -> int:
 
 
 def list_models(
-    root: Path, hardware: HardwareInfo, context: int = fit.DEFAULT_CONTEXT
+    root: Path,
+    hardware: HardwareInfo,
+    context: int = fit.DEFAULT_CONTEXT,
+    chosen: Optional[Dict[str, Tuple[Optional[int], Optional[int]]]] = None,
 ) -> List[Dict[str, Any]]:
-    """List every complete model in the models folder."""
+    """
+    List every complete model in the models folder. `chosen` has the context length and
+    graphics card layers that the person set for a model.
+    """
     models = []
     for path in sorted(root.rglob("*.gguf")) if root.is_dir() else []:
         split = _PART.search(path.name)
@@ -52,14 +66,17 @@ def list_models(
             size = size_of(path)
         except OSError:
             continue  # A part is missing, so the model can't load
+        model_id = path.relative_to(root).as_posix()
+        own_context, gpu_layers = (chosen or {}).get(model_id, (None, None))
+        found = estimate(path, size, hardware, own_context or context, gpu_layers)
         models.append(
             {
-                "id": path.relative_to(root).as_posix(),
+                "id": model_id,
                 "name": _PART.sub("", path.name).removesuffix(".gguf"),
                 "quant": fit.quant_of(_PART.sub("", path.name)),
                 "size": size,
                 "params": fit.params_from_name(path.stem),
-                **estimate(path, size, hardware, context).to_dict(),
+                **found.to_dict(),
             }
         )
     return models
