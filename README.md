@@ -15,7 +15,7 @@ It runs models with [llama.cpp](https://github.com/ggml-org/llama.cpp), which th
 
 1. Download `Congenial-Doodle-Setup.exe` from [Releases](https://github.com/zusamstone/congenial-doodle/releases) and open it. It doesn't need an administrator.
 2. Open **Congenial Doodle** from the Start menu.
-3. Open **Find models**, download one marked *Best for this PC*, and start chatting.
+3. Open **Find models**, download one marked *Suggested for this PC*, and start chatting.
 
 Windows may say it protected your PC, because the program isn't signed with a paid certificate. Choose **More info**, then **Run anyway**.
 

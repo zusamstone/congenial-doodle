@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { ReplyEvent } from '@/types';
 import { encodePath, readEvents } from './api';
-import { formatAgo, formatMemory, formatParams, formatSize, groupByAge, modelName } from './format';
+import { describeMemory, formatAgo, formatMemory, formatParams, formatSize, groupByAge, modelName } from './format';
 
 describe('formatting', () => {
   it('shows sizes the way people know them', () => {
@@ -60,4 +60,10 @@ describe('readEvents', () => {
       { type: 'done', message: null },
     ]);
   });
+});
+
+it('says where a model goes in memory', () => {
+  const gib = 1024 ** 3;
+  expect(describeMemory(7 * gib, 5.24 * gib)).toBe('7 GB graphics + 5.2 GB system memory');
+  expect(describeMemory(0, 0.02 * gib)).toBe('0.1 GB system memory');
 });

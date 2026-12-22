@@ -28,13 +28,12 @@ const LABELS: Record<Fit, { text: string; hint: string; color: string }> = {
 export function FitBadge({ model }: { model: Pick<Estimate, 'fit' | 'gpu_share'> }) {
   const { text, hint, color } = LABELS[model.fit];
   const share = Math.round(model.gpu_share * 100);
-  const split = model.gpu_share >= 0.5 ? 'Slower' : 'Much slower';
   return (
     <span
       title={hint}
       className={clsx('rounded-md px-1.5 py-0.5 text-xs font-medium whitespace-nowrap', color)}
     >
-      {model.fit === 'partial' ? `${split}, ${share}% on GPU` : text}
+      {model.fit === 'partial' ? `Slower, ${share}% on GPU` : text}
     </span>
   );
 }

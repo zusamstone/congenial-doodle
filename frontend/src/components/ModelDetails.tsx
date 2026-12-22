@@ -151,7 +151,7 @@ export function ModelDetails({ id, onClose }: { id: string; onClose: () => void 
                     <p className="text-sm font-medium break-all">
                       {variant.quant ?? variant.name}
                       {variant.recommended && (
-                        <span className="ml-2 text-xs font-medium text-accent">Best for this PC</span>
+                        <span className="ml-2 text-xs font-medium text-accent">Suggested for this PC</span>
                       )}
                     </p>
                     <p className="text-xs text-muted">

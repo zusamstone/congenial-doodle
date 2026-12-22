@@ -6,14 +6,11 @@ export function formatSize(bytes: number): string {
 /** Memory is sold in binary units, so 8 GiB is shown as 8 GB. */
 export const formatMemory = (bytes: number) => `${Math.round(bytes / 1024 ** 3)} GB`;
 
-/** Say where a model's memory goes, such as "7 GB of graphics memory and 5 GB of system memory". */
+/** Say where a model's memory goes, such as "7 GB graphics + 5 GB system memory". */
 export function describeMemory(gpu: number, ram: number): string {
-  const format = (bytes: number) => `${(bytes / 1024 ** 3).toFixed(1).replace('.0', '')} GB`;
-  const parts = [
-    gpu > 0 && `${format(gpu)} of graphics memory`,
-    ram > 0 && `${format(ram)} of system memory`,
-  ];
-  return parts.filter(Boolean).join(' and ');
+  const format = (bytes: number) => `${Math.max(0.1, bytes / 1024 ** 3).toFixed(1).replace('.0', '')} GB`;
+  const parts = [gpu > 0 && `${format(gpu)} graphics`, ram > 0 && `${format(ram)} system`];
+  return `${parts.filter(Boolean).join(' + ')} memory`;
 }
 
 export function formatParams(count: number): string {
