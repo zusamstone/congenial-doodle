@@ -87,8 +87,10 @@ class Backend:
         try:
             from main import app
 
+            # Its own logging setup would close every log file that is already open.
             config = uvicorn.Config(
-                app, host=HOST, port=self.port, log_level="warning", timeout_graceful_shutdown=3
+                app, host=HOST, port=self.port, log_config=None, log_level="warning",
+                timeout_graceful_shutdown=3,
             )
             self.server = uvicorn.Server(config)
             self.server.run()
