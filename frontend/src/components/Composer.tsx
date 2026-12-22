@@ -57,8 +57,8 @@ export function Composer({ running, onSend, onStop }: Props) {
   const tokens = files.reduce((sum, file) => sum + file.tokens, 0);
   const blind =
     engine?.status === 'ready' && !engine.sees_pictures && files.some((file) => file.picture);
-  // Some room is needed for the question and the answer.
-  const tooLong = engine?.context && tokens > engine.context * 0.8 ? engine.context : null;
+  // The backend decides this exactly, and says so with the reply.
+  const tooLong = engine?.context && tokens > engine.context * 0.5 ? engine.context : null;
 
   return (
     <div
@@ -119,10 +119,10 @@ export function Composer({ running, onSend, onStop }: Props) {
         </p>
       )}
       {tooLong && (
-        <p role="status" className="px-5 pt-2 text-xs text-warn">
+        <p role="status" className="px-5 pt-2 text-xs text-muted">
           These files are {describeContext(tokens)} long, and the model can look back on{' '}
-          {describeContext(tooLong)}. Choose a longer conversation length in the model's settings, or
-          attach less.
+          {describeContext(tooLong)}. It will read the parts that match each question. For questions
+          about the whole text, choose a longer conversation length in the model's settings.
         </p>
       )}
       <div className="flex items-end gap-1 p-2">

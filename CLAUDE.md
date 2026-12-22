@@ -24,7 +24,10 @@
 - **Replies** stream as one JSON object per line from `POST /api/chat/{id}/reply`. There is no WebSocket.
 - **Long chats** (`backend/compaction.py`): before a reply, a chat that has reached the trigger gets a summary of its older messages, stored in `summaries` with the last message it covers. The newest summary goes into the system message, and the messages stay. If that fails, `_generate` leaves out the oldest messages.
 - **Attached files** (`backend/attachments.py`): `POST /api/files/read` returns a file's text, which is kept with the message in `Message.extra["files"]` and goes to the model in front of the question.
-- **Other apps** can use the loaded model at `/v1/chat/completions` (`api/routes/other_apps.py`). It is off by default, and only this PC can reach it. Keep it that way.
+- **Files that are too long** (`backend/passages.py`): the newest question gets the parts that share its words. That also finds files that a summary covers. There is no embedding model.
+- **Pictures**: a repository's `mmproj` file is downloaded with every version and counts in its size. `Engine.sees_pictures` says whether the loaded model has one that works. Pictures are data URLs in `Message.extra["files"]`.
+- **Unloading**: `Services.unload_when_idle` frees the model after the time in the `unload_after` setting.
+- **Other apps** can use the models at `/v1/chat/completions` (`api/routes/other_apps.py`). It is off by default, and only this PC can reach it. Keep it that way.
 - **Interface**: shared state is in `frontend/src/state`, and colors are CSS variables in `globals.css`.
 - **The installer** is built only from `backend/requirements-build.lock`, which fixes every version and checksum. After changing the requirements, make it again with the command at its top. CI scans every installer with Windows Defender (`scripts/scan_installer.ps1`). Never add Defender exclusions.
 - **Dependencies**: `backend/requirements.txt` holds only what the app uses. Everything in it must have Windows wheels.

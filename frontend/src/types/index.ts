@@ -66,6 +66,8 @@ export interface Message {
     /** Files attached to the person's message. */
     files?: { name: string; picture?: boolean }[];
     edited?: boolean;
+    /** Names of files that were too long, so the model saw parts of them. */
+    partly_read?: string[];
   } | null;
   created_at: string;
 }

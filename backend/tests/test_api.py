@@ -435,3 +435,18 @@ def test_adds_a_model_file(client: TestClient) -> None:
         assert [file.name for file in (folder / "Mine-1B-Q4_0").iterdir()] == [where["name"]]
     finally:
         client.delete(f"/api/models/{model}")
+
+
+def test_searches_a_file_that_is_too_long(client: TestClient, engine: FakeEngine) -> None:
+    engine.context = 4096
+    chat = new_chat(client)
+    text = "Rain fell again. " * 3000 + "\n\nThe password is BLUEBIRD.\n\n" + "Rain fell. " * 3000
+    files = [{"name": "log.txt", "text": text}]
+    done = reply(client, chat, content="What is the password?", files=files)[-1]["message"]
+    assert done["extra"]["partly_read"] == ["log.txt"]
+    sent = engine.requests[-1][-1]["content"]
+    assert "BLUEBIRD" in sent and len(sent) < 4096 * 4
+    # Later questions get their own parts, and what came before stays short.
+    reply(client, chat, content="Tell me the password again.")
+    first, *_, last = (m["content"] for m in engine.requests[-1] if m["role"] == "user")
+    assert first == "[File: log.txt]\n\nWhat is the password?" and "BLUEBIRD" in last

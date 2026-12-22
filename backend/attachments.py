@@ -111,17 +111,21 @@ def read_picture(data_url: str) -> Tuple[str, bytes]:
 
 
 def about_tokens(text: str) -> int:
-    return len(text) // CHARACTERS_PER_TOKEN
+    """Other alphabets take more tokens than English does."""
+    other = 0 if text.isascii() else sum(1 for character in text if character > "\u024f")
+    return (len(text) - other) // CHARACTERS_PER_TOKEN + other * 2 // 3
 
 
 def with_files(content: str, files: list[dict[str, str]]) -> str:
     """
     The message as the model gets it: every file with its name, then the question. Of a
-    picture this has the name, and the picture itself goes along separately.
+    picture this has the name, and the picture itself goes along separately. A file without
+    a text is too long, so parts of it come with the newest question.
     """
     parts = [
         f'<file name="{file["name"]}">\n{file["text"]}\n</file>' if "text" in file
-        else f"[Picture: {file['name']}]"
+        else f"[Picture: {file['name']}]" if "picture" in file
+        else f"[File: {file['name']}]"
         for file in files
     ]
     return "\n\n".join([*parts, content])

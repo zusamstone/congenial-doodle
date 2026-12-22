@@ -142,6 +142,12 @@ export function MessageView({ message, chatId, busy, onEdit, onRegenerate, onCon
           chat leaves less room too.
         </p>
       )}
+      {!!message.extra?.partly_read?.length && (
+        <p className="mt-1 text-xs text-muted">
+          The model read the parts of {message.extra.partly_read.join(', ')} that match your
+          question, not everything.
+        </p>
+      )}
       {!!leftOut && (
         <p className="mt-1 text-xs text-muted">
           This chat is longer than the model can look back on, so it didn't see the oldest{' '}

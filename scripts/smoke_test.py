@@ -231,6 +231,22 @@ def plain_picture(color: tuple[int, int, int], size: int = 128) -> str:
     return "data:image/png;base64," + base64.b64encode(png + chunk(b"IEND", b"")).decode()
 
 
+def check_long_file(client: httpx.Client) -> None:
+    """The model gets the right part of a file that is far longer than it can look back on."""
+    filler = "The weather was mild and the walls were painted again. " * 900
+    text = f"{filler}\n\nThe secret password of the castle is BLUEBIRD.\n\n{filler}"
+    chat = ok(client.post("/api/chat/", json={})).json()["id"]
+    body = {
+        "content": "What is the secret password of the castle?",
+        "files": [{"name": "castle.txt", "text": text}],
+    }
+    events = ok(client.post(f"/api/chat/{chat}/reply", json=body)).text.splitlines()
+    message = json.loads(events[-1])["message"]
+    print("From a long file:", message["content"])
+    assert message["extra"]["partly_read"] == ["castle.txt"], message
+    assert "bluebird" in message["content"].lower(), message
+
+
 def check_cuda_engine() -> None:
     """
     Download the engine that a PC with an NVIDIA card gets from today's release, and check
@@ -261,6 +277,7 @@ def main() -> None:
                 check_window(app)
             check(client)
             check_pictures(client)
+            check_long_file(client)
         if sys.platform == "win32":
             check_closing(app)
         print("The app works.")

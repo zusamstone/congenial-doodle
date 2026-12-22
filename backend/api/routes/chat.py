@@ -1,7 +1,9 @@
 """Conversation routes, including streamed replies."""
+import asyncio
 import json
 import re
 from contextlib import aclosing
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import PurePosixPath
 from typing import Annotated, Any, AsyncGenerator, Dict, List, Optional, Tuple
@@ -18,6 +20,7 @@ from starlette.types import Receive, Scope, Send
 
 import attachments
 import compaction
+import passages
 from compaction import Turn
 from database.db import async_session_maker, get_db
 from database.models import Chat, Message, Summary, utcnow
@@ -178,22 +181,54 @@ def _files(message: Message) -> List[Dict[str, str]]:
 
 
 async def _what_the_model_sees(
-    db: AsyncSession, chat_id: int
-) -> Tuple[Optional[str], List[Turn]]:
-    """The newest summary, and the messages after it."""
+    db: AsyncSession, chat_id: int, limit: int
+) -> Tuple[Optional[str], List[Turn], List[str]]:
+    """
+    The newest summary, the messages after it, and the names of files that are too long
+    for a chat of `limit` tokens. Of those, the newest question gets the parts that suit it.
+    """
     summaries = await _get_summaries(db, chat_id)
     newest = summaries[-1] if summaries else None
     until = newest.message_range["end"] if newest else 0
-    turns = [
-        Turn(
-            message.id, message.role,
-            attachments.with_files(message.content, _files(message)),
-            tuple(file["picture"] for file in _files(message) if "picture" in file),
-        )
-        for message in await _get_messages(db, chat_id)
-        if message.content and message.id > until
+    messages = [message for message in await _get_messages(db, chat_id) if message.content]
+    texts = [
+        (message.id, index, passages.File(file["name"], file["text"], message.id <= until))
+        for message in messages
+        for index, file in enumerate(_files(message)) if "text" in file
     ]
-    return newest.summary if newest else None, turns
+    files = [file for _, _, file in texts]
+    chosen = passages.choose_whole(files, limit)
+    whole = {texts[at][:2] for at in chosen}
+    searched = [file for at, file in enumerate(files) if at not in chosen]
+
+    turns = []
+    for message in messages:
+        if message.id <= until:
+            continue
+        shown = [
+            file if "picture" in file or (message.id, index) in whole else {"name": file["name"]}
+            for index, file in enumerate(_files(message))
+        ]
+        turns.append(Turn(
+            message.id, message.role, attachments.with_files(message.content, shown),
+            tuple(file["picture"] for file in shown if "picture" in file),
+        ))
+    questions = [message.content for message in messages if message.role == "user"]
+    last = max((at for at, turn in enumerate(turns) if turn.role == "user"), default=None)
+    if searched and last is not None:
+        used = sum(attachments.about_tokens(files[at].text) for at in chosen)
+        budget = int(max(limit * passages.FILES_SHARE - used, limit * passages.WHOLE_SHARE / 2))
+        found = await asyncio.to_thread(passages.find, searched, questions, budget)
+        if found:
+            turns[last] = replace(turns[last], content=f"{found}\n\n{turns[last].content}")
+    return newest.summary if newest else None, turns, [f.name for f in searched if not f.old]
+
+
+def _limit(services: Services, settings: AppSettings) -> int:
+    """How long the chat can get, in tokens."""
+    context = services.engine.context or settings.context
+    share = settings.compact_share if settings.compact else 1
+    return compaction.trigger(context, share, settings.compact_tokens if settings.compact else None)
 
 
 @router.get("/", response_model=List[ChatResponse])
@@ -520,7 +555,7 @@ async def compact(
     if services.engine.state()["status"] != "ready":
         raise HTTPException(409, "Load a model first.")
     settings = await load_settings(db)
-    earlier, turns = await _what_the_model_sees(db, chat_id)
+    earlier, turns, _ = await _what_the_model_sees(db, chat_id, _limit(services, settings))
     old, _ = compaction.split(turns, 0)
     if not old:
         raise HTTPException(400, "There is nothing to shorten yet.")
@@ -599,7 +634,9 @@ async def reply(
     chat.updated_at = utcnow()
     await db.commit()
 
-    earlier, turns = await _what_the_model_sees(db, chat_id)
+    earlier, turns, partly_read = await _what_the_model_sees(
+        db, chat_id, _limit(services, settings)
+    )
     started: List[Dict[str, Any]] = []  # llama.cpp goes on with a reply at the end
     if unfinished:
         turns = [turn for turn in turns if turn.id != unfinished.id]
@@ -637,6 +674,7 @@ async def reply(
                     "model": model, "tokens_per_second": stats.get("tokens_per_second"),
                     "context_used": stats.get("context_used"),
                     "left_out": left_out, "cut": stats.get("cut", False),
+                    "partly_read": partly_read,
                 }
                 session.add(message)
                 await session.commit()
