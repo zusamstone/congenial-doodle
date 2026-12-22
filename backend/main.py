@@ -8,13 +8,15 @@ import asyncio
 import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import AsyncIterator, Awaitable, Callable
+from typing import AsyncIterator
 from urllib.parse import urlparse
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from loguru import logger
+from starlette.datastructures import Headers
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from api.routes import chat, hub, models, system, system_prompts
 from database.db import close_db, init_db
@@ -24,7 +26,7 @@ from utils.config import settings
 from utils.portable_paths import ensure_data_directories, get_logs_dir
 
 FRONTEND = Path(__file__).resolve().parent.parent / "frontend" / "dist"
-LOCAL_HOSTS = {"localhost", "127.0.0.1", "[::1]", "::1"}
+LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 
 
 @asynccontextmanager
@@ -48,21 +50,30 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
 app = FastAPI(title="AI Studio API", version=settings.VERSION, lifespan=lifespan)
 
 
-@app.middleware("http")
-async def only_local(
-    request: Request, call_next: Callable[[Request], Awaitable[Response]]
-) -> Response:
+class OnlyLocal:
     """
-    Refuse requests that a website makes through the person's browser. Without this,
+    Refuses requests that a website makes through the person's browser. Without this,
     any page they visit could read chats or delete models on this PC.
     """
-    host = urlparse(f"//{request.headers.get('host', '')}").hostname or ""
-    origin = request.headers.get("origin")
-    if host not in LOCAL_HOSTS or (
-        origin is not None and (urlparse(origin).hostname or "") not in LOCAL_HOSTS
-    ):
-        return JSONResponse({"detail": "Only this PC can use AI Studio."}, status_code=403)
-    return await call_next(request)
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http":
+            headers = Headers(scope=scope)
+            host = urlparse(f"//{headers.get('host', '')}").hostname or ""
+            origin = headers.get("origin")
+            if host not in LOCAL_HOSTS or (
+                origin is not None and (urlparse(origin).hostname or "") not in LOCAL_HOSTS
+            ):
+                refusal = JSONResponse({"detail": "Only this PC can use AI Studio."}, 403)
+                await refusal(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
+
+
+app.add_middleware(OnlyLocal)
 
 
 @app.exception_handler(Exception)

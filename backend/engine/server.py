@@ -4,7 +4,7 @@ import json
 import socket
 import subprocess
 from pathlib import Path
-from typing import Any, AsyncIterator, Dict, List, Optional
+from typing import Any, AsyncGenerator, Dict, List, Optional
 
 import httpx
 import psutil
@@ -183,7 +183,7 @@ class Engine:
 
     async def chat(
         self, messages: List[Dict[str, str]], sampling: Dict[str, Any]
-    ) -> AsyncIterator[Dict[str, Any]]:
+    ) -> AsyncGenerator[Dict[str, Any], None]:
         """Stream a reply as {thinking}, {text} and {stats} pieces."""
         if self.status != "ready" or not self._running():
             raise EngineError("No model is loaded.")

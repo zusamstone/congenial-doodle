@@ -1,5 +1,6 @@
+import asyncio
 import json
-from typing import Any, AsyncIterator, Iterator
+from typing import Any, AsyncGenerator, Iterator
 
 import pytest
 from fastapi.testclient import TestClient
@@ -25,7 +26,7 @@ class FakeEngine:
 
     async def chat(
         self, messages: list[dict[str, str]], _sampling: dict[str, Any]
-    ) -> AsyncIterator[dict[str, Any]]:
+    ) -> AsyncGenerator[dict[str, Any], None]:
         self.requests.append(messages)
         if len(messages) > self.max_messages:
             raise ContextFullError("too long")
@@ -151,3 +152,33 @@ def test_websites_cannot_use_the_api(client: TestClient, headers: dict[str, str]
 
 def test_unknown_api_paths_are_not_pages(client: TestClient) -> None:
     assert client.get("/api/nope").status_code == 404
+
+
+async def test_keeps_a_reply_that_was_stopped_while_sending(client: TestClient) -> None:
+    """Drives the app directly, because the test client can't disconnect midway."""
+    chat = new_chat(client)
+    body = json.dumps({"content": "Hi"}).encode()
+    requests = iter([{"type": "http.request", "body": body, "more_body": False}])
+    disconnected = asyncio.Event()
+
+    async def receive() -> dict[str, Any]:
+        message = next(requests, None)
+        if message is None:
+            await disconnected.wait()
+            return {"type": "http.disconnect"}
+        return message
+
+    async def send(message: dict[str, Any]) -> None:
+        if b"Hello" in message.get("body", b""):
+            disconnected.set()
+            await asyncio.sleep(10)
+
+    path = f"/api/chat/{chat}/reply"
+    headers = [(b"host", b"127.0.0.1"), (b"content-type", b"application/json")]
+    scope = {
+        "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST",
+        "scheme": "http", "path": path, "raw_path": path.encode(), "query_string": b"",
+        "root_path": "", "headers": headers, "server": ("127.0.0.1", 8000), "client": None,
+    }
+    await asyncio.wait_for(app(scope, receive, send), 5)
+    assert messages(client, chat)[-1] == ("assistant", "Hello ")

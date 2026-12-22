@@ -1,7 +1,8 @@
 """Conversation routes, including streamed replies."""
 import json
+from contextlib import aclosing
 from datetime import datetime, timezone
-from typing import Annotated, Any, AsyncIterator, Dict, List, Optional
+from typing import Annotated, Any, AsyncGenerator, Dict, List, Optional
 
 import anyio
 from fastapi import APIRouter, Depends, HTTPException
@@ -10,6 +11,7 @@ from loguru import logger
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 from sqlalchemy import delete, desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.types import Receive, Scope, Send
 
 from database.db import async_session_maker, get_db
 from database.models import Chat, Message, utcnow
@@ -131,6 +133,20 @@ async def list_messages(chat_id: int, db: AsyncSession = Depends(get_db)) -> Lis
     return await _get_messages(db, chat_id)
 
 
+class ClosingStream(StreamingResponse):
+    """
+    Closes its source as soon as the person disconnects. Otherwise Python does that
+    at some later point, and what was written of a stopped reply could be lost.
+    """
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            with anyio.CancelScope(shield=True):
+                await self.body_iterator.aclose()  # type: ignore[attr-defined]
+
+
 def _title_from(content: str) -> str:
     line = " ".join(content.split())
     return line if len(line) <= 60 else line[:57].rstrip() + "..."
@@ -142,14 +158,15 @@ def _event(kind: str, **data: Any) -> str:
 
 async def _generate(
     services: Services, history: List[Dict[str, str]], system: str, settings: AppSettings
-) -> AsyncIterator[Dict[str, Any]]:
+) -> AsyncGenerator[Dict[str, Any], None]:
     """Stream a reply, dropping the oldest messages if the conversation is too long."""
     sampling = {"temperature": settings.temperature, "top_p": settings.top_p}
     prefix = [{"role": "system", "content": system}] if system else []
     while True:
         try:
-            async for piece in services.engine.chat(prefix + history, sampling):
-                yield piece
+            async with aclosing(services.engine.chat(prefix + history, sampling)) as pieces:
+                async for piece in pieces:
+                    yield piece
             return
         except ContextFullError:
             # Keep starting on a question, as many chat templates require it.
@@ -208,7 +225,7 @@ async def reply(
     title = chat.title
     sent = MessageResponse.model_validate(user_message) if user_message else None
 
-    async def stream() -> AsyncIterator[str]:
+    async def stream() -> AsyncGenerator[str, None]:
         text, thinking, stats = "", "", {}
         saved: Optional[MessageResponse] = None
 
@@ -230,15 +247,17 @@ async def reply(
         yield _event("user", title=title, message=sent.model_dump(mode="json") if sent else None)
         finished = False
         try:
-            async for piece in _generate(services, history, system, settings):
-                if "text" in piece:
-                    text += piece["text"]
-                    yield _event("text", text=piece["text"])
-                elif "thinking" in piece:
-                    thinking += piece["thinking"]
-                    yield _event("thinking", text=piece["thinking"])
-                else:
-                    stats = {k: v for k, v in {**stats, **piece["stats"]}.items() if v is not None}
+            async with aclosing(_generate(services, history, system, settings)) as pieces:
+                async for piece in pieces:
+                    if "text" in piece:
+                        text += piece["text"]
+                        yield _event("text", text=piece["text"])
+                    elif "thinking" in piece:
+                        thinking += piece["thinking"]
+                        yield _event("thinking", text=piece["thinking"])
+                    else:
+                        known = {k: v for k, v in piece["stats"].items() if v is not None}
+                        stats = {**stats, **known}
             finished = True
             saved = await save()
             yield _event("done", message=saved.model_dump(mode="json") if saved else None)
@@ -255,4 +274,4 @@ async def reply(
                     except Exception:
                         logger.exception("Couldn't save a stopped reply")
 
-    return StreamingResponse(stream(), media_type="application/x-ndjson")
+    return ClosingStream(stream(), media_type="application/x-ndjson")
