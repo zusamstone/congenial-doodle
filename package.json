@@ -1,6 +1,6 @@
 {
-  "name": "ai-studio",
-  "version": "0.2.0",
+  "name": "congenial-doodle",
+  "version": "0.3.0",
   "description": "Local-first AI chat application with advanced features",
   "private": true,
   "scripts": {

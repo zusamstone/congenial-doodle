@@ -81,7 +81,7 @@ def messages(client: TestClient, chat: int) -> list[tuple[str, str]]:
 
 
 def test_health(client: TestClient) -> None:
-    assert client.get("/api/health").json()["app"] == "ai-studio"
+    assert client.get("/api/health").json()["app"] == "congenial-doodle"
 
 
 def test_streams_and_saves_a_reply(client: TestClient) -> None:

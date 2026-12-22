@@ -32,7 +32,7 @@ export function ChatPage() {
 
   useEffect(() => {
     const title = chats.find((chat) => chat.id === chatId)?.title;
-    document.title = title ? `${title} - AI Studio` : 'AI Studio';
+    document.title = title ? `${title} - Congenial Doodle` : 'Congenial Doodle';
   }, [chats, chatId]);
 
   const send = async (text: string) => {

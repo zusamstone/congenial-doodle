@@ -1,5 +1,5 @@
 """
-AI Studio backend.
+Congenial Doodle backend.
 
 Serves the API and the built interface. Start the app with `launch.py`, or run this
 file for development.
@@ -7,7 +7,6 @@ file for development.
 import asyncio
 import sys
 from contextlib import asynccontextmanager
-from pathlib import Path
 from typing import AsyncIterator
 from urllib.parse import urlparse
 
@@ -23,9 +22,9 @@ from database.db import close_db, init_db
 from engine.server import stop_leftover_server
 from services import services
 from utils.config import settings
-from utils.portable_paths import ensure_data_directories, get_logs_dir
+from utils.portable_paths import ensure_data_directories, get_interface_dir, get_logs_dir
 
-FRONTEND = Path(__file__).resolve().parent.parent / "frontend" / "dist"
+FRONTEND = get_interface_dir()
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 
 
@@ -34,20 +33,20 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     """Prepare storage on start, and stop the engine on exit."""
     ensure_data_directories()
     logger.add(
-        get_logs_dir() / "ai_studio.log",
+        get_logs_dir() / "congenial-doodle.log",
         rotation="10 MB", retention="7 days", level=settings.LOG_LEVEL, encoding="utf-8",
     )
     await init_db()
     await asyncio.to_thread(stop_leftover_server)
     detection = asyncio.create_task(services.hardware())
-    logger.info("AI Studio {} is ready", settings.VERSION)
+    logger.info("Congenial Doodle {} is ready", settings.VERSION)
     yield
     detection.cancel()
     await services.shutdown()
     await close_db()
 
 
-app = FastAPI(title="AI Studio API", version=settings.VERSION, lifespan=lifespan)
+app = FastAPI(title="Congenial Doodle API", version=settings.VERSION, lifespan=lifespan)
 
 
 class OnlyLocal:
@@ -67,7 +66,7 @@ class OnlyLocal:
             if host not in LOCAL_HOSTS or (
                 origin is not None and (urlparse(origin).hostname or "") not in LOCAL_HOSTS
             ):
-                refusal = JSONResponse({"detail": "Only this PC can use AI Studio."}, 403)
+                refusal = JSONResponse({"detail": "Only this PC can use Congenial Doodle."}, 403)
                 await refusal(scope, receive, send)
                 return
         await self.app(scope, receive, send)
@@ -80,7 +79,7 @@ app.add_middleware(OnlyLocal)
 async def unexpected_error(_request: Request, error: Exception) -> JSONResponse:
     logger.opt(exception=error).error("Unhandled error")
     return JSONResponse(
-        {"detail": "Something went wrong. Details are in data/logs/ai_studio.log."},
+        {"detail": f"Something went wrong. Details are in {get_logs_dir()}."},
         status_code=500,
     )
 
@@ -88,7 +87,7 @@ async def unexpected_error(_request: Request, error: Exception) -> JSONResponse:
 @app.get("/health")
 @app.get("/api/health")
 async def health() -> dict[str, str]:
-    return {"status": "healthy", "app": "ai-studio", "version": settings.VERSION}
+    return {"status": "healthy", "app": "congenial-doodle", "version": settings.VERSION}
 
 
 app.include_router(chat.router, prefix="/api/chat", tags=["chat"])
@@ -111,7 +110,7 @@ async def interface(path: str) -> FileResponse:
         return FileResponse(file)
     index = FRONTEND / "index.html"
     if not index.is_file():
-        raise HTTPException(503, "The interface isn't built. Run first-install.bat.")
+        raise HTTPException(503, "The interface isn't built. Run npm run build.")
     return FileResponse(index, headers={"Cache-Control": "no-cache"})
 
 
@@ -119,5 +118,5 @@ if __name__ == "__main__":
     import uvicorn
 
     if sys.version_info < (3, 11):
-        sys.exit("AI Studio needs Python 3.11 or newer.")
+        sys.exit("Congenial Doodle needs Python 3.11 or newer.")
     uvicorn.run("main:app", host=settings.HOST, port=settings.PORT, reload=settings.DEBUG)

@@ -2,10 +2,29 @@
 Configuration management
 Loads settings from environment variables and config files
 """
+import os
+import sys
 from pathlib import Path
 from typing import Optional
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+APP_FOLDER = "Congenial Doodle"
+
+
+def is_packaged() -> bool:
+    """
+    Whether this is the installed Windows program rather than the source code
+    """
+    return bool(getattr(sys, "frozen", False))
+
+
+def get_user_dir() -> Path:
+    """
+    The folder where the installed program keeps the person's data
+    """
+    base = os.environ.get("LOCALAPPDATA")
+    return (Path(base) if base else Path.home() / "AppData" / "Local") / APP_FOLDER
 
 
 class Settings(BaseSettings):
@@ -14,15 +33,18 @@ class Settings(BaseSettings):
     Loads from environment variables and .env file
     """
     model_config = SettingsConfigDict(
-        env_file=Path(__file__).resolve().parent.parent / ".env",
+        env_file=(
+            get_user_dir() / ".env" if is_packaged()
+            else Path(__file__).resolve().parent.parent / ".env"
+        ),
         env_file_encoding="utf-8",
         case_sensitive=False,
         extra="ignore",
     )
     
     # Application
-    APP_NAME: str = "AI Studio"
-    VERSION: str = "0.2.0"
+    APP_NAME: str = "Congenial Doodle"
+    VERSION: str = "0.3.0"
     DEBUG: bool = False
     
     # Server

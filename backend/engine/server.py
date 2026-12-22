@@ -56,7 +56,7 @@ def _load_error(log: str) -> str:
         return "There isn't enough memory for this model. Try a smaller version or context."
     if "invalid magic" in lowered or "failed to read" in lowered:
         return "The model file is damaged. Delete it and download it again."
-    return "The model couldn't be loaded. Details are in data/logs/llama-server.log."
+    return f"The model couldn't be loaded. Details are in {get_logs_dir() / 'llama-server.log'}."
 
 
 class Engine:
@@ -188,6 +188,8 @@ class Engine:
                     stderr=subprocess.STDOUT,
                     cwd=Path(installed["server"]).parent,
                     env={**os.environ, "LLAMA_API_KEY": self._key},
+                    # Without this, a console window opens next to the app on Windows.
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 )
         except OSError as error:
             raise EngineError(f"Couldn't start the engine: {error}") from error

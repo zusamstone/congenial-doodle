@@ -1,6 +1,6 @@
 """
 SQLAlchemy database models
-Defines all database tables for AI Studio
+Defines all database tables for Congenial Doodle
 """
 from datetime import datetime, timezone
 

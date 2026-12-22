@@ -22,7 +22,7 @@ export function Layout() {
         </header>
         {offline && (
           <p role="alert" className="bg-bad/15 px-4 py-2 text-sm text-bad">
-            AI Studio stopped. Run start.bat to open it again.
+            Congenial Doodle stopped working. Close it and open it again.
           </p>
         )}
         <main className="min-h-0 flex-1">

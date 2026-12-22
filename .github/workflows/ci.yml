@@ -50,28 +50,45 @@ jobs:
       - run: npm test
       - run: npm run build
 
-  # Installs and starts the app the way a person does, then downloads a small
-  # model and chats with it.
+  # Builds the Windows installer, installs it, and uses the program the way a person
+  # does: opens its window, downloads a small model and chats with it.
   windows-app:
-    runs-on: windows-latest
-    timeout-minutes: 25
+    runs-on: windows-2025
+    timeout-minutes: 30
     env:
-      AI_STUDIO_NO_PAUSE: '1'
       GITHUB_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
         with:
           python-version: '3.13'
+          cache: pip
+          cache-dependency-path: backend/requirements*.txt
       - uses: actions/setup-node@v5
         with:
           node-version: 24
-      - name: Install with first-install.bat
-        shell: cmd
-        run: first-install.bat
-      - name: Start with start.bat and chat
-        run: .venv\Scripts\python.exe scripts\smoke_test.py
+      - run: pip install -r backend/requirements-build.txt pillow
+      - name: Build the installer
+        run: python packaging/build.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Congenial-Doodle-Setup
+          path: dist/Congenial-Doodle-Setup.exe
+          compression-level: 0
+      - name: Install it
+        shell: pwsh
+        run: |
+          $setup = Start-Process dist\Congenial-Doodle-Setup.exe '/VERYSILENT','/SUPPRESSMSGBOXES','/LOG=setup.log' -Wait -PassThru
+          if ($setup.ExitCode) { Get-Content setup.log; exit 1 }
+      - name: Use it
+        run: python scripts/smoke_test.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: window
+          path: window.png
+          if-no-files-found: ignore
       - name: Show logs
         if: always()
         shell: bash
-        run: tail -n 60 data/logs/*.log || true
+        run: tail -n 80 "$LOCALAPPDATA/Congenial Doodle/data/logs/"*.log || true

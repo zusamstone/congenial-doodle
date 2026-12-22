@@ -9,4 +9,5 @@ pydantic>=2.10,<3
 pydantic-settings>=2.6,<3
 httpx>=0.28,<1
 psutil>=6.1,<8
+pywebview>=6.2,<7; sys_platform == "win32"
 loguru>=0.7.3,<1

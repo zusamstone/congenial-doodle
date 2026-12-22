@@ -2,7 +2,7 @@
 import os
 import tempfile
 
-os.environ["DATA_DIR"] = tempfile.mkdtemp(prefix="ai-studio-test-")
+os.environ["DATA_DIR"] = tempfile.mkdtemp(prefix="congenial-doodle-test-")
 
 import pytest  # noqa: E402
 

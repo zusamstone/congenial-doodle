@@ -1,4 +1,6 @@
-# AI Studio
+<img src="packaging/icon.svg" width="96" alt="">
+
+# Congenial Doodle
 
 Chat with AI models that run on your own PC. Nothing you type leaves it.
 
@@ -11,31 +13,29 @@ It runs models with [llama.cpp](https://github.com/ggml-org/llama.cpp), which th
 
 ## Install on Windows
 
-1. Get [Python 3.11+](https://www.python.org/downloads/) and [Node.js 22.12+](https://nodejs.org/), or run:
-   ```
-   winget install Python.Python.3.13
-   winget install OpenJS.NodeJS.LTS
-   ```
-2. Download this repository and double-click `first-install.bat`.
-3. Double-click `start.bat`. Open **Find models**, download one marked *Best for this PC*, and start chatting.
+1. Download `Congenial-Doodle-Setup.exe` from [Releases](https://github.com/zusamstone/congenial-doodle/releases) and open it. It doesn't need an administrator.
+2. Open **Congenial Doodle** from the Start menu.
+3. Open **Find models**, download one marked *Best for this PC*, and start chatting.
 
-Close the black window to quit. Run `update.bat` to get a newer version.
+Windows may say it protected your PC, because the program isn't signed with a paid certificate. Choose **More info**, then **Run anyway**.
 
-With an NVIDIA card, keep its driver up to date, because the fastest engine builds need a recent one.
+To update, install the newer version over the old one. With an NVIDIA card, keep its driver up to date, because the fastest engine builds need a recent one.
 
 ## Where things are
 
+Everything is in `%LOCALAPPDATA%\Congenial Doodle\data`. Updating or uninstalling the app leaves it alone, so delete that folder yourself to remove your chats and models.
+
 | What | Where |
 | --- | --- |
-| Chats and settings | `data/database` |
-| Models | `data/models`, or the folder you choose in Settings. An LM Studio models folder works |
-| Logs | `data/logs` |
+| Chats and settings | `database` |
+| Models | `models`, or the folder you choose in Settings. An LM Studio models folder works |
+| Logs | `logs` |
 
-Models that need a Hugging Face login also need your token as `HF_TOKEN` in `backend/.env`.
+Models that need a Hugging Face login also need a line `HF_TOKEN=...` in `%LOCALAPPDATA%\Congenial Doodle\.env`.
 
 ## Develop
 
-macOS and Linux work too, but only Windows has scripts and is tested automatically.
+Run from source, the app keeps its data in `data/` and its settings in `backend/.env`. macOS and Linux work this way too, but only Windows has an installer and is tested automatically.
 
 ```bash
 python -m venv .venv && . .venv/bin/activate
@@ -46,12 +46,15 @@ npm run lint
 npm run build && npm start
 ```
 
+To build the installer, use Windows with [Inno Setup 6](https://jrsoftware.org/isdl.php), run `pip install -r backend/requirements-build.txt` and then `python packaging/build.py`. Every pull request builds one too, under the CI run's artifacts. Pushing a tag such as `v0.3.0` publishes it as a release.
+
 | Folder | Contents |
 | --- | --- |
 | `backend/engine` | Installs llama.cpp and runs its server |
 | `backend/hub` | Model search, downloads, and the estimate of what fits (`fit.py`) |
 | `backend/api/routes` | The API |
 | `frontend/src` | The interface |
+| `packaging` | The Windows program, its installer and the icon |
 | `scripts/smoke_test.py` | Uses the installed app for real, on Windows, for every pull request |
 
 ## Not connected yet

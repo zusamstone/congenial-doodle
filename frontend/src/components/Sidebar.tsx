@@ -107,7 +107,7 @@ export function Sidebar({ onClose }: { onClose: () => void }) {
   return (
     <aside className="flex w-64 shrink-0 flex-col border-r bg-panel">
       <div className="flex h-12 items-center justify-between pr-2 pl-4">
-        <span className="font-semibold">AI Studio</span>
+        <span className="font-semibold">Congenial Doodle</span>
         <button className="btn-icon" onClick={onClose} aria-label="Hide sidebar">
           <PanelLeft className="size-4" />
         </button>

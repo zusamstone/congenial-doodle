@@ -3,6 +3,7 @@ Starts the installed app and uses it for real: searches Hugging Face, sets up
 llama.cpp, downloads a small model and chats with it. Needs an internet connection.
 """
 import json
+import os
 import subprocess
 import sys
 import time
@@ -12,16 +13,54 @@ import httpx
 import psutil
 
 ROOT = Path(__file__).resolve().parent.parent
+NAME = "Congenial Doodle"
 URL = "http://127.0.0.1:8000"
 MODEL = "bartowski/SmolLM2-135M-Instruct-GGUF"
 
 
 def start() -> subprocess.Popen[bytes]:
     if sys.platform == "win32":
-        command = ["cmd", "/c", str(ROOT / "start.bat"), "--no-window"]
-    else:
-        command = [sys.executable, str(ROOT / "backend" / "launch.py"), "--no-window"]
-    return subprocess.Popen(command, stdin=subprocess.DEVNULL)
+        program = Path(os.environ["LOCALAPPDATA"]) / "Programs" / NAME / f"{NAME}.exe"
+        return subprocess.Popen([str(program)])
+    return subprocess.Popen(
+        [sys.executable, str(ROOT / "backend" / "launch.py"), "--no-window"]
+    )
+
+
+def find_window() -> int:
+    import ctypes
+
+    return ctypes.windll.user32.FindWindowW(None, NAME)
+
+
+def check_window(app: subprocess.Popen[bytes]) -> None:
+    """The program must have its own window, and a second start must not open another."""
+    import ctypes
+
+    from PIL import ImageGrab
+
+    for _ in range(60):
+        if find_window():
+            break
+        time.sleep(0.5)
+    assert find_window(), "The app has no window"
+    second = start()
+    second.wait(30)
+    assert app.poll() is None
+    ctypes.windll.user32.SetForegroundWindow(find_window())
+    time.sleep(5)
+    ImageGrab.grab().save(ROOT / "window.png")
+
+
+def check_closing(app: subprocess.Popen[bytes]) -> None:
+    """Closing the window must quit the app and stop the model."""
+    import ctypes
+
+    assert any(p.name() == "llama-server.exe" for p in psutil.process_iter())
+    ctypes.windll.user32.PostMessageW(find_window(), 0x0010, 0, 0)  # WM_CLOSE
+    app.wait(40)
+    left = [p.name() for p in psutil.process_iter() if p.name() == "llama-server.exe"]
+    assert not left, "The engine kept running"
 
 
 def wait_for(client: httpx.Client, app: subprocess.Popen[bytes]) -> None:
@@ -61,6 +100,7 @@ def check(client: httpx.Client) -> None:
 
     details = ok(client.get(f"/api/hub/models/{MODEL}")).json()
     assert sum(v["recommended"] for v in details["variants"]) == 1, details
+    assert all(v["gpu_memory"] + v["ram_memory"] > v["size"] for v in details["variants"])
     variant = next(v for v in details["variants"] if v["quant"] == "Q4_K_M")
     assert variant["files"][0]["sha256"], "Checksums are missing"
 
@@ -78,6 +118,7 @@ def check(client: httpx.Client) -> None:
     state = ok(client.post("/api/models/load", json={"model": models[0]["id"]})).json()
     print("Engine:", state)
     assert state["status"] == "ready"
+    assert state["memory"]["ram"] > 50e6, "The engine's memory report wasn't understood"
 
     chat = ok(client.post("/api/chat/", json={})).json()
     text = ""
@@ -91,7 +132,6 @@ def check(client: httpx.Client) -> None:
     print("Reply:", text)
     assert text.strip()
     assert len(ok(client.get(f"/api/chat/{chat['id']}/messages")).json()) == 2
-    ok(client.post("/api/models/unload"))
 
 
 def main() -> None:
@@ -99,14 +139,18 @@ def main() -> None:
     try:
         with httpx.Client(base_url=URL, timeout=600, trust_env=False) as client:
             wait_for(client, app)
+            if sys.platform == "win32":
+                check_window(app)
             check(client)
+        if sys.platform == "win32":
+            check_closing(app)
         print("The app works.")
     finally:
-        for process in [*psutil.Process(app.pid).children(recursive=True), app]:
-            try:
+        try:
+            for process in [*psutil.Process(app.pid).children(recursive=True), app]:
                 process.kill()
-            except psutil.NoSuchProcess:
-                pass
+        except psutil.NoSuchProcess:
+            pass  # It already quit, as it should
 
 
 if __name__ == "__main__":

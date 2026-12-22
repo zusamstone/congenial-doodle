@@ -29,7 +29,7 @@ async function send(method: string, path: string, body?: unknown, signal?: Abort
     });
   } catch (error) {
     if (signal?.aborted) throw error;
-    throw new Error("Can't reach AI Studio. Check that its window is still open.");
+    throw new Error("Can't reach Congenial Doodle. Check that its window is still open.");
   }
   if (!response.ok) throw await failure(response);
   return response;
