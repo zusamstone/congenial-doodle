@@ -11,12 +11,13 @@ from engine.server import ContextFullError
 from services import NO_THINKING
 
 DEFAULT_PROMPT = """\
-Write notes about the conversation below, so that it can go on without the original messages.
-Put every fact on its own line, starting with "- ". Say who each fact is about.
-Keep what the person wants, what was decided, names, numbers, dates, preferences, and \
-questions that are still open. When something changed, write how it is now.
+List the facts from the conversation below that are needed to go on with it later, one per line.
+Keep every name, number, date and place, what the person wants, likes or must avoid, \
+what was decided or ruled out, and questions that are still open. When something changed, \
+write how it is now.
 Copy code, commands and file names exactly, and say what they are for.
-Leave out greetings, repetition and general advice. Write in the language of the conversation."""
+Don't retell the messages. Leave out greetings, repetition and general advice. \
+Write in the language of the conversation."""
 
 MERGE_PROMPT = """\
 Shorten the notes below. Put lines about the same thing together. Where two lines disagree, \
@@ -152,8 +153,11 @@ async def shorten(
     """
     context = engine.context or 4096
     room = max(128, min(1500, context // 6))
-    names = {"user": "Person", "assistant": "Model"}
-    text = "\n\n".join(f"{names.get(turn.role, turn.role)}: {turn.content}" for turn in turns)
+    # With "Person:" in front of messages, small models go on in that style and retell them.
+    tags = {"user": "person", "assistant": "answer"}
+    text = "\n\n".join(
+        "<{0}>\n{1}\n</{0}>".format(tags.get(turn.role, turn.role), turn.content) for turn in turns
+    )
     original = len(text) + len(earlier or "")
     size = max(MIN_PIECE, int(context * 0.55 * characters_per_token))
     summary, at = earlier, 0
