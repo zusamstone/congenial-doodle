@@ -13,6 +13,7 @@ if sys.stdout is None or sys.stderr is None:
     sys.stdout = sys.stderr = open(os.devnull, "w", encoding="utf-8")  # noqa: SIM115
 
 import argparse
+import logging
 import shutil
 import socket
 import subprocess
@@ -146,6 +147,9 @@ def load_webview() -> Any:
 
 def run_in_window(webview: Any, backend: Backend) -> None:
     """Show the app in its own window until that is closed."""
+    get_logs_dir().mkdir(parents=True, exist_ok=True)
+    log = logging.FileHandler(get_logs_dir() / "window.log", mode="w", encoding="utf-8")
+    logging.getLogger("pywebview").addHandler(log)
     window = webview.create_window(
         NAME, html=SPLASH.format("Starting"), width=1280, height=840, min_size=(480, 520),
         text_select=True, zoomable=True,

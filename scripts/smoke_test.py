@@ -15,13 +15,19 @@ import psutil
 ROOT = Path(__file__).resolve().parent.parent
 NAME = "Congenial Doodle"
 URL = "http://127.0.0.1:8000"
+DEBUG_PORT = 9333
 MODEL = "bartowski/SmolLM2-135M-Instruct-GGUF"
 
 
 def start() -> subprocess.Popen[bytes]:
     if sys.platform == "win32":
         program = Path(os.environ["LOCALAPPDATA"]) / "Programs" / NAME / f"{NAME}.exe"
-        return subprocess.Popen([str(program)])
+        # Lets this test ask the window what it shows.
+        arguments = f"--remote-debugging-port={DEBUG_PORT}"
+        return subprocess.Popen(
+            [str(program)],
+            env={**os.environ, "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS": arguments},
+        )
     return subprocess.Popen(
         [sys.executable, str(ROOT / "backend" / "launch.py"), "--no-window"]
     )
@@ -47,15 +53,29 @@ def check_window(app: subprocess.Popen[bytes]) -> None:
     second = start()
     second.wait(30)
     assert app.poll() is None
+    # The interface must really be on screen, not only a frame with a title.
+    pages = []
+    for _ in range(40):
+        try:
+            pages = httpx.get(f"http://127.0.0.1:{DEBUG_PORT}/json", trust_env=False).json()
+        except httpx.HTTPError:
+            pass
+        if any(p["url"].startswith(URL) and p["title"] == NAME for p in pages):
+            break
+        time.sleep(1)
+    print("Window shows:", [(p["url"][:80], p["title"]) for p in pages])
     ctypes.windll.user32.SetForegroundWindow(find_window())
-    time.sleep(5)
-    ImageGrab.grab().save(ROOT / "window.png")
-    import base64
-    import io
+    for i in range(3):
+        time.sleep(4)
+        picture = ImageGrab.grab()
+        picture.save(ROOT / "window.png")
+        import base64
+        import io
 
-    small = io.BytesIO()
-    ImageGrab.grab().convert("RGB").resize((800, 600)).save(small, "JPEG", quality=45)
-    print("TEMP-SHOT", base64.b64encode(small.getvalue()).decode())
+        small = io.BytesIO()
+        picture.convert("RGB").resize((800, 600)).save(small, "JPEG", quality=40)
+        print("TEMP-SHOT", i, base64.b64encode(small.getvalue()).decode())
+    assert any(p["url"].startswith(URL) for p in pages), "The window is blank"
 
 
 def check_closing(app: subprocess.Popen[bytes]) -> None:
