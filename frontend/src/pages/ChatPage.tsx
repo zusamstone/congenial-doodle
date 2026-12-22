@@ -12,7 +12,7 @@ import { errorText } from '@/utils/api';
 
 export function ChatPage() {
   const chatId = Number(useParams().chatId) || null;
-  const { chats, messages, summaries, live, models, engine, openChat, createChat, reply, continueReply, editReply, chooseVersion, copyChat, stop } = useApp();
+  const { chats, messages, summaries, live, unsent, models, engine, openChat, createChat, reply, continueReply, editReply, chooseVersion, copyChat, stop } = useApp();
   const [problem, setProblem] = useState<{ chatId: number | null; text: string } | null>(null);
   const navigate = useNavigate();
   const scroller = useRef<HTMLDivElement>(null);
@@ -52,7 +52,15 @@ export function ChatPage() {
     }
   };
 
-  const composer = <Composer starters={!chatId && models.length > 0} running={running} onSend={(text, files) => void send(text, files)} onStop={stop} />;
+  const composer = (
+    <Composer
+      starters={!chatId && models.length > 0}
+      running={running}
+      unsent={unsent?.chatId === chatId ? unsent : null}
+      onSend={(text, files) => void send(text, files)}
+      onStop={stop}
+    />
+  );
 
   if (!chatId) {
     return (
