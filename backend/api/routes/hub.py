@@ -77,8 +77,15 @@ async def start_download(
         raise HTTPException(502, str(error)) from error
 
 
+@router.post("/downloads/{download_id}/pause", status_code=204)
+async def pause_download(download_id: str, services: Services = Depends(get_services)) -> None:
+    """Stop a download, to continue it later."""
+    if not await services.downloads.pause(download_id):
+        raise HTTPException(404, "Download not found")
+
+
 @router.delete("/downloads/{download_id}", status_code=204)
-async def cancel_download(download_id: str, services: Services = Depends(get_services)) -> None:
-    """Stop a download or clear a finished one."""
-    if not await services.downloads.cancel(download_id):
+async def remove_download(download_id: str, services: Services = Depends(get_services)) -> None:
+    """Clear a finished download, or give up on one and delete what is there of it."""
+    if not await services.downloads.remove(download_id):
         raise HTTPException(404, "Download not found")

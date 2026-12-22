@@ -1,7 +1,9 @@
 """Downloads models from Hugging Face, with progress, resume and checksum checks."""
 import asyncio
 import hashlib
+import json
 import shutil
+import threading
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -11,6 +13,7 @@ from urllib.parse import quote
 import httpx
 from loguru import logger
 
+import library
 from hub import client
 from utils.config import settings_file
 from utils.safe_paths import inside
@@ -52,6 +55,17 @@ class Download:
     def total(self) -> int:
         return sum(file["size"] for file in self.files)
 
+    def on_disk(self) -> int:
+        """How much of it is there already."""
+        size = 0
+        for file in self.files:
+            target = safe_target(self.root, self.repo_id, file["path"])
+            for path in (target, _part_of(target)):
+                if path.is_file():
+                    size += min(path.stat().st_size, file["size"])
+                    break
+        return size
+
     def to_dict(self) -> Dict[str, Any]:
         return {
             "id": self.id,
@@ -65,20 +79,56 @@ class Download:
         }
 
 
-def _sha256(path: Path) -> str:
+def _part_of(target: Path) -> Path:
+    return target.with_name(target.name + ".part")
+
+
+def _sha256(path: Path, stop: threading.Event) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as handle:
-        while chunk := handle.read(8 * CHUNK):
+        while not stop.is_set() and (chunk := handle.read(8 * CHUNK)):
             digest.update(chunk)
     return digest.hexdigest()
 
 
 class DownloadManager:
-    """Runs downloads one at a time, in the order they were asked for."""
+    """
+    Runs downloads one at a time, in the order they were asked for. The unfinished ones are
+    noted in a file, so that the person can continue them after opening the app again.
+    """
 
-    def __init__(self) -> None:
+    def __init__(self, notes: Optional[Path] = None) -> None:
         self.downloads: Dict[str, Download] = {}
         self._turn = asyncio.Lock()
+        self._notes = notes
+        self._read_notes()
+
+    def _read_notes(self) -> None:
+        if self._notes is None or not self._notes.is_file():
+            return
+        try:
+            for note in json.loads(self._notes.read_text(encoding="utf-8")):
+                download = Download(
+                    repo_id=note["repo_id"], variant=note["variant"], files=note["files"],
+                    root=Path(note["root"]), status="paused",
+                )
+                download.received = download.on_disk()
+                self.downloads[download.id] = download
+        except (OSError, ValueError, KeyError, TypeError, DownloadError) as error:
+            logger.warning("Couldn't read the unfinished downloads: {}", error)
+
+    def _write_notes(self) -> None:
+        if self._notes is None:
+            return
+        notes = [
+            {"repo_id": download.repo_id, "variant": download.variant, "files": download.files,
+             "root": str(download.root)}
+            for download in self.downloads.values() if download.status != "done"
+        ]
+        try:
+            self._notes.write_text(json.dumps(notes), encoding="utf-8")
+        except OSError as error:
+            logger.warning("Couldn't note the unfinished downloads: {}", error)
 
     def list(self) -> List[Dict[str, Any]]:
         return [download.to_dict() for download in self.downloads.values()]
@@ -97,21 +147,43 @@ class DownloadManager:
         download = Download(repo_id=repo_id, variant=variant, files=files, root=root)
         self.downloads[download.id] = download
         download.task = asyncio.create_task(self._run(download))
+        self._write_notes()
         return download
 
-    async def cancel(self, download_id: str) -> bool:
-        """Stop a download, or clear a finished one. Partial files stay, to resume later."""
-        download = self.downloads.pop(download_id, None)
+    async def pause(self, download_id: str) -> bool:
+        """Stop a download. What is there already stays, to continue later."""
+        download = self.downloads.get(download_id)
         if download is None:
             return False
         if download.task and not download.task.done():
             download.task.cancel()
             await asyncio.gather(download.task, return_exceptions=True)
+            if download.status in ACTIVE:
+                download.status = "paused"  # It hadn't begun to run
         return True
+
+    async def remove(self, download_id: str) -> bool:
+        """Clear a finished download, or give up on one and delete what is there of it."""
+        if not await self.pause(download_id):
+            return False
+        download = self.downloads.pop(download_id, None)
+        if download and download.status != "done":
+            await asyncio.to_thread(self._delete_files, download)
+        self._write_notes()
+        return True
+
+    @staticmethod
+    def _delete_files(download: Download) -> None:
+        for file in download.files:
+            target = safe_target(download.root, download.repo_id, file["path"])
+            _part_of(target).unlink(missing_ok=True)
+        for file in download.files:
+            target = safe_target(download.root, download.repo_id, file["path"])
+            library.delete_incomplete(download.root, target)
 
     async def shutdown(self) -> None:
         for download_id in list(self.downloads):
-            await self.cancel(download_id)
+            await self.pause(download_id)
 
     async def _run(self, download: Download) -> None:
         try:
@@ -126,7 +198,7 @@ class DownloadManager:
                 download.status = "done"
                 logger.info("Downloaded {} {}", download.repo_id, download.variant)
         except asyncio.CancelledError:
-            download.status = "cancelled"
+            download.status = "paused"
             raise
         except DownloadError as error:
             download.status, download.error = "error", str(error)
@@ -139,6 +211,7 @@ class DownloadManager:
             download.error = "The download failed unexpectedly. Details are in the log."
         finally:
             download.speed = 0.0
+            self._write_notes()
 
     def _check_space(self, download: Download) -> None:
         download.root.mkdir(parents=True, exist_ok=True)
@@ -147,7 +220,7 @@ class DownloadManager:
             target = safe_target(download.root, download.repo_id, file["path"])
             if target.exists():
                 continue
-            part = target.with_name(target.name + ".part")
+            part = _part_of(target)
             remaining += file["size"] - (part.stat().st_size if part.exists() else 0)
         free = shutil.disk_usage(download.root).free
         if remaining > free - 1024**3:
@@ -161,7 +234,7 @@ class DownloadManager:
         if target.exists() and target.stat().st_size == file["size"]:
             return
         target.parent.mkdir(parents=True, exist_ok=True)
-        part = target.with_name(target.name + ".part")
+        part = _part_of(target)
         url = f"{client.HUB_URL}/{download.repo_id}/resolve/main/{quote(file['path'])}"
 
         attempt = 0
@@ -187,7 +260,12 @@ class DownloadManager:
             raise DownloadError("The file had the wrong size. Try downloading it again.")
         if file.get("sha256"):
             download.status, download.speed = "verifying", 0.0
-            if await asyncio.to_thread(_sha256, part) != file["sha256"]:
+            stop = threading.Event()
+            try:
+                found = await asyncio.to_thread(_sha256, part, stop)
+            finally:
+                stop.set()  # Windows can't delete the file while it's being read
+            if found != file["sha256"]:
                 part.unlink()
                 raise DownloadError("The file was damaged on the way. Try downloading it again.")
             download.status = "downloading"

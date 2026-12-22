@@ -126,20 +126,39 @@ def place_for(root: Path, name: str, model: str) -> Path:
     return root / "added" / folder.strip(". ") / name
 
 
+def delete_incomplete(root: Path, path: Path) -> None:
+    """
+    Tidy up where a download was given up: parts of a model that isn't complete, and
+    folders that are empty. A complete model stays.
+    """
+    parts = _parts(path)
+    if not all(part.is_file() for part in parts):
+        for part in parts:
+            part.unlink(missing_ok=True)
+    _delete_unused_projector(root, projector_of(path))
+    _remove_empty(root, path.parent)
+
+
+def _delete_unused_projector(root: Path, projector: Optional[Path]) -> None:
+    """What lets a model see pictures is no use without a model."""
+    if projector and projector.is_relative_to(root.resolve()):
+        others = projector.parent.rglob("*.gguf")
+        if all(_NOT_A_MODEL.search(file.name) for file in others):
+            projector.unlink(missing_ok=True)
+            _remove_empty(root, projector.parent)
+
+
+def _remove_empty(root: Path, start: Path) -> None:
+    for folder in (start, *start.parents):
+        if folder == root.resolve() or not folder.is_dir() or any(folder.iterdir()):
+            break
+        folder.rmdir()
+
+
 def delete(root: Path, path: Path) -> None:
     """Delete a model's files, and the folders that leaves empty."""
     projector = projector_of(path)
     for part in _parts(path):
         part.unlink(missing_ok=True)
-    folders = [path.parent]
-    if projector and projector.is_relative_to(root.resolve()):
-        others = projector.parent.rglob("*.gguf")
-        # What lets the model see pictures is no use without a model.
-        if all(_NOT_A_MODEL.search(file.name) for file in others):
-            projector.unlink(missing_ok=True)
-            folders.append(projector.parent)
-    for start in folders:
-        for folder in (start, *start.parents):
-            if folder == root.resolve() or not folder.is_dir() or any(folder.iterdir()):
-                break
-            folder.rmdir()
+    _delete_unused_projector(root, projector)
+    _remove_empty(root, path.parent)

@@ -1,7 +1,7 @@
 import asyncio
 import hashlib
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, AsyncIterator, Callable
 
 import httpx
 import pytest
@@ -88,6 +88,52 @@ async def test_gives_up_on_answers_that_are_not_the_file(
     result = await run(tmp_path, files())
     assert result["status"] == "error" and "connection" in result["error"]
     assert asked < 10
+
+
+async def test_a_stopped_download_can_continue_after_a_restart_or_be_removed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    half = asyncio.Event()
+
+    async def endless() -> AsyncIterator[bytes]:
+        yield DATA[: 1024 * 4]
+        half.set()
+        await asyncio.sleep(60)
+
+    serve(monkeypatch, lambda _: httpx.Response(200, content=endless()))
+    monkeypatch.setattr("hub.downloads.CHUNK", 1024)
+    root, notes = tmp_path / "models", tmp_path / "downloads.json"
+    manager = DownloadManager(notes)
+    manager.start("acme/model", "model-Q4_K_M.gguf", files(), root)
+    await asyncio.wait_for(half.wait(), 5)
+    await manager.shutdown()
+
+    manager = DownloadManager(notes)
+    [stopped] = manager.list()
+    assert (stopped["status"], stopped["received"], stopped["total"]) == ("paused", 4096, len(DATA))
+    serve(monkeypatch, ranged)
+    again = manager.start("acme/model", "model-Q4_K_M.gguf", files(), root)
+    assert again.task is not None
+    await asyncio.wait_for(again.task, 5)
+    assert [d["status"] for d in manager.list()] == ["done"]
+    assert DownloadManager(notes).list() == []
+
+    # Clearing a finished one keeps the model, and giving up on another deletes its files.
+    assert await manager.remove(again.id)
+    assert (root / "acme/model/model-Q4_K_M.gguf").read_bytes() == DATA
+    serve(monkeypatch, lambda _: httpx.Response(404))
+    folder = root / "acme/other"
+    folder.mkdir()
+    (folder / "mmproj.gguf").write_bytes(b"x")
+    (folder / "b-00001-of-00002.gguf").write_bytes(b"x")
+    (folder / "b-00002-of-00002.gguf.part").write_bytes(b"x")
+    wanted = [{"path": f"b-0000{n}-of-00002.gguf", "size": 5, "sha256": None} for n in (1, 2)]
+    failed = manager.start("acme/other", "b", wanted, root)
+    assert failed.task is not None
+    await asyncio.wait_for(failed.task, 5)
+    assert DownloadManager(notes).list()[0]["status"] == "paused"
+    assert await manager.remove(failed.id)
+    assert not folder.exists() and DownloadManager(notes).list() == []
 
 
 async def test_rejects_a_damaged_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

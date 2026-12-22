@@ -120,7 +120,8 @@ export function DiscoverPage() {
   const [text, setText] = useState(query);
   const [results, setResults] = useState<Results>(EMPTY);
   const [loadingMore, setLoadingMore] = useState(false);
-  const key = `${sort}:${ability}:${query}`;
+  const [attempt, setAttempt] = useState(0);
+  const key = `${sort}:${ability}:${query}:${attempt}`;
 
   const update = (changes: Record<string, string | null>, replace = false) =>
     setParams(
@@ -247,11 +248,6 @@ export function DiscoverPage() {
               Only models that fit this PC
             </label>
           </div>
-          {results.error && !loading && (
-            <p role="alert" className="text-sm text-bad">
-              {results.error}
-            </p>
-          )}
           {loading ? (
             <p className="py-8 text-center text-sm text-muted">Searching</p>
           ) : (
@@ -274,6 +270,16 @@ export function DiscoverPage() {
                 <p className="px-4 pt-2 text-xs text-muted">
                   {hidden} hidden because {hidden === 1 ? "it's" : "they're"} too big.
                 </p>
+              )}
+            </div>
+          )}
+          {results.error && !loading && (
+            <div role="alert" className="space-y-3 text-sm">
+              <p className="text-bad">{results.error}</p>
+              {!results.next_cursor && (
+                <button className="btn-plain" onClick={() => setAttempt(attempt + 1)}>
+                  Try again
+                </button>
               )}
             </div>
           )}
