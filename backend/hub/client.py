@@ -131,8 +131,12 @@ def _abilities(raw: Dict[str, Any]) -> List[str]:
         abilities.append("reasoning")
     if re.search(r"\btools\b|tool_call", template):
         abilities.append("tools")
-    files = [sibling["rfilename"] for sibling in raw.get("siblings") or []]
-    if raw.get("pipeline_tag") == "image-text-to-text" or any(map(_PROJECTOR.search, files)):
+    # Seeing needs a file that some repositories leave out. Search results may not list files.
+    files = raw.get("siblings")
+    if (
+        any(_PROJECTOR.search(file["rfilename"]) for file in files) if files
+        else raw.get("pipeline_tag") == "image-text-to-text"
+    ):
         abilities.append("pictures")
     return abilities
 

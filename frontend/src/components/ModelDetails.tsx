@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { ArrowLeft, Check, Download, ExternalLink } from 'lucide-react';
+import { ArrowLeft, Download, ExternalLink } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useApp } from '@/state/app';
 import type { HubModelDetails, Variant } from '@/types';
@@ -43,23 +43,24 @@ export function ModelDetails({ id, onClose }: { id: string; onClose: () => void 
     const local = models.find((model) => model.id === `${id}/${variant.files[0].path}`);
     if (local) {
       // Downloaded before the app fetched the part for pictures. Only that is missing.
-      if (!local.pictures && details?.abilities.includes('pictures') && !active) {
-        return (
-          <button className="btn-plain" onClick={() => void start(variant)}>
-            <Download className="size-4" /> Add pictures
-          </button>
-        );
-      }
+      const blind = !local.pictures && variant.files.some((file) => /mmproj/i.test(file.path));
       return (
-        <button
-          className="btn-plain"
-          onClick={() => {
-            loadModel(local.id).catch(() => undefined);
-            navigate('/');
-          }}
-        >
-          <Check className="size-4" /> Chat
-        </button>
+        <div className="flex gap-2">
+          {blind && (
+            <button className="btn-plain" disabled={active} onClick={() => void start(variant)}>
+              <Download className="size-4" /> Add pictures
+            </button>
+          )}
+          <button
+            className="btn-plain"
+            onClick={() => {
+              loadModel(local.id).catch(() => undefined);
+              navigate('/');
+            }}
+          >
+            Chat
+          </button>
+        </div>
       );
     }
     return (

@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 
 import library
-from hub.client import find_projector
+from hub.client import _abilities, find_projector
 from utils.hardware_detection import HardwareInfo
 
 
@@ -40,3 +40,10 @@ def test_refuses_bad_names(tmp_path: Path, name: str) -> None:
 def test_added_files_stay_in_the_models_folder(tmp_path: Path) -> None:
     added = library.place_for(tmp_path, "..\\..\\a-00002-of-00002.gguf", "a-00001-of-00002.gguf")
     assert added == tmp_path / "added" / "a" / "a-00002-of-00002.gguf"
+
+
+def test_only_promises_pictures_when_the_file_for_them_is_there() -> None:
+    tagged = {"id": "a/b-GGUF", "pipeline_tag": "image-text-to-text"}
+    assert "pictures" in _abilities(tagged)
+    without = {**tagged, "siblings": [{"rfilename": "b-Q4_0.gguf"}]}
+    assert "pictures" not in _abilities(without)
