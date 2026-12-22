@@ -20,6 +20,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [live, setLive] = useState<LiveReply | null>(null);
   const [warning, setWarning] = useState<{ text: string; answer: (load: boolean) => void } | null>(null);
   const abort = useRef<AbortController | null>(null);
+  /** The chat whose messages a reply is changing right now. */
+  const writing = useRef<number | null>(null);
   const engineKind = useRef<string | null>(null);
 
   const refreshModels = useCallback(
@@ -140,6 +142,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       api.get<Message[]>(`/chat/${id}/messages`),
       api.get<ChatSummary[]>(`/chat/${id}/summaries`),
     ]);
+    // What was loaded may be older or newer than what the reply has added since.
+    if (writing.current === id) return;
     setMessages((all) => ({ ...all, [id]: loaded }));
     setSummaries((all) => ({ ...all, [id]: shortened }));
   }, []);
@@ -244,10 +248,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (abort.current) return;
       const controller = new AbortController();
       abort.current = controller;
+      writing.current = chatId;
       const append = (message: Message) =>
         setMessages((all) => ({ ...all, [chatId]: [...(all[chatId] ?? []), message] }));
       setLive({ chatId, text: '', thinking: '', error: null, running: true });
       let error: string | null = null;
+      let reload = false;
       const unfinished = continuing ? messages[chatId]?.at(-1) : undefined;
       try {
         await ensureModel();
@@ -287,7 +293,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
             setLive((state) => state && { ...state, shortening: null });
           } else if (event.type === 'done') {
             if (event.message) append(event.message);
-            else await openChat(chatId);
+            else reload = true;
           } else if (event.type === 'error') {
             error = event.error;
           } else {
@@ -301,6 +307,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
         if (!controller.signal.aborted) error = errorText(caught);
       } finally {
         abort.current = null;
+        writing.current = null;
+        if (reload) await openChat(chatId).catch(() => undefined);
         if (controller.signal.aborted || error) {
           // The backend keeps what was written. Give it a moment to save that.
           await new Promise((resolve) => setTimeout(resolve, 250));
