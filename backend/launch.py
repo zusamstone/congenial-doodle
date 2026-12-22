@@ -145,7 +145,12 @@ def load_webview() -> Any:
         # Without WebView2 it would fall back to Internet Explorer, which can't show the app.
         return webview if winforms.renderer == "edgechromium" else None
     except Exception:
-        logger.exception("The window component didn't load")
+        # The app's own log isn't open yet at this point.
+        get_logs_dir().mkdir(parents=True, exist_ok=True)
+        with (get_logs_dir() / "window-error.log").open("w", encoding="utf-8") as log:
+            sink = logger.add(log)
+            logger.exception("The window component didn't load")
+            logger.remove(sink)
         return None
 
 

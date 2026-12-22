@@ -52,6 +52,7 @@ def check_window(app: subprocess.Popen[bytes]) -> None:
     assert app.poll() is None
     # The interface must really load, not only a frame with a title.
     log = Path(os.environ["LOCALAPPDATA"]) / NAME / "data" / "logs" / "window.log"
+    assert log.is_file(), "The app fell back to a browser's window"
     started = time.monotonic()
     while f"Showing {URL}" not in log.read_text(encoding="utf-8"):
         assert time.monotonic() - started < 90, "The window stayed blank"
