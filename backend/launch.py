@@ -66,6 +66,9 @@ def choose_port() -> int:
     """Use the usual port, or any free one if another program has it."""
     for port in (PREFERRED_PORT, 0):
         with socket.socket() as probe:
+            if sys.platform != "win32":
+                # Else a port counts as taken for a minute after the app was closed.
+                probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             try:
                 probe.bind((HOST, port))
                 return probe.getsockname()[1]
