@@ -48,7 +48,7 @@ function Row({ model, sort, selected, onSelect }: {
           <span className="block truncate font-medium">{model.name}</span>
           <span className="block truncate text-sm text-muted">{model.author}</span>
         </span>
-        <FitBadge fit={model.fit} />
+        <FitBadge model={model} />
       </span>
       <span className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted">
         {model.params && (

@@ -1,5 +1,13 @@
 export type Fit = 'gpu' | 'partial' | 'cpu' | 'too_big' | 'unknown';
 
+/** How a model would run on this PC. Memory is in bytes, and the share is from 0 to 1. */
+export interface Estimate {
+  fit: Fit;
+  gpu_memory: number;
+  ram_memory: number;
+  gpu_share: number;
+}
+
 export interface Chat {
   id: number;
   title: string;
@@ -31,6 +39,8 @@ export interface EngineState {
   model: string | null;
   context: number | null;
   error: string | null;
+  /** What the loaded model really takes, as the engine measured it. */
+  memory: { gpu: number; ram: number; gpu_layers: number; layers: number } | null;
   received: number;
   total: number;
   installed: boolean;
@@ -55,18 +65,17 @@ export interface Hardware {
   guidance: { gpu_params: number; gpu_size: number; max_params: number; max_size: number };
 }
 
-export interface LocalModel {
+export interface LocalModel extends Estimate {
   id: string;
   name: string;
   quant: string | null;
   size: number;
   params: number | null;
-  fit: Fit;
 }
 
 export type HubSort = 'trending' | 'downloads' | 'likes' | 'updated' | 'created';
 
-export interface HubModel {
+export interface HubModel extends Estimate {
   id: string;
   author: string;
   name: string;
@@ -80,14 +89,12 @@ export interface HubModel {
   context_length: number | null;
   params: number | null;
   typical_size: number | null;
-  fit: Fit;
 }
 
-export interface Variant {
+export interface Variant extends Estimate {
   name: string;
   quant: string | null;
   size: number;
-  fit: Fit;
   files: { path: string }[];
   recommended: boolean;
 }

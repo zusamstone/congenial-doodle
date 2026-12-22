@@ -65,9 +65,13 @@ class Services:
         self.downloads = DownloadManager()
         self._hardware: Optional["asyncio.Task[HardwareInfo]"] = None
 
-    async def hardware(self) -> HardwareInfo:
-        """The PC's hardware, detected once."""
-        if self._hardware is None:
+    async def hardware(self, refresh: bool = False) -> HardwareInfo:
+        """
+        The PC's hardware, including how much graphics memory other apps use. That is
+        only measured while no model is loaded, so that a model never counts itself.
+        """
+        idle = self.engine.status in ("idle", "error")
+        if self._hardware is None or (refresh and idle and self._hardware.done()):
             self._hardware = asyncio.create_task(asyncio.to_thread(get_hardware_info))
         return await asyncio.shield(self._hardware)
 

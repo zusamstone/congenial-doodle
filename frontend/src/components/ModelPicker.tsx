@@ -3,7 +3,7 @@ import { Check, ChevronDown, LoaderCircle, Power } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { useApp } from '@/state/app';
 import type { EngineState } from '@/types';
-import { formatSize, modelName } from '@/utils/format';
+import { describeMemory, formatSize, modelName } from '@/utils/format';
 import { FitBadge } from './FitBadge';
 
 function label(engine: EngineState | null): string {
@@ -74,11 +74,18 @@ export function ModelPicker() {
                 {engine?.model === model.id ? (
                   <Check className="size-4 text-accent" aria-label="Loaded" />
                 ) : (
-                  <FitBadge fit={model.fit} />
+                  <FitBadge model={model} />
                 )}
               </button>
             ))}
           </div>
+          {engine?.status === 'ready' && engine.memory && (
+            <p className="mt-1 border-t px-3 pt-2 text-xs text-muted">
+              In use: {describeMemory(engine.memory.gpu, engine.memory.ram)}
+              {engine.memory.layers > 0 &&
+                `, with ${engine.memory.gpu_layers} of ${engine.memory.layers} layers on the graphics card`}
+            </p>
+          )}
           <div className="mt-1 flex items-center justify-between border-t px-1 pt-1.5">
             <Link className="btn text-accent hover:bg-hover" to="/discover" onClick={() => setOpen(false)}>
               Find models

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Chat, Download, EngineState, Hardware, LocalModel, Message } from '@/types';
-import { api, errorText, streamReply } from '@/utils/api';
+import { ConfirmDialog } from '@/components/ConfirmDialog';
+import { ApiError, api, errorText, streamReply } from '@/utils/api';
 import { AppContext, type AppState, type LiveReply } from './app';
 
 const LAST_MODEL = 'last-model';
@@ -16,10 +17,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [offline, setOffline] = useState(false);
   const [messages, setMessages] = useState<Record<number, Message[]>>({});
   const [live, setLive] = useState<LiveReply | null>(null);
+  const [warning, setWarning] = useState<{ text: string; answer: (load: boolean) => void } | null>(null);
   const abort = useRef<AbortController | null>(null);
 
   const refreshModels = useCallback(
     async () => setModels(await api.get<LocalModel[]>('/models/')),
+    [],
+  );
+  const refreshHardware = useCallback(
+    async () => setHardware(await api.get<Hardware>('/system/hardware')),
     [],
   );
   const refreshChats = useCallback(async () => setChats(await api.get<Chat[]>('/chat/')), []);
@@ -35,8 +41,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const start = async () => {
       try {
         await Promise.all([refreshChats(), refreshModels(), refreshDownloads()]);
-        const found = await api.get<Hardware>('/system/hardware');
-        if (!cancelled) setHardware(found);
+        await refreshHardware();
       } catch {
         if (!cancelled) timer = window.setTimeout(start, 1500);
       }
@@ -46,7 +51,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [refreshChats, refreshModels, refreshDownloads]);
+  }, [refreshChats, refreshModels, refreshDownloads, refreshHardware]);
 
   // Follow the engine closely while it is busy, and loosely otherwise.
   const busy = engine?.status === 'installing' || engine?.status === 'loading';
@@ -85,8 +90,20 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const loadModel = useCallback(async (id: string, context?: number) => {
     setEngine((state) => state && { ...state, status: 'loading', model: id, error: null });
+    const load = (force: boolean) =>
+      api.post<EngineState>('/models/load', { model: id, context, force });
     try {
-      setEngine(await api.post<EngineState>('/models/load', { model: id, context }));
+      const loaded = await load(false).catch(async (error: unknown) => {
+        if (!(error instanceof ApiError && error.status === 409)) throw error;
+        // It doesn't seem to fit. The estimate can be wrong, so let the person decide.
+        const anyway = await new Promise<boolean>((answer) =>
+          setWarning({ text: error.message, answer }),
+        );
+        setWarning(null);
+        if (!anyway) throw error;
+        return load(true);
+      });
+      setEngine(loaded);
       localStorage.setItem(LAST_MODEL, id);
     } catch (error) {
       setEngine(await api.get<EngineState>('/system/engine').catch(() => null));
@@ -196,14 +213,27 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const value = useMemo<AppState>(
     () => ({
       chats, models, hardware, engine, downloads, offline, messages, live,
-      refreshModels, refreshDownloads, loadModel, unloadModel, installEngine,
+      refreshModels, refreshHardware, refreshDownloads, loadModel, unloadModel, installEngine,
       openChat, createChat, updateChat, deleteChat, reply, stop,
     }),
     [
       chats, models, hardware, engine, downloads, offline, messages, live,
-      refreshModels, refreshDownloads, loadModel, unloadModel, installEngine,
+      refreshModels, refreshHardware, refreshDownloads, loadModel, unloadModel, installEngine,
       openChat, createChat, updateChat, deleteChat, reply, stop,
     ],
   );
-  return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
+  return (
+    <AppContext.Provider value={value}>
+      {children}
+      {warning && (
+        <ConfirmDialog
+          title="Load this model?"
+          message={warning.text}
+          confirm="Load anyway"
+          onConfirm={() => warning.answer(true)}
+          onCancel={() => warning.answer(false)}
+        />
+      )}
+    </AppContext.Provider>
+  );
 }

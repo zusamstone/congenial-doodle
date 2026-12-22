@@ -22,6 +22,8 @@ export interface AppState {
   live: LiveReply | null;
 
   refreshModels: () => Promise<void>;
+  /** Measure again, since other apps may have taken or freed graphics memory. */
+  refreshHardware: () => Promise<void>;
   refreshDownloads: () => Promise<void>;
   loadModel: (id: string, context?: number) => Promise<void>;
   unloadModel: () => Promise<void>;

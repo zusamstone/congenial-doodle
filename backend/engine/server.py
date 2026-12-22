@@ -1,6 +1,9 @@
 """Starts llama.cpp's server with a model and streams chat replies from it."""
 import asyncio
 import json
+import os
+import re
+import secrets
 import socket
 import subprocess
 from pathlib import Path
@@ -16,6 +19,9 @@ from utils.hardware_detection import HardwareInfo
 from utils.portable_paths import get_engine_dir, get_logs_dir
 
 LOAD_TIMEOUT = 600
+_MIB = 1024 * 1024
+_BUFFER = re.compile(r"\s(\S+)\s+(?:model|KV|RS|compute|output) buffer size\s*=\s*([\d.]+) MiB")
+_LAYERS = re.compile(r"offloaded (\d+)/(\d+) layers to GPU")
 
 
 class ContextFullError(EngineError):
@@ -26,6 +32,19 @@ def _free_port() -> int:
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         return probe.getsockname()[1]
+
+
+def measured_memory(log: str) -> Dict[str, int]:
+    """Add up the memory that llama.cpp reports it took, by where it is."""
+    # It also tries out smaller loads first. Only the last one is real.
+    log = log[log.rfind("loading model tensors") :]
+    memory = {"gpu": 0, "ram": 0, "gpu_layers": 0, "layers": 0}
+    for device, size in _BUFFER.findall(log):
+        place = "ram" if device.startswith("CPU") or device.endswith("_Host") else "gpu"
+        memory[place] += int(float(size) * _MIB)
+    if layers := _LAYERS.search(log):
+        memory["gpu_layers"], memory["layers"] = int(layers.group(1)), int(layers.group(2))
+    return memory
 
 
 def _load_error(log: str) -> str:
@@ -48,10 +67,12 @@ class Engine:
         self.model: Optional[str] = None
         self.context: Optional[int] = None
         self.error: Optional[str] = None
+        self.memory: Optional[Dict[str, int]] = None
         self.received = 0
         self.total = 0
         self._process: Optional["subprocess.Popen[bytes]"] = None
         self._port = 0
+        self._key = ""
         self._lock = asyncio.Lock()
 
     def state(self) -> Dict[str, Any]:
@@ -62,6 +83,7 @@ class Engine:
             "status": self.status,
             "model": self.model,
             "context": self.context,
+            "memory": self.memory,
             "error": self.error,
             "received": self.received,
             "total": self.total,
@@ -70,11 +92,19 @@ class Engine:
             "backend": installed["backend"] if installed else None,
         }
 
+    def ram_in_use(self) -> int:
+        """System memory the loaded model holds, which unloading it frees."""
+        try:
+            return psutil.Process(self._process.pid).memory_info().rss if self._process else 0
+        except psutil.Error:
+            return 0
+
     def _running(self) -> bool:
         return self._process is not None and self._process.poll() is None
 
     def _fail(self, message: str) -> None:
         self.status, self.error, self.model, self.context = "error", message, None, None
+        self.memory = None
 
     def _on_progress(self, received: int, total: int) -> None:
         self.received, self.total = received, total
@@ -132,12 +162,20 @@ class Engine:
             raise EngineError("The engine isn't installed.")
         self._port = _free_port()
         # The number of GPU layers is left out on purpose: llama.cpp then measures
-        # free graphics memory and puts as many layers there as fit.
+        # free graphics memory and puts as many layers there as fit, leaving 1 GiB, so
+        # the driver never spills into slow shared memory. It doesn't check system
+        # memory, which is why the load route does.
         command = [
             installed["server"], "--model", str(path), "--host", "127.0.0.1",
             "--port", str(self._port), "--ctx-size", str(context), "--parallel", "1",
             "--jinja", "--offline", "--no-webui",
+            # Old conversations kept for quick switching. The default is 8 GB of memory.
+            "--cache-ram", "1024",
+            # Detailed enough to say how much memory the model took.
+            "--verbosity", "4",
         ]
+        # Keeps websites, which can reach local ports too, from using the model.
+        self._key = secrets.token_urlsafe(32)
         log_path = get_logs_dir() / "llama-server.log"
         log_path.parent.mkdir(parents=True, exist_ok=True)
         try:
@@ -149,6 +187,7 @@ class Engine:
                     stdout=log,
                     stderr=subprocess.STDOUT,
                     cwd=Path(installed["server"]).parent,
+                    env={**os.environ, "LLAMA_API_KEY": self._key},
                 )
         except OSError as error:
             raise EngineError(f"Couldn't start the engine: {error}") from error
@@ -163,6 +202,8 @@ class Engine:
                 try:
                     response = await client.get(f"http://127.0.0.1:{self._port}/health")
                     if response.status_code == 200:
+                        log_text = log_path.read_text(encoding="utf-8", errors="replace")
+                        self.memory = measured_memory(log_text)
                         return
                 except httpx.HTTPError:
                     pass
@@ -180,6 +221,7 @@ class Engine:
                 await asyncio.to_thread(process.wait)
         (get_engine_dir() / "server.pid").unlink(missing_ok=True)
         self.status, self.model, self.context, self.error = "idle", None, None, None
+        self.memory = None
 
     async def chat(
         self, messages: List[Dict[str, str]], sampling: Dict[str, Any]
@@ -194,11 +236,12 @@ class Engine:
             "stream_options": {"include_usage": True},
         }
         url = f"http://127.0.0.1:{self._port}/v1/chat/completions"
+        headers = {"Authorization": f"Bearer {self._key}"}
         timeout = httpx.Timeout(None, connect=10)
         try:
             async with (
                 httpx.AsyncClient(trust_env=False, timeout=timeout) as client,
-                client.stream("POST", url, json=body) as response,
+                client.stream("POST", url, json=body, headers=headers) as response,
             ):
                 if response.status_code != 200:
                     self._raise_chat_error(await response.aread())

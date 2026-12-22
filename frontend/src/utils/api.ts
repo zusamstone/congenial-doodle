@@ -1,10 +1,20 @@
 import type { ReplyEvent } from '@/types';
 
+export class ApiError extends Error {
+  readonly status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
+
 async function failure(response: Response): Promise<Error> {
   const body: unknown = await response.json().catch(() => null);
   const detail = body && typeof body === 'object' && 'detail' in body ? body.detail : null;
-  return new Error(
+  return new ApiError(
     typeof detail === 'string' ? detail : `The request failed (${response.status}).`,
+    response.status,
   );
 }
 

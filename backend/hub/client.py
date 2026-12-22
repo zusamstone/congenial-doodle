@@ -6,7 +6,7 @@ from urllib.parse import parse_qs, quote, urlparse
 
 import httpx
 
-from hub import fit
+from hub import fit, gguf
 from utils.config import settings
 from utils.hardware_detection import HardwareInfo
 
@@ -36,6 +36,7 @@ _SPLIT = re.compile(r"-(\d{5})-of-(\d{5})\.gguf$", re.IGNORECASE)
 
 CACHE_SECONDS = 300
 _cache: Dict[str, tuple[float, httpx.Response]] = {}
+_shapes: Dict[str, Optional[gguf.Shape]] = {}
 
 
 class HubError(Exception):
@@ -87,9 +88,37 @@ async def _fetch(url: str, params: Any) -> httpx.Response:
     return response
 
 
+async def _fetch_shape(repo_id: str, path: str) -> Optional[gguf.Shape]:
+    """Read how a model is built from the first part of its file, without downloading it."""
+    key = f"{repo_id}/{path}"
+    if key in _shapes:
+        return _shapes[key]
+    url = f"{HUB_URL}/{quote(repo_id)}/resolve/main/{quote(path)}"
+    headers = {**auth_headers(), "Range": f"bytes=0-{gguf.HEADER_BYTES - 1}"}
+    data = b""
+    try:
+        async with http_client() as client, client.stream("GET", url, headers=headers) as response:
+            if response.status_code not in (200, 206):
+                return None
+            # Stop there even if the server ignores the range and sends everything.
+            async for chunk in response.aiter_bytes():
+                data += chunk
+                if len(data) >= gguf.HEADER_BYTES:
+                    break
+    except httpx.HTTPError:
+        return None  # The estimate works without it
+    shape = gguf.read_shape(data)
+    _shapes[key] = shape
+    return shape
+
+
 def _params(raw: Dict[str, Any]) -> Optional[int]:
     total = (raw.get("gguf") or {}).get("total")
-    return int(total) if total else fit.params_from_name(raw["id"])
+    named = fit.params_from_name(raw["id"])
+    # The Hub's count can include vision parts and helper files kept in the same repository.
+    if total and named and total > 1.25 * named:
+        return named
+    return int(total) if total else named
 
 
 def _abilities(raw: Dict[str, Any]) -> List[str]:
@@ -104,8 +133,8 @@ def _abilities(raw: Dict[str, Any]) -> List[str]:
     return abilities
 
 
-def _summary(raw: Dict[str, Any], hardware: HardwareInfo) -> Dict[str, Any]:
-    gguf = raw.get("gguf") or {}
+def _summary(raw: Dict[str, Any], hardware: HardwareInfo, context: int) -> Dict[str, Any]:
+    header = raw.get("gguf") or {}
     params = _params(raw)
     typical_size = int(params * fit.Q4_BYTES_PER_PARAM) if params else None
     author, _, name = raw["id"].partition("/")
@@ -119,11 +148,11 @@ def _summary(raw: Dict[str, Any], hardware: HardwareInfo) -> Dict[str, Any]:
         "created_at": raw.get("createdAt"),
         "gated": bool(raw.get("gated")),
         "abilities": _abilities(raw),
-        "architecture": gguf.get("architecture"),
-        "context_length": gguf.get("context_length"),
+        "architecture": header.get("architecture"),
+        "context_length": header.get("context_length"),
         "params": params,
         "typical_size": typical_size,
-        "fit": fit.verdict(typical_size, hardware, params),
+        **fit.estimate(typical_size, hardware, params, context).to_dict(),
     }
 
 
@@ -131,8 +160,8 @@ def _can_chat(raw: Dict[str, Any]) -> bool:
     """GGUF is also used for image, speech and embedding models. Leave those out."""
     if raw.get("pipeline_tag") in _NOT_CHAT or not valid_repo_id(raw["id"]):
         return False
-    gguf = raw.get("gguf")
-    return not gguf or bool(gguf.get("chat_template"))
+    header = raw.get("gguf")
+    return not header or bool(header.get("chat_template"))
 
 
 def _next_cursor(response: httpx.Response) -> Optional[str]:
@@ -146,6 +175,7 @@ async def search(
     sort: str = "trending",
     cursor: Optional[str] = None,
     limit: int = 30,
+    context: int = fit.DEFAULT_CONTEXT,
 ) -> Dict[str, Any]:
     """Search models that the engine can run, in the order asked for."""
     params: List[tuple[str, Any]] = [
@@ -161,7 +191,7 @@ async def search(
         params.append(("cursor", cursor))
     response = await _get(f"{HUB_URL}/api/models", params)
     models = [
-        _summary(raw, hardware)
+        _summary(raw, hardware, context)
         for raw in response.json()
         if _can_chat(raw)
     ]
@@ -201,25 +231,33 @@ def group_variants(siblings: List[Dict[str, Any]]) -> List[fit.Variant]:
     return sorted(variants, key=lambda variant: variant.size)
 
 
-async def details(repo_id: str, hardware: HardwareInfo) -> Dict[str, Any]:
+async def details(
+    repo_id: str, hardware: HardwareInfo, context: int = fit.DEFAULT_CONTEXT
+) -> Dict[str, Any]:
     """Get one model with its downloadable versions and the one that suits this PC."""
     if not valid_repo_id(repo_id):
         raise HubError("That isn't a valid model name.")
     raw = (await _get(f"{HUB_URL}/api/models/{quote(repo_id)}", {"blobs": "true"})).json()
     params = _params(raw)
     variants = group_variants(raw.get("siblings") or [])
+    # Every version of a model has the same shape, so the smallest file's will do.
+    shape = await _fetch_shape(raw["id"], variants[0].files[0]["path"]) if variants else None
     for variant in variants:
-        variant.fit = fit.verdict(variant.size, hardware, params)
-    best = fit.recommend(variants, params)
+        variant.estimate = fit.estimate(variant.size, hardware, params, context, shape)
+    best = fit.recommend(variants)
+    # The model fits if there is a version worth suggesting. This is what the search
+    # guessed from the model's size, now decided from its real files.
+    overall = best.estimate if best else fit.Estimate(fit.TOO_BIG if variants else fit.UNKNOWN)
     return {
-        **_summary(raw, hardware),
+        **_summary(raw, hardware, context),
+        **overall.to_dict(),
         "license": next(
             (tag[8:] for tag in raw.get("tags") or [] if tag.startswith("license:")), None
         ),
         "url": f"{HUB_URL}/{repo_id}",
         "variants": [
             {
-                "name": v.name, "quant": v.quant, "size": v.size, "fit": v.fit,
+                "name": v.name, "quant": v.quant, "size": v.size, **v.estimate.to_dict(),
                 "files": v.files, "recommended": v is best,
             }
             for v in variants

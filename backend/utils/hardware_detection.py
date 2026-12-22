@@ -46,12 +46,15 @@ class HardwareInfo:
     gpus: List[GPUInfo] = field(default_factory=list)
 
     @property
+    def used_gpus(self) -> List[GPUInfo]:
+        """The cards that models run on: every NVIDIA card, else the biggest other one."""
+        nvidia = [gpu for gpu in self.gpus if gpu.vendor == "NVIDIA"]
+        return nvidia or sorted(self.gpus, key=lambda gpu: gpu.vram_total)[-1:]
+
+    @property
     def vram_total(self) -> int:
         """Graphics memory of the cards that would be used together."""
-        nvidia = [gpu.vram_total for gpu in self.gpus if gpu.vendor == "NVIDIA"]
-        if nvidia:
-            return sum(nvidia)
-        return max((gpu.vram_total for gpu in self.gpus), default=0)
+        return sum(gpu.vram_total for gpu in self.used_gpus)
 
     def to_dict(self) -> Dict[str, Any]:
         return {**asdict(self), "vram_total": self.vram_total}

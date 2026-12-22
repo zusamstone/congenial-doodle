@@ -60,7 +60,7 @@ export function LibraryPage() {
                   <p className="font-medium break-all">{model.name}</p>
                   <p className="text-xs text-muted">{formatSize(model.size)}</p>
                 </div>
-                <FitBadge fit={model.fit} />
+                <FitBadge model={model} />
                 <button
                   className="btn-plain"
                   disabled={busy}

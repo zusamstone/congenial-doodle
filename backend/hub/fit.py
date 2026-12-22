@@ -6,9 +6,10 @@ it moves as many layers to the graphics card as fit, and the rest run on the CPU
 """
 import math
 import re
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Any, Dict, List, Optional, Sequence
 
+from hub.gguf import Shape
 from utils.hardware_detection import HardwareInfo
 
 GIB = 1024**3
@@ -24,9 +25,10 @@ UNKNOWN = "unknown"
 Q4_BYTES_PER_PARAM = 0.61
 # Memory the engine leaves free on the graphics card for the desktop.
 GPU_RESERVE = 1 * GIB
-# Memory left for the operating system and other apps.
-RAM_RESERVE = 4 * GIB
-RUNTIME_OVERHEAD = GIB // 2
+# Working memory that llama.cpp needs besides the model and the conversation.
+COMPUTE_BUFFER = int(0.6 * GIB)
+# System memory for the engine itself when part of the model runs there.
+PROCESS_MEMORY = GIB // 2
 
 _QUANT = re.compile(
     r"(?<![A-Za-z0-9])((?:UD-)?(?:IQ|TQ|Q)\d(?:_[A-Z0-9]+)*|MXFP4|BF16|F16|F32)(?![A-Za-z0-9])",
@@ -64,41 +66,84 @@ def params_from_name(name: str) -> Optional[int]:
     return int(count * int(match.group(1) or 1))
 
 
-def memory_needed(
-    file_size: int, params: Optional[int] = None, context: int = DEFAULT_CONTEXT
+def model_memory(
+    file_size: int,
+    params: Optional[int] = None,
+    context: int = DEFAULT_CONTEXT,
+    shape: Optional[Shape] = None,
 ) -> int:
-    """Estimate the memory for a model's weights, its conversation cache and buffers."""
+    """
+    The memory for a model's weights and its conversation cache. The cache is exact
+    when the model's shape is known, and a guess before that.
+    """
+    if shape:
+        return file_size + shape.cache_size(min(context, shape.trained_context or context))
     effective_params = params or file_size / Q4_BYTES_PER_PARAM
     # About 1 GiB for an 8B model at 8K context, growing slower than the model does.
-    cache = GIB * math.sqrt(effective_params / 8e9) * (context / DEFAULT_CONTEXT)
-    return int(file_size + cache + RUNTIME_OVERHEAD)
+    return file_size + int(GIB * math.sqrt(effective_params / 8e9) * context / DEFAULT_CONTEXT)
 
 
-def budgets(hardware: HardwareInfo) -> tuple[int, int]:
-    """Return the memory a model may use: on the graphics card, and in total."""
-    gpu = max(0, hardware.vram_total - GPU_RESERVE)
-    if hardware.unified_memory:
-        return gpu, gpu
-    ram = max(0, hardware.ram_total - RAM_RESERVE)
-    return gpu, gpu + ram
+def ram_budget(ram_total: int) -> int:
+    """System memory a model may use. The rest is for Windows and other apps."""
+    return int(0.75 * min(ram_total, 16 * GIB) + 0.85 * max(0, ram_total - 16 * GIB))
 
 
-def verdict(
+def gpu_budget(hardware: HardwareInfo) -> int:
+    """
+    Graphics memory a model may use: what other apps leave free, minus a margin.
+
+    Only the card's own memory counts. Windows also offers "shared" graphics memory,
+    but that is system memory reached the slow way.
+    """
+    return sum(
+        max(0, (card.vram_total if card.vram_free is None else card.vram_free) - GPU_RESERVE)
+        for card in hardware.used_gpus
+    )
+
+
+@dataclass(frozen=True)
+class Estimate:
+    """How a model would run on this PC, and the memory it would take, in bytes."""
+
+    fit: str
+    gpu_memory: int = 0
+    ram_memory: int = 0
+    gpu_share: float = 0  # The part of the model on the graphics card, from 0 to 1
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+
+def estimate(
     file_size: Optional[int],
     hardware: HardwareInfo,
     params: Optional[int] = None,
     context: int = DEFAULT_CONTEXT,
-) -> str:
-    """Say how a model file of this size would run on this PC."""
+    shape: Optional[Shape] = None,
+) -> Estimate:
+    """
+    Say how a model file of this size would run on this PC.
+
+    A model that is too big for the graphics card is split: as many whole layers as fit
+    go on the card, and system memory must have room for the rest.
+    """
     if not file_size:
-        return UNKNOWN
-    needed = memory_needed(file_size, params, context)
-    gpu, total = budgets(hardware)
-    if needed <= gpu:
-        return GPU
-    if needed <= total:
-        return PARTIAL if gpu else CPU
-    return TOO_BIG
+        return Estimate(UNKNOWN)
+    model = model_memory(file_size, params, context, shape)
+    gpu = gpu_budget(hardware)
+    if model + COMPUTE_BUFFER <= gpu:
+        return Estimate(GPU, model + COMPUTE_BUFFER, 0, 1)
+    share = max(0, gpu - COMPUTE_BUFFER) / model
+    if shape:
+        share = math.floor(share * shape.layers) / shape.layers
+    on_gpu = int(model * share)
+    ram = model - on_gpu + PROCESS_MEMORY + (0 if share else COMPUTE_BUFFER)
+    # With unified memory, the graphics budget is all there is.
+    if hardware.unified_memory or ram > ram_budget(hardware.ram_total):
+        fit = TOO_BIG
+    else:
+        fit = PARTIAL if share else CPU
+    return Estimate(fit, on_gpu + COMPUTE_BUFFER if share else 0, ram, round(share, 3))
 
 
 @dataclass
@@ -109,52 +154,55 @@ class Variant:
     quant: Optional[str]
     size: int
     files: List[Dict[str, Any]]
-    fit: str = UNKNOWN
+    estimate: Estimate = Estimate(UNKNOWN)
+
+    @property
+    def fit(self) -> str:
+        return self.estimate.fit
 
 
-def recommend(variants: Sequence[Variant], params: Optional[int]) -> Optional[Variant]:
+def recommend(variants: Sequence[Variant]) -> Optional[Variant]:
     """
     Pick the version to suggest: the best quality that runs fully on the graphics
-    card, else the most compact one that keeps good quality. Below 4 bits, answers
-    get noticeably worse, so those are a last resort.
+    card. If none does, the smallest good one, because that keeps the most of the model
+    on the card, and the part in system memory is what slows replies down.
+
+    Below 4 bits, answers get noticeably worse, so those are never suggested: a smaller
+    model is the better choice. Uncompressed files are left out too, because they take
+    twice the memory of 8 bits for no visible gain.
     """
-    # Above 6 bits the gain is barely noticeable, except on very small models.
-    top_bits = 8 if params and params < 4e9 else 6
-
-    def pick(fits: Sequence[str], low: int, high: int, largest: bool) -> Optional[Variant]:
-        matches = [
-            v for v in variants if v.fit in fits and low <= (bits_of(v.quant) or 0) <= high
-        ]
-        if not matches:
-            return None
-        return (max if largest else min)(matches, key=lambda v: v.size)
-
-    q4 = next((v for v in variants if v.quant == "Q4_K_M" and v.fit in (PARTIAL, CPU)), None)
-    return (
-        pick([GPU], 4, top_bits, largest=True)
-        or q4
-        or pick([PARTIAL, CPU], 4, 32, largest=False)
-        or pick([GPU, PARTIAL, CPU], 0, 32, largest=True)
+    good = [v for v in variants if 4 <= (bits_of(v.quant) or 0) <= 8]
+    # Q4_K_M is the starting point. Other 4-bit files only count when it's missing.
+    standard = [v.size for v in good if (v.quant or "").removeprefix("UD-") == "Q4_K_M"]
+    if standard:
+        good = [v for v in good if v.size >= min(standard)]
+    on_card = [v for v in good if v.fit == GPU]
+    if on_card:
+        return max(on_card, key=lambda v: v.size)
+    return min(
+        (v for v in good if v.fit in (PARTIAL, CPU)), key=lambda v: v.size, default=None
     )
 
 
-def largest_params(budget: int, context: int = DEFAULT_CONTEXT) -> int:
-    """The largest model, in parameters, whose Q4_K_M file fits a memory budget."""
+def largest_params(
+    hardware: HardwareInfo, fits: Sequence[str], context: int = DEFAULT_CONTEXT
+) -> int:
+    """The largest model, in parameters, whose Q4_K_M file gets one of these verdicts."""
     low, high = 0.0, 4e12
     for _ in range(60):
         middle = (low + high) / 2
-        if memory_needed(int(middle * Q4_BYTES_PER_PARAM), int(middle), context) <= budget:
+        size = int(middle * Q4_BYTES_PER_PARAM)
+        if size and estimate(size, hardware, int(middle), context).fit in fits:
             low = middle
         else:
             high = middle
     return int(low)
 
 
-def guidance(hardware: HardwareInfo) -> Dict[str, int]:
+def guidance(hardware: HardwareInfo, context: int = DEFAULT_CONTEXT) -> Dict[str, int]:
     """The model sizes to suggest for this PC, in parameters and in bytes to download."""
-    gpu, total = budgets(hardware)
-    gpu_params = largest_params(gpu) if gpu else 0
-    max_params = largest_params(total)
+    gpu_params = largest_params(hardware, (GPU,), context)
+    max_params = largest_params(hardware, (GPU, PARTIAL, CPU), context)
     return {
         "gpu_params": gpu_params,
         "gpu_size": int(gpu_params * Q4_BYTES_PER_PARAM),

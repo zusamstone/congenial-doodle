@@ -4,7 +4,7 @@ import { useNavigate } from 'react-router-dom';
 import { useApp } from '@/state/app';
 import type { HubModelDetails, Variant } from '@/types';
 import { api, encodePath, errorText } from '@/utils/api';
-import { formatAgo, formatCount, formatParams, formatSize } from '@/utils/format';
+import { describeMemory, formatAgo, formatCount, formatParams, formatSize } from '@/utils/format';
 import { FitBadge } from './FitBadge';
 
 export function ModelDetails({ id, onClose }: { id: string; onClose: () => void }) {
@@ -137,6 +137,13 @@ export function ModelDetails({ id, onClose }: { id: string; onClose: () => void 
             <p className="mt-0.5 text-sm text-muted">
               Bigger versions of the same model answer slightly better and need more memory.
             </p>
+            {details.fit === 'too_big' && (
+              <p className="mt-2 rounded-lg bg-warn/12 p-3 text-sm">
+                {fitting.length
+                  ? 'Only versions that are too compressed to answer well fit this PC. A smaller model is a better choice.'
+                  : 'No version fits this PC. Look for a smaller model.'}
+              </p>
+            )}
             <ul className="mt-3 divide-y rounded-xl border bg-raised">
               {listed.map((variant) => (
                 <li key={variant.name} className="flex flex-wrap items-center gap-x-3 gap-y-2 p-3">
@@ -147,15 +154,18 @@ export function ModelDetails({ id, onClose }: { id: string; onClose: () => void 
                         <span className="ml-2 text-xs font-medium text-accent">Best for this PC</span>
                       )}
                     </p>
-                    <p className="text-xs text-muted">{formatSize(variant.size)}</p>
+                    <p className="text-xs text-muted">
+                      {formatSize(variant.size)} to download
+                      {variant.size > 0 && `, needs ${describeMemory(variant.gpu_memory, variant.ram_memory)}`}
+                    </p>
                   </div>
-                  <FitBadge fit={variant.fit} />
+                  <FitBadge model={variant} />
                   {action(variant)}
                 </li>
               ))}
               {listed.length === 0 && (
                 <li className="p-3 text-sm text-muted">
-                  {hidden ? 'Every version is too big for this PC.' : 'This model has no files the app can run.'}
+                  {hidden ? 'Every version is too big.' : 'This model has no files the app can run.'}
                 </li>
               )}
             </ul>

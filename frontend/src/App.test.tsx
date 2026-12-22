@@ -21,8 +21,9 @@ const RESPONSES: Record<string, unknown> = {
   },
   '/api/hub/search': {
     models: [
-      { ...HUB_MODEL, id: 'acme/small', name: 'small', fit: 'gpu' },
-      { ...HUB_MODEL, id: 'acme/huge', name: 'huge', fit: 'too_big' },
+      { ...HUB_MODEL, id: 'acme/small', name: 'small', fit: 'gpu', gpu_share: 1 },
+      { ...HUB_MODEL, id: 'acme/split', name: 'split', fit: 'partial', gpu_share: 0.62 },
+      { ...HUB_MODEL, id: 'acme/huge', name: 'huge', fit: 'too_big', gpu_share: 0.1 },
     ],
     next_cursor: null,
   },
@@ -33,8 +34,14 @@ beforeEach(() => {
   requests.length = 0;
   vi.stubGlobal('matchMedia', () => ({ matches: false }));
   Element.prototype.scrollTo = () => undefined;
-  vi.stubGlobal('fetch', (url: string) => {
+  HTMLDialogElement.prototype.showModal = function () {
+    this.open = true;
+  };
+  vi.stubGlobal('fetch', (url: string, init?: RequestInit) => {
     requests.push(url);
+    if (url === '/api/models/load' && !String(init?.body).includes('"force":true')) {
+      return Promise.resolve(Response.json({ detail: 'It needs 40 GB.' }, { status: 409 }));
+    }
     return Promise.resolve(Response.json(RESPONSES[url.split('?')[0]] ?? {}));
   });
 });
@@ -53,6 +60,7 @@ it('recommends sizes, hides models that are too big, and sorts', async () => {
   render(<App />);
   await screen.findByText('small');
   expect(await screen.findByText(/RTX 4060, 8 GB and 16 GB of memory/)).toBeTruthy();
+  expect(screen.getByText('Slower, 62% on GPU')).toBeTruthy();
   expect(screen.queryByText('huge')).toBeNull();
 
   await userEvent.click(screen.getByRole('checkbox', { name: /fit this PC/ }));
@@ -60,4 +68,17 @@ it('recommends sizes, hides models that are too big, and sorts', async () => {
 
   await userEvent.selectOptions(screen.getByRole('combobox'), 'downloads');
   await waitFor(() => expect(requests.some((url) => url.includes('sort=downloads'))).toBe(true));
+});
+
+it('asks before loading a model that does not fit', async () => {
+  const model = { id: 'a/b/big.gguf', name: 'big', quant: null, size: 4e10, params: null, fit: 'too_big', gpu_share: 0.1 };
+  RESPONSES['/api/models/'] = [model];
+  RESPONSES['/api/models/load'] = { status: 'ready', model: model.id };
+  window.history.pushState({}, '', '/library');
+  render(<App />);
+  await userEvent.click(await screen.findByRole('button', { name: 'Chat' }));
+  expect(await screen.findByText('It needs 40 GB.')).toBeTruthy();
+  await userEvent.click(screen.getByRole('button', { name: 'Load anyway' }));
+  await waitFor(() => expect(requests.filter((url) => url === '/api/models/load')).toHaveLength(2));
+  expect(screen.queryByText('It needs 40 GB.')).toBeNull();
 });

@@ -5,10 +5,13 @@ from typing import Any, AsyncGenerator, Iterator
 import pytest
 from fastapi.testclient import TestClient
 
+from api.routes.models import memory_warning
 from engine.runtime import EngineError
 from engine.server import ContextFullError
+from hub import fit
 from main import app
 from services import Services, get_services
+from utils.portable_paths import get_models_dir
 
 
 class FakeEngine:
@@ -36,6 +39,12 @@ class FakeEngine:
             raise EngineError("It broke")
         yield {"text": "there"}
         yield {"stats": {"tokens": 2, "tokens_per_second": 50.0}}
+
+    async def load(self, model: str, *_: Any) -> None:
+        self.model = model
+
+    def ram_in_use(self) -> int:
+        return 0
 
     async def unload(self) -> None:
         pass
@@ -182,3 +191,25 @@ async def test_keeps_a_reply_that_was_stopped_while_sending(client: TestClient) 
     }
     await asyncio.wait_for(app(scope, receive, send), 5)
     assert messages(client, chat)[-1] == ("assistant", "Hello ")
+
+
+def test_warns_before_loading_a_model_that_does_not_fit(
+    client: TestClient, engine: FakeEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    file = get_models_dir() / "acme" / "big" / "big-8B-Q4_K_M.gguf"
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_bytes(b"GGUF")
+    monkeypatch.setattr("library.size_of", lambda _path: 10**15)
+    body = {"model": "acme/big/big-8B-Q4_K_M.gguf"}
+    refused = client.post("/api/models/load", json=body)
+    assert refused.status_code == 409 and "more than this PC" in refused.json()["detail"]
+    assert client.post("/api/models/load", json={**body, "force": True}).is_success
+    assert engine.model == body["model"]
+
+
+def test_warns_when_other_apps_use_the_memory() -> None:
+    gib = 1024**3
+    split = fit.Estimate(fit.PARTIAL, 7 * gib, 9 * gib, 0.4)
+    assert memory_warning(split, 10 * gib) is None
+    warning = memory_warning(split, 4 * gib)
+    assert warning is not None and "9.0 GB of system memory, and only 4.0 GB" in warning

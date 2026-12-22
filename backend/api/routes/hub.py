@@ -26,19 +26,26 @@ async def search(
     sort: Sort = "trending",
     cursor: Optional[str] = Query(None, max_length=2000),
     services: Services = Depends(get_services),
+    db: AsyncSession = Depends(get_db),
 ) -> Dict[str, Any]:
     """Search Hugging Face for models the engine can run."""
     try:
-        return await client.search(await services.hardware(), q, sort, cursor)
+        context = (await load_settings(db)).context
+        return await client.search(await services.hardware(), q, sort, cursor, context=context)
     except client.HubError as error:
         raise HTTPException(502, str(error)) from error
 
 
 @router.get("/models/{repo_id:path}")
-async def details(repo_id: str, services: Services = Depends(get_services)) -> Dict[str, Any]:
+async def details(
+    repo_id: str,
+    services: Services = Depends(get_services),
+    db: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
     """One model, its versions, and which version suits this PC."""
     try:
-        return await client.details(repo_id, await services.hardware())
+        context = (await load_settings(db)).context
+        return await client.details(repo_id, await services.hardware(), context)
     except client.HubError as error:
         raise HTTPException(502, str(error)) from error
 
