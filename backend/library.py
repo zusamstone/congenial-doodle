@@ -11,9 +11,11 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from hub import fit, gguf
 from utils.hardware_detection import HardwareInfo
+from utils.safe_paths import inside
 
 _PART = re.compile(r"-(\d{5})-of-(\d{5})\.gguf$", re.IGNORECASE)
 _FORBIDDEN = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+_PROJECTOR = re.compile("mmproj", re.IGNORECASE)
 _NOT_A_MODEL = re.compile(r"mmproj|imatrix|^mtp-|-draft", re.IGNORECASE)
 
 
@@ -45,8 +47,15 @@ def estimate(
 
 
 def projector_of(path: Path) -> Optional[Path]:
-    """The file beside a model that lets it see pictures, if there is one."""
-    return next(iter(sorted(path.parent.glob("*mmproj*.gguf"))), None)
+    """
+    The file that lets a model see pictures, if there is one. It is beside the model, or one
+    folder up when a repository has a folder for each version.
+    """
+    for folder in (path.parent, path.parent.parent):
+        for file in sorted(folder.glob("*.gguf")):
+            if _PROJECTOR.search(file.name):
+                return file
+    return None
 
 
 def size_of(path: Path, pictures: bool = True) -> int:
@@ -99,10 +108,8 @@ def list_models(
 
 def resolve(root: Path, model_id: str) -> Optional[Path]:
     """Turn a model id into its file, or None if it isn't a model in the folder."""
-    path = (root / model_id).resolve()
-    if path.suffix.lower() != ".gguf" or not path.is_relative_to(root.resolve()):
-        return None
-    return path if path.is_file() else None
+    path = inside(root, model_id)
+    return path if path and path.suffix.lower() == ".gguf" and path.is_file() else None
 
 
 def place_for(root: Path, name: str, model: str) -> Path:
@@ -121,14 +128,18 @@ def place_for(root: Path, name: str, model: str) -> Path:
 
 def delete(root: Path, path: Path) -> None:
     """Delete a model's files, and the folders that leaves empty."""
+    projector = projector_of(path)
     for part in _parts(path):
         part.unlink(missing_ok=True)
-    # What lets the model see pictures is no use without a model.
-    helpers = [file for file in path.parent.glob("*.gguf") if "mmproj" in file.name.lower()]
-    if len(helpers) == len(list(path.parent.glob("*.gguf"))):
-        for helper in helpers:
-            helper.unlink(missing_ok=True)
-    for folder in path.parents:
-        if folder == root.resolve() or any(folder.iterdir()):
-            break
-        folder.rmdir()
+    folders = [path.parent]
+    if projector and projector.is_relative_to(root.resolve()):
+        others = projector.parent.rglob("*.gguf")
+        # What lets the model see pictures is no use without a model.
+        if all(_NOT_A_MODEL.search(file.name) for file in others):
+            projector.unlink(missing_ok=True)
+            folders.append(projector.parent)
+    for start in folders:
+        for folder in (start, *start.parents):
+            if folder == root.resolve() or not folder.is_dir() or any(folder.iterdir()):
+                break
+            folder.rmdir()

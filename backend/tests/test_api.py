@@ -183,7 +183,11 @@ def test_settings(client: TestClient, engine: FakeEngine) -> None:
 
 
 @pytest.mark.parametrize(
-    "headers", [{"Origin": "https://evil.example"}, {"Host": "evil.example"}, {"Origin": "null"}]
+    "headers",
+    [
+        {"Origin": "https://evil.example"}, {"Host": "evil.example"}, {"Origin": "null"},
+        {"Sec-Fetch-Site": "cross-site"},  # How a picture on another page is asked for
+    ],
 )
 def test_websites_cannot_use_the_api(client: TestClient, headers: dict[str, str]) -> None:
     assert client.get("/api/chat/", headers=headers).status_code == 403

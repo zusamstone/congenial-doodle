@@ -23,6 +23,7 @@ from engine.server import stop_leftover_server
 from services import services
 from utils.config import settings
 from utils.portable_paths import ensure_data_directories, get_interface_dir, get_logs_dir
+from utils.safe_paths import inside
 
 FRONTEND = get_interface_dir()
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
@@ -65,7 +66,12 @@ class OnlyLocal:
             headers = Headers(scope=scope)
             host = urlparse(f"//{headers.get('host', '')}").hostname or ""
             origin = headers.get("origin")
-            if host not in LOCAL_HOSTS or (
+            # A page can also ask for a picture, which browsers do without naming the origin.
+            from_a_website = (
+                origin is None and headers.get("sec-fetch-site") == "cross-site"
+                and scope["path"].startswith(("/api/", "/v1/"))
+            )
+            if host not in LOCAL_HOSTS or from_a_website or (
                 origin is not None and (urlparse(origin).hostname or "") not in LOCAL_HOSTS
             ):
                 refusal = JSONResponse({"detail": "Only this PC can use Congenial Doodle."}, 403)
@@ -110,8 +116,8 @@ async def interface(path: str) -> FileResponse:
     """Serve the interface. Unknown paths get its start page, which does the routing."""
     if path.startswith(("api/", "v1/")):
         raise HTTPException(404, "Not found")
-    file = (FRONTEND / path).resolve()
-    if path and file.is_relative_to(FRONTEND) and file.is_file():
+    file = inside(FRONTEND, path)
+    if file and file.is_file():
         return FileResponse(file)
     index = FRONTEND / "index.html"
     if not index.is_file():

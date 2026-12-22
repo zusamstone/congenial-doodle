@@ -12,6 +12,8 @@ import httpx
 from loguru import logger
 
 from hub import client
+from utils.config import settings_file
+from utils.safe_paths import inside
 
 CHUNK = 1024 * 1024
 MAX_ATTEMPTS = 6
@@ -24,8 +26,9 @@ class DownloadError(Exception):
 
 def safe_target(root: Path, repo_id: str, file_path: str) -> Path:
     """Build the path to save a file at, refusing any path outside the models folder."""
-    target = (root / repo_id / file_path).resolve()
-    if not target.is_relative_to(root.resolve()):
+    target = inside(root, f"{repo_id}/{file_path}")
+    # The second check is about a file path that would be the root of a drive by itself.
+    if target is None or inside(root, file_path) is None:
         raise DownloadError("The file has an unsafe name.")
     return target
 
@@ -198,8 +201,9 @@ class DownloadManager:
         ):
             if response.status_code in (401, 403):
                 raise DownloadError(
-                    "This model needs a Hugging Face login. Accept its terms on "
-                    "huggingface.co, then add your token as HF_TOKEN in backend/.env."
+                    "This model needs a Hugging Face login. Accept its terms on huggingface.co, "
+                    f"then add a line HF_TOKEN=... with your token to {settings_file()}, and "
+                    "open the app again."
                 )
             if response.status_code == 404:
                 raise DownloadError("The file is no longer on Hugging Face.")
