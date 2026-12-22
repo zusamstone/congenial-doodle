@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import { useApp } from '@/state/app';
 import type { Chat, Folder } from '@/types';
 import { api, errorText } from '@/utils/api';
+import { useDialog } from './useDialog';
 
 /** Choose the folder of a chat, or make a new one for it. */
 export function MoveDialog({ chat, folders, onClose }: {
@@ -13,8 +14,7 @@ export function MoveDialog({ chat, folders, onClose }: {
   const [place, setPlace] = useState(folders.length ? String(chat.folder_id ?? '') : 'new');
   const [name, setName] = useState('');
   const [error, setError] = useState<string | null>(null);
-  const dialog = useRef<HTMLDialogElement>(null);
-  useEffect(() => dialog.current?.showModal(), []);
+  const dialog = useDialog();
 
   const move = async () => {
     try {

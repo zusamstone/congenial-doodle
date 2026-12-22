@@ -104,11 +104,14 @@ async def _ask(engine: ChatEngine, request: str, tokens: int) -> str:
         # Thinking would use up the space for the summary.
         **NO_THINKING,
     }
-    text = ""
+    text, cut = "", False
     pieces = engine.chat([{"role": "user", "content": request}], sampling)
     async with aclosing(pieces):
         async for part in pieces:
             text += part.get("text", "")
+            cut = cut or part.get("stats", {}).get("cut", False)
+    if cut and "\n" in text.strip():
+        text = text.strip().rpartition("\n")[0]  # Half a fact can be a wrong one
     return text.strip()
 
 
@@ -125,9 +128,9 @@ def _add(summary: Optional[str], written: str) -> str:
     Put the summary of a piece below the one so far. The model doesn't get to see that one:
     small models then copy it and forget what is new.
     """
-    lines = summary.splitlines() if summary else []
-    known = {line.strip() for line in lines}
-    return "\n".join([*lines, *(x for x in written.splitlines() if x.strip() not in known)])
+    # Small models can also get stuck and write the same lines again and again.
+    lines = [line.rstrip() for text in (summary, written) if text for line in text.splitlines()]
+    return "\n".join(dict.fromkeys(line for line in lines if line))
 
 
 async def _merge(engine: ChatEngine, summary: str, tokens: int) -> str:

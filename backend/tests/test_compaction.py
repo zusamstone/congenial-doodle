@@ -163,6 +163,19 @@ async def test_a_later_summary_keeps_what_the_earlier_one_says() -> None:
     assert "the later one is right" in compaction.system_with("", results[-1]["summary"])
 
 
+async def test_a_model_that_gets_stuck_leaves_clean_notes() -> None:
+    class Stuck(Summarizer):
+        async def chat(
+            self, sent: list[dict[str, str]], sampling: dict[str, Any]
+        ) -> AsyncGenerator[dict[str, Any], None]:
+            yield {"text": "- No stairs.\n- Eat out.\n- No stairs.\n- Eat out.\n- No sta"}
+            yield {"stats": {"cut": True}}
+
+    turns = [Turn(1, "user", "word " * 100)]
+    results = [p async for p in compaction.shorten(Stuck(), turns, None, "Sum up.", 4)]
+    assert results[-1]["summary"] == "- No stairs.\n- Eat out."
+
+
 async def test_a_summary_that_grew_too_long_is_shortened() -> None:
     class Merging(Summarizer):
         merged = "- Everything in short."

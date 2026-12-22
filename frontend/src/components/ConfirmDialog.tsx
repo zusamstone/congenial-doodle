@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useDialog } from './useDialog';
 
 interface Props {
   title: string;
@@ -9,8 +9,7 @@ interface Props {
 }
 
 export function ConfirmDialog({ title, message, confirm, onConfirm, onCancel }: Props) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  useEffect(() => dialog.current?.showModal(), []);
+  const dialog = useDialog();
   return (
     <dialog
       ref={dialog}
