@@ -17,7 +17,7 @@ from loguru import logger
 from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from api.routes import chat, hub, models, system, system_prompts
+from api.routes import chat, files, hub, models, other_apps, system, system_prompts
 from database.db import close_db, init_db
 from engine.server import stop_leftover_server
 from services import services
@@ -93,7 +93,9 @@ async def health() -> dict[str, str]:
 app.include_router(chat.router, prefix="/api/chat", tags=["chat"])
 app.include_router(models.router, prefix="/api/models", tags=["models"])
 app.include_router(hub.router, prefix="/api/hub", tags=["hub"])
+app.include_router(files.router, prefix="/api/files", tags=["files"])
 app.include_router(system.router, prefix="/api/system", tags=["system"])
+app.include_router(other_apps.router, prefix="/v1", tags=["other apps"])
 app.include_router(system_prompts.router, prefix="/api/system-prompts", tags=["system-prompts"])
 
 if (FRONTEND / "assets").is_dir():
@@ -103,7 +105,7 @@ if (FRONTEND / "assets").is_dir():
 @app.get("/{path:path}", include_in_schema=False)
 async def interface(path: str) -> FileResponse:
     """Serve the interface. Unknown paths get its start page, which does the routing."""
-    if path.startswith("api/"):
+    if path.startswith(("api/", "v1/")):
         raise HTTPException(404, "Not found")
     file = (FRONTEND / path).resolve()
     if path and file.is_relative_to(FRONTEND) and file.is_file():

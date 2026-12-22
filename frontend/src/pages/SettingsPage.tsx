@@ -135,6 +135,35 @@ export function SettingsPage() {
           </>
         )}
 
+        {settings && (
+          <section className="space-y-2">
+            <label className="flex items-center gap-2.5 text-sm font-medium">
+              <input
+                type="checkbox"
+                className="size-4 accent-accent"
+                checked={settings.other_apps}
+                onChange={(event) => void save({ other_apps: event.target.checked })}
+              />
+              Let other apps use the loaded model
+            </label>
+            <p className="text-xs text-muted">
+              For programs on this PC that work with OpenAI's API, such as code editors. Other PCs
+              and websites can't use it. Congenial Doodle has to be open with a model loaded.
+            </p>
+            {settings.other_apps && (
+              <p className="text-sm">
+                Address for the other app:{' '}
+                <code className="rounded bg-hover px-1.5 py-0.5 select-all">
+                  {window.location.origin}/v1
+                </code>
+                <span className="mt-1 block text-xs text-muted">
+                  If it asks for a key, any text works. If it asks for a model, any name works.
+                </span>
+              </p>
+            )}
+          </section>
+        )}
+
         <section className="space-y-2">
           <h2 className="text-sm font-medium">Engine</h2>
           <p className="text-sm text-muted">

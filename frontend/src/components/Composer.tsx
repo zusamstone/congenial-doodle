@@ -1,15 +1,26 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowUp, Square } from 'lucide-react';
+import { ArrowUp, FileText, LoaderCircle, Paperclip, Square, X } from 'lucide-react';
+import clsx from 'clsx';
+import { useApp } from '@/state/app';
+import type { AttachedFile } from '@/types';
+import { errorText, readFile } from '@/utils/api';
+import { describeContext } from '@/utils/format';
 
 interface Props {
   running: boolean;
-  onSend: (text: string) => void;
+  onSend: (text: string, files: AttachedFile[]) => void;
   onStop: () => void;
 }
 
 export function Composer({ running, onSend, onStop }: Props) {
+  const { engine } = useApp();
   const [text, setText] = useState('');
+  const [files, setFiles] = useState<AttachedFile[]>([]);
+  const [reading, setReading] = useState(0);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [dragging, setDragging] = useState(false);
   const area = useRef<HTMLTextAreaElement>(null);
+  const picker = useRef<HTMLInputElement>(null);
 
   useEffect(() => area.current?.focus(), []);
   useEffect(() => {
@@ -18,48 +29,153 @@ export function Composer({ running, onSend, onStop }: Props) {
     area.current.style.height = `${Math.min(area.current.scrollHeight, 240)}px`;
   }, [text]);
 
-  const send = () => {
-    if (!text.trim() || running) return;
-    onSend(text.trim());
-    setText('');
+  const attach = async (chosen: File[]) => {
+    setProblem(null);
+    setReading((count) => count + chosen.length);
+    for (const file of chosen) {
+      try {
+        const read = await readFile(file);
+        setFiles((all) => [...all, read]);
+      } catch (error) {
+        setProblem(`${file.name}: ${errorText(error)}`);
+      } finally {
+        setReading((count) => count - 1);
+      }
+    }
+    area.current?.focus();
   };
 
+  const ready = text.trim() !== '' && !running && reading === 0;
+  const send = () => {
+    if (!ready) return;
+    onSend(text.trim(), files);
+    setText('');
+    setFiles([]);
+    setProblem(null);
+  };
+
+  const tokens = files.reduce((sum, file) => sum + file.tokens, 0);
+  // Some room is needed for the question and the answer.
+  const tooLong = engine?.context && tokens > engine.context * 0.8 ? engine.context : null;
+
   return (
-    <div className="flex items-end gap-2 rounded-3xl border bg-raised p-2 pl-5 shadow-sm focus-within:border-muted">
-      <textarea
-        ref={area}
-        rows={1}
-        value={text}
-        aria-label="Message"
-        placeholder="Ask anything"
-        className="max-h-60 min-w-0 flex-1 resize-none bg-transparent py-2 outline-none placeholder:text-muted"
-        onChange={(event) => setText(event.target.value)}
-        onKeyDown={(event) => {
-          // Enter also confirms text in Asian input methods. That must not send.
-          if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
-            event.preventDefault();
-            send();
-          }
-        }}
-      />
-      {running ? (
-        <button
-          className="flex size-10 shrink-0 items-center justify-center rounded-full bg-text text-bg hover:opacity-85"
-          aria-label="Stop"
-          onClick={onStop}
-        >
-          <Square className="size-4 fill-current" />
-        </button>
-      ) : (
-        <button
-          className="flex size-10 shrink-0 items-center justify-center rounded-full bg-accent text-on-accent enabled:hover:opacity-90 disabled:bg-hover disabled:text-muted"
-          aria-label="Send"
-          disabled={!text.trim()}
-          onClick={send}
-        >
-          <ArrowUp className="size-5" />
-        </button>
+    <div
+      className={clsx(
+        'rounded-3xl border bg-raised shadow-sm focus-within:border-muted',
+        dragging && 'border-accent',
       )}
+      onDragOver={(event) => {
+        if (!event.dataTransfer.types.includes('Files')) return;
+        event.preventDefault();
+        setDragging(true);
+      }}
+      onDragLeave={() => setDragging(false)}
+      onDrop={(event) => {
+        if (!event.dataTransfer.files.length) return;
+        event.preventDefault();
+        setDragging(false);
+        void attach([...event.dataTransfer.files]);
+      }}
+    >
+      {(files.length > 0 || reading > 0) && (
+        <ul className="flex flex-wrap gap-1.5 px-4 pt-3" aria-label="Files to send">
+          {files.map((file, index) => (
+            <li key={index} className="flex max-w-60 items-center gap-1.5 rounded-lg border bg-bg py-1 pr-1 pl-2.5 text-xs">
+              <FileText className="size-3.5 shrink-0 text-muted" />
+              <span className="truncate" title={file.name}>
+                {file.name}
+              </span>
+              <button
+                className="rounded p-0.5 text-muted hover:bg-hover hover:text-text"
+                aria-label={`Remove ${file.name}`}
+                onClick={() => setFiles((all) => all.filter((_, at) => at !== index))}
+              >
+                <X className="size-3.5" />
+              </button>
+            </li>
+          ))}
+          {reading > 0 && (
+            <li className="flex items-center gap-1.5 px-1 text-xs text-muted" role="status">
+              <LoaderCircle className="size-3.5 animate-spin" /> Reading
+            </li>
+          )}
+        </ul>
+      )}
+      {problem && (
+        <p role="alert" className="px-5 pt-2 text-xs text-bad">
+          {problem}
+        </p>
+      )}
+      {tooLong && (
+        <p role="status" className="px-5 pt-2 text-xs text-warn">
+          These files are {describeContext(tokens)} long, and the model can look back on{' '}
+          {describeContext(tooLong)}. Choose a longer conversation length in the model's settings, or
+          attach less.
+        </p>
+      )}
+      <div className="flex items-end gap-1 p-2">
+        <button
+          className="btn-icon size-10 shrink-0"
+          aria-label="Attach files"
+          title="Attach text, code, PDF or Word files. You can also drop them here."
+          onClick={() => picker.current?.click()}
+        >
+          <Paperclip className="size-4.5" />
+        </button>
+        <input
+          ref={picker}
+          type="file"
+          multiple
+          hidden
+          aria-label="Files"
+          onChange={(event) => {
+            void attach([...(event.target.files ?? [])]);
+            // So that the same file can be chosen again after removing it.
+            event.target.value = '';
+          }}
+        />
+        <textarea
+          ref={area}
+          rows={1}
+          value={text}
+          aria-label="Message"
+          placeholder={files.length > 0 ? 'Ask about your files' : 'Ask anything'}
+          className="max-h-60 min-w-0 flex-1 resize-none bg-transparent py-2 outline-none placeholder:text-muted"
+          onChange={(event) => setText(event.target.value)}
+          onPaste={(event) => {
+            // Copied text can come with a picture of itself. The text is what's wanted.
+            if (event.clipboardData.files.length && !event.clipboardData.getData('text')) {
+              event.preventDefault();
+              void attach([...event.clipboardData.files]);
+            }
+          }}
+          onKeyDown={(event) => {
+            // Enter also confirms text in Asian input methods. That must not send.
+            if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+              event.preventDefault();
+              send();
+            }
+          }}
+        />
+        {running ? (
+          <button
+            className="flex size-10 shrink-0 items-center justify-center rounded-full bg-text text-bg hover:opacity-85"
+            aria-label="Stop"
+            onClick={onStop}
+          >
+            <Square className="size-4 fill-current" />
+          </button>
+        ) : (
+          <button
+            className="flex size-10 shrink-0 items-center justify-center rounded-full bg-accent text-on-accent enabled:hover:opacity-90 disabled:bg-hover disabled:text-muted"
+            aria-label="Send"
+            disabled={!ready}
+            onClick={send}
+          >
+            <ArrowUp className="size-5" />
+          </button>
+        )}
+      </div>
     </div>
   );
 }

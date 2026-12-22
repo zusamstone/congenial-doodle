@@ -49,8 +49,18 @@ export interface Message {
     tokens_per_second?: number | null;
     /** How many older messages the model couldn't look back on. */
     left_out?: number;
+    /** Files attached to the person's message. */
+    files?: { name: string }[];
   } | null;
   created_at: string;
+}
+
+/** A file whose text goes along with a message. */
+export interface AttachedFile {
+  name: string;
+  text: string;
+  /** Roughly how much of the conversation length it takes. */
+  tokens: number;
 }
 
 export type ReplyEvent =
@@ -154,4 +164,5 @@ export interface Settings {
   system_prompt: string;
   temperature: number;
   top_p: number;
+  other_apps: boolean;
 }

@@ -27,6 +27,7 @@ class AppSettings(BaseModel):
     system_prompt: str = Field("", max_length=50_000)
     temperature: float = Field(0.7, ge=0, le=2)
     top_p: float = Field(0.95, gt=0, le=1)
+    other_apps: bool = False  # Whether other programs on this PC may use the loaded model
 
     @field_validator("models_dir")
     @classmethod

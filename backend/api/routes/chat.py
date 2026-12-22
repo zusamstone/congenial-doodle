@@ -16,6 +16,7 @@ from sqlalchemy import delete, desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.types import Receive, Scope, Send
 
+import attachments
 from database.db import async_session_maker, get_db
 from database.models import Chat, Message, utcnow
 from engine.runtime import EngineError
@@ -52,6 +53,18 @@ class ChatResponse(BaseModel):
     updated_at: UtcDatetime
 
 
+class AttachedFile(BaseModel):
+    name: str = Field(min_length=1, max_length=255)
+    text: str = Field(min_length=1, max_length=attachments.MAX_TEXT)
+
+
+def _without_file_text(extra: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """The interface only shows the names of files, and their text can be long."""
+    if not extra or "files" not in extra:
+        return extra
+    return {**extra, "files": [{"name": file["name"]} for file in extra["files"]]}
+
+
 class MessageResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -60,7 +73,7 @@ class MessageResponse(BaseModel):
     content: str
     thinking_content: Optional[str]
     tokens: Optional[int]
-    extra: Optional[Dict[str, Any]]
+    extra: Annotated[Optional[Dict[str, Any]], AfterValidator(_without_file_text)]
     created_at: UtcDatetime
 
 
@@ -83,11 +96,13 @@ class ReplyRequest(BaseModel):
     """
     Ask for a reply. With `content` this sends a message, without it the last
     reply is written again. `replace_from` first removes that message and every
-    later one, which is how an earlier message is edited.
+    later one, which is how an earlier message is edited. Its files stay attached
+    unless `files` has others.
     """
 
     content: Optional[str] = Field(None, min_length=1)
     replace_from: Optional[int] = None
+    files: Optional[List[AttachedFile]] = Field(None, max_length=20)
 
 
 async def _get_chat(db: AsyncSession, chat_id: int) -> Chat:
@@ -184,7 +199,10 @@ async def export_chat(chat_id: int, db: AsyncSession = Depends(get_db)) -> Respo
         if message.role == "assistant":
             model = (message.extra or {}).get("model")
             name = PurePosixPath(model).stem if model else "Model"
-        parts.append(f"**{name}**\n\n{message.content}")
+        files = "".join(
+            f"*Attached: {file['name']}*\n\n" for file in (message.extra or {}).get("files", [])
+        )
+        parts.append(f"**{name}**\n\n{files}{message.content}")
     # Windows doesn't allow these characters in file names, nor a name that ends in a dot.
     name = re.sub(r'[ \\/:*?"<>|\x00-\x1f]+', " ", chat.title).strip(" .") or "Chat"
     return Response(
@@ -265,13 +283,20 @@ async def reply(
     if chosen.temperature is not None:
         settings = settings.model_copy(update={"temperature": chosen.temperature})
 
+    files = [file.model_dump() for file in request.files or []]
     if request.replace_from is not None:
+        replaced = await db.get(Message, request.replace_from)
+        if request.files is None and replaced and replaced.chat_id == chat_id:
+            files = (replaced.extra or {}).get("files", [])
         await db.execute(
             delete(Message).where(Message.chat_id == chat_id, Message.id >= request.replace_from)
         )
     user_message: Optional[Message] = None
     if request.content is not None:
-        user_message = Message(chat_id=chat_id, role="user", content=request.content)
+        user_message = Message(
+            chat_id=chat_id, role="user", content=request.content,
+            extra={"files": files} if files else None,
+        )
         db.add(user_message)
         if chat.title == DEFAULT_TITLE:
             chat.title = _title_from(request.content)
@@ -287,7 +312,12 @@ async def reply(
     await db.commit()
 
     history = [
-        {"role": message.role, "content": message.content}
+        {
+            "role": message.role,
+            "content": attachments.with_files(
+                message.content, (message.extra or {}).get("files", [])
+            ),
+        }
         for message in await _get_messages(db, chat_id)
         if message.content
     ]

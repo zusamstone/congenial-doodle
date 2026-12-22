@@ -6,7 +6,7 @@ import secrets
 import socket
 import subprocess
 from pathlib import Path
-from typing import Any, AsyncGenerator, Dict, List, Optional
+from typing import Any, AsyncGenerator, Dict, List, Optional, Tuple
 
 import httpx
 import psutil
@@ -219,6 +219,8 @@ class Engine:
             installed["server"], "--model", str(path), "--host", "127.0.0.1",
             "--port", str(self._port), "--ctx-size", str(context), "--parallel", "1",
             "--jinja", "--offline", "--no-webui",
+            # Answers name the model. Without this they would hold the folder's full path.
+            "--alias", path.stem,
             # Old conversations kept for quick switching. The default is 8 GB of memory.
             "--cache-ram", "1024",
             # Detailed enough to say how much memory the model took.
@@ -281,6 +283,37 @@ class Engine:
         self.memory = self.gpu_layers = None
         self.unused_gpu = False
 
+    async def forward(self, body: bytes) -> Tuple[int, Optional[str], AsyncGenerator[bytes, None]]:
+        """
+        Pass another program's chat request to llama.cpp as it is, and return the answer's
+        status, content type and content. Closing the content stops the model.
+        """
+        if self.status != "ready" or not self._running():
+            raise EngineError("No model is loaded. Choose one in Congenial Doodle first.")
+        client = httpx.AsyncClient(trust_env=False, timeout=httpx.Timeout(None, connect=10))
+        request = client.build_request(
+            "POST", f"http://127.0.0.1:{self._port}/v1/chat/completions", content=body,
+            headers={
+                "Authorization": f"Bearer {self._key}", "Content-Type": "application/json",
+                "Accept-Encoding": "identity",
+            },
+        )
+        try:
+            response = await client.send(request, stream=True)
+        except httpx.HTTPError as error:
+            await client.aclose()
+            raise EngineError("The engine stopped. Load the model again.") from error
+
+        async def content() -> AsyncGenerator[bytes, None]:
+            try:
+                async for piece in response.aiter_raw():
+                    yield piece
+            finally:
+                await response.aclose()
+                await client.aclose()
+
+        return response.status_code, response.headers.get("content-type"), content()
+
     async def chat(
         self, messages: List[Dict[str, str]], sampling: Dict[str, Any]
     ) -> AsyncGenerator[Dict[str, Any], None]:
@@ -334,7 +367,10 @@ class Engine:
         except ValueError:
             error = {}
         if error.get("type") == "exceed_context_size_error":
-            raise ContextFullError("This conversation is too long for the model's context.")
+            raise ContextFullError(
+                "This message is longer than the model can look back on. Send less text at once, "
+                "or choose a longer conversation length in the model's settings."
+            )
         logger.error("llama-server error: {}", body[:2000])
         raise EngineError(error.get("message") or "The model couldn't reply.")
 

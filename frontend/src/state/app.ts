@@ -1,5 +1,5 @@
 import { createContext, useContext } from 'react';
-import type { Chat, Download, EngineState, Hardware, LocalModel, Message } from '@/types';
+import type { AttachedFile, Chat, Download, EngineState, Hardware, LocalModel, Message } from '@/types';
 
 /** The reply being written, or the one that just failed. */
 export interface LiveReply {
@@ -34,7 +34,12 @@ export interface AppState {
   updateChat: (id: number, changes: Partial<Pick<Chat, 'title' | 'pinned' | 'system_prompt'>>) => Promise<void>;
   deleteChat: (id: number) => Promise<void>;
   /** Send a message, or write the last reply again when there is no content. */
-  reply: (chatId: number, content?: string, replaceFrom?: number) => Promise<void>;
+  reply: (
+    chatId: number,
+    content?: string,
+    replaceFrom?: number,
+    files?: AttachedFile[],
+  ) => Promise<void>;
   stop: () => void;
 }
 

@@ -1,4 +1,4 @@
-import type { ReplyEvent } from '@/types';
+import type { AttachedFile, ReplyEvent } from '@/types';
 
 export class ApiError extends Error {
   readonly status: number;
@@ -49,6 +49,19 @@ export const api = {
   delete: (path: string) => json<void>('DELETE', path),
 };
 
+export async function readFile(file: File): Promise<AttachedFile> {
+  const query = new URLSearchParams({ name: file.name });
+  let response: Response;
+  try {
+    response = await fetch(`/api/files/read?${query}`, { method: 'POST', body: file });
+  } catch {
+    // Browsers also fail this way for a folder that was dropped on the page.
+    throw new Error("It couldn't be read. Folders can't be attached.");
+  }
+  if (!response.ok) throw await failure(response);
+  return (await response.json()) as AttachedFile;
+}
+
 /** Split a stream of bytes into one parsed event per line. */
 export async function* readEvents(body: ReadableStream<Uint8Array>): AsyncGenerator<ReplyEvent> {
   const reader = body.getReader();
@@ -66,7 +79,7 @@ export async function* readEvents(body: ReadableStream<Uint8Array>): AsyncGenera
 
 export async function* streamReply(
   chatId: number,
-  request: { content?: string; replace_from?: number },
+  request: { content?: string; replace_from?: number; files?: { name: string; text: string }[] },
   signal: AbortSignal,
 ): AsyncGenerator<ReplyEvent> {
   const response = await send('POST', `/chat/${chatId}/reply`, request, signal);

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { PanelLeft } from 'lucide-react';
 import { Outlet, useNavigate } from 'react-router-dom';
 import { useApp } from '@/state/app';
@@ -17,9 +18,9 @@ export function Layout() {
       const control = event.ctrlKey || event.metaKey;
       if (control && !event.shiftKey && event.key.toLowerCase() === 'k') {
         event.preventDefault();
-        setOpen(true);
-        // The sidebar may only just be opening.
-        setTimeout(() => document.getElementById(SEARCH_ID)?.focus());
+        // The sidebar has to be there before its search field can take the next key.
+        flushSync(() => setOpen(true));
+        document.getElementById(SEARCH_ID)?.focus();
       } else if (control && event.shiftKey && event.key.toLowerCase() === 'o') {
         event.preventDefault();
         navigate('/');

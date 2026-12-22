@@ -22,6 +22,8 @@
 - **Settings of one model** are rows in the settings table with the key `model:<id>` (`ModelSettings` in `backend/services.py`). A field that is missing is decided by the app. The settings panel previews memory with `POST /api/models/settings/preview`, which uses `fit.py` too.
 - **The models folder is the list of models** (`backend/library.py`). There is no models table.
 - **Replies** stream as one JSON object per line from `POST /api/chat/{id}/reply`. There is no WebSocket.
+- **Attached files** (`backend/attachments.py`): `POST /api/files/read` returns a file's text, which is kept with the message in `Message.extra["files"]` and goes to the model in front of the question.
+- **Other apps** can use the loaded model at `/v1/chat/completions` (`api/routes/other_apps.py`). It is off by default, and only this PC can reach it. Keep it that way.
 - **Interface**: shared state is in `frontend/src/state`, and colors are CSS variables in `globals.css`.
 - **The installer** is built only from `backend/requirements-build.lock`, which fixes every version and checksum. After changing the requirements, make it again with the command at its top. CI scans every installer with Windows Defender (`scripts/scan_installer.ps1`). Never add Defender exclusions.
 - **Dependencies**: `backend/requirements.txt` holds only what the app uses. Everything in it must have Windows wheels.

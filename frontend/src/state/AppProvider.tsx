@@ -166,7 +166,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   );
 
   const reply = useCallback<AppState['reply']>(
-    async (chatId, content, replaceFrom) => {
+    async (chatId, content, replaceFrom, files) => {
       if (abort.current) return;
       const controller = new AbortController();
       abort.current = controller;
@@ -182,7 +182,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
           if (!model) throw new Error('Download a model first. Open Find models to choose one.');
           await loadModel(model.id);
         }
-        const request = { content, replace_from: replaceFrom };
+        const request = {
+          content,
+          replace_from: replaceFrom,
+          files: files?.map(({ name, text }) => ({ name, text })),
+        };
         for await (const event of streamReply(chatId, request, controller.signal)) {
           if (event.type === 'user') {
             setMessages((all) => {

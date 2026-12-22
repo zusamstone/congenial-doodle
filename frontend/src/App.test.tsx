@@ -128,3 +128,15 @@ it('searches inside chats, and opens the search with Ctrl+K', async () => {
   expect(await screen.findByText('...more zucchini...')).toBeTruthy();
   expect(screen.queryByText('Taxes')).toBeNull();
 });
+
+it('attaches a file, warns when it is too long, and removes it', async () => {
+  RESPONSES['/api/system/engine'] = { status: 'ready', model: 'm', context: 4096, installed: true };
+  RESPONSES['/api/files/read'] = { name: 'book.txt', text: 'long', tokens: 30000 };
+  window.history.pushState({}, '', '/');
+  render(<App />);
+  await userEvent.upload(screen.getByLabelText('Files'), new File(['long'], 'book.txt'));
+  expect(await screen.findByText('book.txt')).toBeTruthy();
+  expect(await screen.findByText(/about 45 pages long/)).toBeTruthy();
+  await userEvent.click(screen.getByRole('button', { name: 'Remove book.txt' }));
+  expect(screen.queryByText('book.txt')).toBeNull();
+});

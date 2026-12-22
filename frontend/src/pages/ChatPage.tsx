@@ -4,6 +4,7 @@ import { Composer } from '@/components/Composer';
 import { Markdown } from '@/components/Markdown';
 import { MessageView, Thinking } from '@/components/MessageView';
 import { useApp } from '@/state/app';
+import type { AttachedFile } from '@/types';
 import { errorText } from '@/utils/api';
 
 export function ChatPage() {
@@ -35,19 +36,19 @@ export function ChatPage() {
     document.title = title ? `${title} - Congenial Doodle` : 'Congenial Doodle';
   }, [chats, chatId]);
 
-  const send = async (text: string) => {
+  const send = async (text: string, files: AttachedFile[]) => {
     following.current = true;
     setProblem(null);
     try {
       const id = chatId ?? (await createChat()).id;
       if (!chatId) navigate(`/chat/${id}`);
-      await reply(id, text);
+      await reply(id, text, undefined, files.length ? files : undefined);
     } catch (caught) {
       setProblem({ chatId, text: errorText(caught) });
     }
   };
 
-  const composer = <Composer running={running} onSend={(text) => void send(text)} onStop={stop} />;
+  const composer = <Composer running={running} onSend={(text, files) => void send(text, files)} onStop={stop} />;
 
   if (!chatId) {
     return (

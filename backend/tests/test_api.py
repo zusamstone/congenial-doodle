@@ -323,3 +323,27 @@ def test_a_chat_can_have_its_own_instructions(client: TestClient, engine: FakeEn
     client.patch(f"/api/chat/{chat}", json={"system_prompt": "Speak like a pirate"})
     reply(client, chat, content="Hi")
     assert engine.requests[-1][0] == {"role": "system", "content": "Speak like a pirate"}
+
+
+def test_attaches_files_and_keeps_them_when_editing(
+    client: TestClient, engine: FakeEngine
+) -> None:
+    read = client.post("/api/files/read", params={"name": "notes.txt"}, content=b"Beans").json()
+    assert (read["name"], read["text"]) == ("notes.txt", "Beans")
+    refused = client.post("/api/files/read", params={"name": "a.bin"}, content=b"\0")
+    assert refused.status_code == 422
+
+    chat = new_chat(client)
+    files = [{"name": "notes.txt", "text": "Beans"}]
+    sent = reply(client, chat, content="What is it?", files=files)[0]["message"]
+    assert sent["content"] == "What is it?"
+    assert sent["extra"]["files"] == [{"name": "notes.txt"}], "The text needn't come back"
+    asked = '<file name="notes.txt">\nBeans\n</file>\n\nWhat is it?'
+    assert engine.requests[-1][-1]["content"] == asked
+
+    reply(client, chat, content="And now?", replace_from=sent["id"])
+    assert engine.requests[-1][-1]["content"] == asked.replace("What is it?", "And now?")
+    assert "*Attached: notes.txt*" in client.get(f"/api/chat/{chat}/export").text
+    first = client.get(f"/api/chat/{chat}/messages").json()[0]["id"]
+    reply(client, chat, content="Without", replace_from=first, files=[])
+    assert engine.requests[-1][-1]["content"] == "Without"

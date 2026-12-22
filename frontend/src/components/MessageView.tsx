@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Check, ChevronRight, Copy, Pencil, RotateCcw } from 'lucide-react';
+import { Check, ChevronRight, Copy, FileText, Pencil, RotateCcw } from 'lucide-react';
 import type { Message } from '@/types';
 import { modelName } from '@/utils/format';
 import { Markdown } from './Markdown';
@@ -71,6 +71,16 @@ export function MessageView({ message, busy, onEdit, onRegenerate }: Props) {
     }
     return (
       <div className="group flex flex-col items-end">
+        {message.extra?.files && (
+          <ul className="mb-1.5 flex max-w-[80%] flex-wrap justify-end gap-1.5" aria-label="Attached files">
+            {message.extra.files.map((file, index) => (
+              <li key={index} className="flex min-w-0 items-center gap-1.5 rounded-lg border bg-raised px-2.5 py-1 text-xs">
+                <FileText className="size-3.5 shrink-0 text-muted" />
+                <span className="truncate">{file.name}</span>
+              </li>
+            ))}
+          </ul>
+        )}
         <div className="max-w-[80%] rounded-3xl bg-panel px-5 py-2.5 leading-7 break-words whitespace-pre-wrap">
           {message.content}
         </div>
