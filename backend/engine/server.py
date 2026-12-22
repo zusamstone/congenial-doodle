@@ -82,6 +82,7 @@ class Engine:
         self.memory: Optional[Dict[str, int]] = None
         self.unused_gpu = False  # Whether the model runs beside a card it should be on
         self.sees_pictures = False
+        self._projector: Optional[Path] = None  # What the model was loaded with, or tried to be
         self.received = 0
         self.total = 0
         self._process: Optional["subprocess.Popen[bytes]"] = None
@@ -217,7 +218,10 @@ class Engine:
     ) -> None:
         """Load a model, installing llama.cpp first if this is the first time."""
         async with self._lock:
-            if self.has_loaded(model_id, context, gpu_layers, small_cache):
+            projector = library.projector_of(path)
+            # The file for pictures may have been added since the model was loaded.
+            same = projector == self._projector
+            if same and self.has_loaded(model_id, context, gpu_layers, small_cache):
                 return
             await self._stop()
             await self._prepare(hardware)
@@ -225,7 +229,7 @@ class Engine:
             self.model, self.context, self.gpu_layers = model_id, context, gpu_layers
             self.small_cache = small_cache
             try:
-                projector = library.projector_of(path)
+                self._projector = projector
                 try:
                     await self._start(path, context, gpu_layers, small_cache, projector)
                 except EngineError:
