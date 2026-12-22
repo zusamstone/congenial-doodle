@@ -23,7 +23,7 @@ import compaction
 import passages
 from compaction import Turn
 from database.db import async_session_maker, get_db
-from database.models import Chat, Message, Summary, utcnow
+from database.models import Chat, Folder, Message, Summary, utcnow
 from engine.runtime import EngineError
 from engine.server import ContextFullError
 from services import (
@@ -52,6 +52,7 @@ class ChatResponse(BaseModel):
     id: int
     title: str
     pinned: bool
+    folder_id: Optional[int]
     model: Optional[str]
     system_prompt: Optional[str]
     created_at: UtcDatetime
@@ -119,6 +120,7 @@ class ChatCreate(BaseModel):
 class ChatUpdate(BaseModel):
     title: Optional[str] = Field(None, min_length=1, max_length=255)
     pinned: Optional[bool] = None
+    folder_id: Optional[int] = None
     system_prompt: Optional[str] = Field(None, max_length=50_000)
 
 
@@ -279,8 +281,10 @@ async def update_chat(
 ) -> Chat:
     chat = await _get_chat(db, chat_id)
     changes = request.model_dump(exclude_unset=True)
+    if request.folder_id is not None and await db.get(Folder, request.folder_id) is None:
+        raise HTTPException(404, "Folder not found")
     for name, value in changes.items():
-        if value is not None or name == "system_prompt":
+        if value is not None or name in ("system_prompt", "folder_id"):
             setattr(chat, name, value)
     # Renaming or pinning isn't activity, so keep the chat's place in the list.
     chat.updated_at = _as_utc(chat.updated_at)
@@ -312,7 +316,8 @@ async def copy_chat(
         if request.until is None or message.id <= request.until
     ]
     copy = Chat(
-        title=f"{chat.title[:240]} (copy)", model=chat.model, system_prompt=chat.system_prompt
+        title=f"{chat.title[:240]} (copy)", model=chat.model, system_prompt=chat.system_prompt,
+        folder_id=chat.folder_id,
     )
     db.add(copy)
     await db.flush()

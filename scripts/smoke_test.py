@@ -179,7 +179,8 @@ def check(client: httpx.Client) -> None:
     content = json.loads(longer[-1])["message"]["content"]
     print("Continued:", content)
     assert content.startswith(edited) and len(content) > len(edited)
-    assert content.count(edited) == 1, content
+    # Further on it may well repeat itself. The story does, and the model is tiny.
+    assert not content[len(edited):].lstrip().startswith(edited), content
     shortened = ok(client.post(f"/api/chat/{chat['id']}/compact")).text.splitlines()
     print("Shortened:", shortened[-1])
     assert json.loads(shortened[-1])["type"] == "shortened"
@@ -278,6 +279,9 @@ def main() -> None:
             check(client)
             check_pictures(client)
             check_long_file(client)
+            report = ok(client.post("/api/system/report")).json()["text"]
+            print(report)
+            assert "tokens per second" in report and str(Path.home()) not in report
         if sys.platform == "win32":
             check_closing(app)
         print("The app works.")

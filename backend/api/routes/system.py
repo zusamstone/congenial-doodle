@@ -7,6 +7,7 @@ from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import compaction
+import report
 from database.db import get_db
 from engine.runtime import EngineError
 from hub import fit
@@ -44,6 +45,12 @@ async def install_engine(services: Services = Depends(get_services)) -> Dict[str
     except EngineError as error:
         raise HTTPException(502, str(error)) from error
     return services.engine.state()
+
+
+@router.post("/report")
+async def write_report(services: Services = Depends(get_services)) -> Dict[str, str]:
+    """How models run on this PC, as text. Measures the speed of the loaded model."""
+    return {"text": await report.write(services)}
 
 
 def _describe(settings: AppSettings) -> Dict[str, Any]:

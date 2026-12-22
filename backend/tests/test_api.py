@@ -2,6 +2,7 @@ import asyncio
 import base64
 import json
 from dataclasses import replace
+from pathlib import Path
 from typing import Any, AsyncGenerator, Iterator
 
 import pytest
@@ -40,7 +41,9 @@ class FakeEngine:
         return 0
 
     def state(self) -> dict[str, Any]:
-        return {"status": self.status, "model": self.model}
+        names = ("installed", "problem", "error", "memory", "gpu_layers", "context")
+        nothing = dict.fromkeys(names)
+        return {**nothing, "status": self.status, "model": self.model}
 
     async def chat(
         self, messages: list[dict[str, str]], _sampling: dict[str, Any]
@@ -450,3 +453,28 @@ def test_searches_a_file_that_is_too_long(client: TestClient, engine: FakeEngine
     reply(client, chat, content="Tell me the password again.")
     first, *_, last = (m["content"] for m in engine.requests[-1] if m["role"] == "user")
     assert first == "[File: log.txt]\n\nWhat is the password?" and "BLUEBIRD" in last
+
+
+def test_report_has_what_matters_and_no_chats(client: TestClient) -> None:
+    reply(client, new_chat(client), content="A secret")
+    text = client.post("/api/system/report").json()["text"]
+    assert "tokens per second" in text and "Processor: " in text
+    assert "secret" not in text and str(Path.home()) not in text
+
+
+def test_folders_hold_chats_and_give_them_back(client: TestClient) -> None:
+    folder = client.post("/api/folders/", json={"name": " Work "}).json()
+    assert folder["name"] == "Work"
+    assert client.post("/api/folders/", json={"name": " "}).status_code == 422
+    chat = new_chat(client)
+    path = f"/api/chat/{chat}"
+    before = client.patch(path, json={"folder_id": folder["id"]}).json()
+    assert before["folder_id"] == folder["id"]
+    assert client.patch(path, json={"title": "Kept"}).json()["folder_id"] == folder["id"]
+    assert client.patch(path, json={"folder_id": 999}).status_code == 404
+    renamed = client.put(f"/api/folders/{folder['id']}", json={"name": "Home"}).json()
+    assert renamed["name"] == "Home"
+    client.delete(f"/api/folders/{folder['id']}")
+    after = next(one for one in client.get("/api/chat/").json() if one["id"] == chat)
+    assert after["folder_id"] is None and after["updated_at"] == before["updated_at"]
+    assert client.get("/api/folders/").json() == []

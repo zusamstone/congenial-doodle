@@ -27,6 +27,7 @@
 - **Files that are too long** (`backend/passages.py`): the newest question gets the parts that share its words. That also finds files that a summary covers. There is no embedding model.
 - **Pictures**: a repository's `mmproj` file is downloaded with every version and counts in its size. `Engine.sees_pictures` says whether the loaded model has one that works. Pictures are data URLs in `Message.extra["files"]`.
 - **Unloading**: `Services.unload_when_idle` frees the model after the time in the `unload_after` setting.
+- **Settings > Check this PC** (`backend/report.py`) writes the hardware, engine and measured speed as text. It must never contain anything from chats.
 - **Other apps** can use the models at `/v1/chat/completions` (`api/routes/other_apps.py`). It is off by default, and only this PC can reach it. Keep it that way.
 - **Interface**: shared state is in `frontend/src/state`, and colors are CSS variables in `globals.css`.
 - **The installer** is built only from `backend/requirements-build.lock`, which fixes every version and checksum. After changing the requirements, make it again with the command at its top. CI scans every installer with Windows Defender (`scripts/scan_installer.ps1`). Never add Defender exclusions.

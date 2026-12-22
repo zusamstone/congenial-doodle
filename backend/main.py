@@ -17,7 +17,7 @@ from loguru import logger
 from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from api.routes import chat, files, hub, models, other_apps, system, system_prompts
+from api.routes import chat, files, folders, hub, models, other_apps, system, system_prompts
 from database.db import close_db, init_db
 from engine.server import stop_leftover_server
 from services import services
@@ -98,6 +98,7 @@ app.include_router(hub.router, prefix="/api/hub", tags=["hub"])
 app.include_router(files.router, prefix="/api/files", tags=["files"])
 app.include_router(system.router, prefix="/api/system", tags=["system"])
 app.include_router(other_apps.router, prefix="/v1", tags=["other apps"])
+app.include_router(folders.router, prefix="/api/folders", tags=["folders"])
 app.include_router(system_prompts.router, prefix="/api/system-prompts", tags=["system-prompts"])
 
 if (FRONTEND / "assets").is_dir():

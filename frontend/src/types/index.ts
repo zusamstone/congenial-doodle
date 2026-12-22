@@ -38,10 +38,16 @@ export interface ModelSettingsInfo {
   max_context: number | null;
 }
 
+export interface Folder {
+  id: number;
+  name: string;
+}
+
 export interface Chat {
   id: number;
   title: string;
   pinned: boolean;
+  folder_id: number | null;
   model: string | null;
   system_prompt: string | null;
   created_at: string;

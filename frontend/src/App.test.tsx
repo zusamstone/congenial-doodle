@@ -11,6 +11,7 @@ const HUB_MODEL = {
 const GIB = 1024 ** 3;
 const RESPONSES: Record<string, unknown> = {
   '/api/chat/': [],
+  '/api/folders/': [],
   '/api/models/': [],
   '/api/hub/downloads': [],
   '/api/system/engine': { status: 'idle', model: null, installed: false, received: 0, total: 0 },
@@ -174,4 +175,26 @@ it('shows where a chat was shortened, and shortens on request', async () => {
   expect(await screen.findByText('Beans, and then peas.')).toBeTruthy();
   expect(screen.getByText('One')).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'Shorten now' })).toBeNull();
+});
+
+it('shows chats in their folders, and closes a folder', async () => {
+  const chat = { pinned: false, model: null, system_prompt: null, created_at: '', updated_at: '2026-12-01T00:00:00Z' };
+  RESPONSES['/api/chat/'] = [
+    { ...chat, id: 1, title: 'Taxes', folder_id: 5 },
+    { ...chat, id: 2, title: 'Beans', folder_id: null },
+  ];
+  RESPONSES['/api/folders/'] = [{ id: 5, name: 'Work' }];
+  window.history.pushState({}, '', '/');
+  render(<App />);
+  const folder = await screen.findByRole('region', { name: 'Work' });
+  await waitFor(() => expect(folder.textContent).toContain('Taxes'));
+  expect(folder.textContent).not.toContain('Beans');
+  await userEvent.click(screen.getByRole('button', { name: /^Work/ }));
+  expect(screen.queryByText('Taxes')).toBeNull();
+  // Searching still finds what a closed folder holds.
+  await userEvent.type(screen.getByRole('searchbox'), 'tax');
+  expect(screen.getByText('Taxes')).toBeTruthy();
+  RESPONSES['/api/chat/'] = [];
+  RESPONSES['/api/folders/'] = [];
+  localStorage.clear();
 });

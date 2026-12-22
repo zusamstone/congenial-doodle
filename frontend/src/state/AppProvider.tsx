@@ -331,13 +331,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const value = useMemo<AppState>(
     () => ({
       chats, models, hardware, engine, downloads, offline, messages, summaries, live,
-      refreshModels, refreshHardware, refreshDownloads, loadModel, unloadModel, installEngine,
+      refreshChats, refreshModels, refreshHardware, refreshDownloads, loadModel, unloadModel, installEngine,
       openChat, createChat, updateChat, deleteChat, reply, continueReply,
       editReply, copyChat, shorten, updateSummary, stop,
     }),
     [
       chats, models, hardware, engine, downloads, offline, messages, summaries, live,
-      refreshModels, refreshHardware, refreshDownloads, loadModel, unloadModel, installEngine,
+      refreshChats, refreshModels, refreshHardware, refreshDownloads, loadModel, unloadModel, installEngine,
       openChat, createChat, updateChat, deleteChat, reply, continueReply,
       editReply, copyChat, shorten, updateSummary, stop,
     ],

@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react';
+import { PcCheck } from '@/components/PcCheck';
 import { useApp } from '@/state/app';
 import type { Settings } from '@/types';
 import { api, errorText } from '@/utils/api';
@@ -208,6 +209,7 @@ export function SettingsPage() {
                 : 'Set up now'}
           </button>
         </section>
+        <PcCheck />
       </div>
     </div>
   );

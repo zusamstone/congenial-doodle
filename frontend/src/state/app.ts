@@ -25,6 +25,7 @@ export interface AppState {
   summaries: Record<number, ChatSummary[]>;
   live: LiveReply | null;
 
+  refreshChats: () => Promise<void>;
   refreshModels: () => Promise<void>;
   /** Measure again, since other apps may have taken or freed graphics memory. */
   refreshHardware: () => Promise<void>;
@@ -35,7 +36,7 @@ export interface AppState {
 
   openChat: (id: number) => Promise<void>;
   createChat: () => Promise<Chat>;
-  updateChat: (id: number, changes: Partial<Pick<Chat, 'title' | 'pinned' | 'system_prompt'>>) => Promise<void>;
+  updateChat: (id: number, changes: Partial<Pick<Chat, 'title' | 'pinned' | 'folder_id' | 'system_prompt'>>) => Promise<void>;
   deleteChat: (id: number) => Promise<void>;
   /** Send a message, or write the last reply again when there is no content. */
   reply: (
