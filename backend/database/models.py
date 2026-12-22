@@ -2,21 +2,27 @@
 SQLAlchemy database models
 Defines all database tables for AI Studio
 """
-from datetime import datetime
+from datetime import datetime, timezone
 
 from sqlalchemy import (
+    JSON,
     Boolean,
     Column,
+    DateTime,
+    Float,
+    ForeignKey,
     Integer,
     String,
     Text,
-    DateTime,
-    ForeignKey,
-    Float,
 )
 from sqlalchemy.orm import relationship
 
 from database.db import Base
+
+
+def utcnow() -> datetime:
+    """Current time in UTC. SQLite drops the offset, so the API adds it back."""
+    return datetime.now(timezone.utc)
 
 
 class Chat(Base):
@@ -27,18 +33,18 @@ class Chat(Base):
     
     id = Column(Integer, primary_key=True, autoincrement=True)
     title = Column(String(255), nullable=False)
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+    created_at = Column(DateTime, default=utcnow, nullable=False)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow, nullable=False)
     folder_id = Column(Integer, ForeignKey("folders.id"), nullable=True)
-    pinned = Column(Boolean, default=False)
-    archived = Column(Boolean, default=False)
-    tags = Column(Text, nullable=True)  # JSON array
-    model_id = Column(Integer, ForeignKey("models.id"), nullable=True)
+    pinned = Column(Boolean, default=False, nullable=False)
+    archived = Column(Boolean, default=False, nullable=False)
+    tags = Column(JSON, nullable=True)  # JSON array
+    model = Column(Text, nullable=True)  # Library id of the last model used
+    system_prompt = Column(Text, nullable=True)
     
     # Relationships
     messages = relationship("Message", back_populates="chat", cascade="all, delete-orphan")
     folder = relationship("Folder", back_populates="chats")
-    model = relationship("Model", back_populates="chats")
     summaries = relationship("Summary", back_populates="chat", cascade="all, delete-orphan")
 
 
@@ -55,9 +61,9 @@ class Message(Base):
     thinking_content = Column(Text, nullable=True)  # For models with thinking capability
     tokens = Column(Integer, nullable=True)
     thinking_tokens = Column(Integer, nullable=True)
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
-    pinned = Column(Boolean, default=False)
-    metadata = Column(Text, nullable=True)  # JSON: model used, settings, etc.
+    created_at = Column(DateTime, default=utcnow, nullable=False)
+    pinned = Column(Boolean, default=False, nullable=False)
+    extra = Column("metadata", JSON, nullable=True)  # JSON: model used, settings, etc.
     
     # Relationships
     chat = relationship("Chat", back_populates="messages")
@@ -73,32 +79,13 @@ class SystemPrompt(Base):
     name = Column(String(255), nullable=False, unique=True)
     description = Column(Text, nullable=True)
     prompt = Column(Text, nullable=False)
-    tags = Column(Text, nullable=True)  # JSON array
+    tags = Column(JSON, nullable=True)  # JSON array
     icon = Column(String(50), nullable=True)
     usage_count = Column(Integer, default=0)
-    default_settings = Column(Text, nullable=True)  # JSON
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+    default_settings = Column(JSON, nullable=True)  # JSON
+    created_at = Column(DateTime, default=utcnow, nullable=False)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow, nullable=False)
 
-
-class Model(Base):
-    """
-    Model registry - local and API models
-    """
-    __tablename__ = "models"
-    
-    id = Column(Integer, primary_key=True, autoincrement=True)
-    name = Column(String(255), nullable=False)
-    path = Column(Text, nullable=True)  # For local models
-    type = Column(String(50), nullable=False)  # 'local', 'openai', 'anthropic', 'google', etc.
-    size = Column(Integer, nullable=True)  # File size in bytes
-    context_length = Column(Integer, nullable=True)
-    parameters = Column(String(50), nullable=True)  # e.g., "7B", "13B"
-    metadata = Column(Text, nullable=True)  # JSON: quantization, architecture, etc.
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
-    
-    # Relationships
-    chats = relationship("Chat", back_populates="model")
 
 
 class LoRA(Base):
@@ -110,11 +97,11 @@ class LoRA(Base):
     id = Column(Integer, primary_key=True, autoincrement=True)
     name = Column(String(255), nullable=False)
     path = Column(Text, nullable=False)
-    compatible_models = Column(Text, nullable=True)  # JSON array of model IDs
+    compatible_models = Column(JSON, nullable=True)  # JSON array of model IDs
     weight = Column(Float, default=1.0)
     enabled = Column(Boolean, default=True)
-    metadata = Column(Text, nullable=True)  # JSON
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    extra = Column("metadata", JSON, nullable=True)  # JSON
+    created_at = Column(DateTime, default=utcnow, nullable=False)
 
 
 class KnowledgeSource(Base):
@@ -129,8 +116,8 @@ class KnowledgeSource(Base):
     path = Column(Text, nullable=True)
     chunk_count = Column(Integer, default=0)
     embedding_model = Column(String(255), nullable=True)
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
-    metadata = Column(Text, nullable=True)  # JSON: page count, file size, etc.
+    created_at = Column(DateTime, default=utcnow, nullable=False)
+    extra = Column("metadata", JSON, nullable=True)  # JSON: page count, file size, etc.
 
 
 class Folder(Base):
@@ -157,8 +144,8 @@ class Setting(Base):
     __tablename__ = "settings"
     
     key = Column(String(255), primary_key=True)
-    value = Column(Text, nullable=False)  # JSON
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+    value = Column(JSON, nullable=False)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow, nullable=False)
 
 
 class Summary(Base):
@@ -170,9 +157,9 @@ class Summary(Base):
     id = Column(Integer, primary_key=True, autoincrement=True)
     chat_id = Column(Integer, ForeignKey("chats.id", ondelete="CASCADE"), nullable=False)
     summary = Column(Text, nullable=False)
-    message_range = Column(Text, nullable=True)  # JSON: {start: msg_id, end: msg_id}
+    message_range = Column(JSON, nullable=True)  # JSON: {start: msg_id, end: msg_id}
     tokens = Column(Integer, nullable=True)
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at = Column(DateTime, default=utcnow, nullable=False)
     
     # Relationships
     chat = relationship("Chat", back_populates="summaries")

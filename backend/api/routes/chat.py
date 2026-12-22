@@ -1,251 +1,258 @@
-"""
-Chat API routes
-Handles chat sessions, messages, and streaming
-"""
-from typing import List, Optional
-from datetime import datetime
+"""Conversation routes, including streamed replies."""
+import json
+from datetime import datetime, timezone
+from typing import Annotated, Any, AsyncIterator, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, desc
-from pydantic import BaseModel, Field
+import anyio
+from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import StreamingResponse
 from loguru import logger
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+from sqlalchemy import delete, desc, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from database.db import get_db
-from database.models import Chat, Message
-
+from database.db import async_session_maker, get_db
+from database.models import Chat, Message, utcnow
+from engine.runtime import EngineError
+from engine.server import ContextFullError
+from services import AppSettings, Services, get_services, load_settings
 
 router = APIRouter()
 
-
-# Pydantic models for request/response validation
-class MessageCreate(BaseModel):
-    """Request model for creating a message"""
-    chat_id: Optional[int] = None
-    message: str = Field(..., min_length=1)
-    model_id: Optional[int] = None
-    system_prompt_id: Optional[int] = None
-    settings: Optional[dict] = None
+DEFAULT_TITLE = "New chat"
 
 
-class MessageResponse(BaseModel):
-    """Response model for a message"""
-    id: int
-    chat_id: int
-    role: str
-    content: str
-    thinking_content: Optional[str] = None
-    tokens: Optional[int] = None
-    thinking_tokens: Optional[int] = None
-    created_at: datetime
-    pinned: bool
-    metadata: Optional[dict] = None
-    
-    class Config:
-        from_attributes = True
+def _as_utc(value: datetime) -> datetime:
+    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
+
+
+UtcDatetime = Annotated[datetime, AfterValidator(_as_utc)]
 
 
 class ChatResponse(BaseModel):
-    """Response model for a chat"""
+    model_config = ConfigDict(from_attributes=True)
+
     id: int
     title: str
-    created_at: datetime
-    updated_at: datetime
-    folder_id: Optional[int] = None
     pinned: bool
-    archived: bool
-    tags: Optional[List[str]] = None
-    model_id: Optional[int] = None
-    message_count: Optional[int] = None
-    
-    class Config:
-        from_attributes = True
+    model: Optional[str]
+    system_prompt: Optional[str]
+    created_at: UtcDatetime
+    updated_at: UtcDatetime
 
 
-@router.post("/send", response_model=MessageResponse)
-async def send_message(
-    message_data: MessageCreate,
-    db: AsyncSession = Depends(get_db)
-):
-    """
-    Send a message and get a response
-    TODO: Implement actual AI inference
-    TODO: Handle streaming via WebSocket instead
-    """
-    # TODO: Load model
-    # TODO: Get system prompt if specified
-    # TODO: Retrieve chat history
-    # TODO: Apply RAG if enabled
-    # TODO: Generate response
-    # TODO: Save message and response
-    
-    raise HTTPException(
-        status_code=501,
-        detail="Not implemented - use WebSocket endpoint for chat"
-    )
+class MessageResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    role: str
+    content: str
+    thinking_content: Optional[str]
+    tokens: Optional[int]
+    extra: Optional[Dict[str, Any]]
+    created_at: UtcDatetime
 
 
-@router.get("/{chat_id}/messages", response_model=List[MessageResponse])
-async def get_chat_messages(
-    chat_id: int,
-    limit: int = 100,
-    offset: int = 0,
-    db: AsyncSession = Depends(get_db)
-):
-    """
-    Get all messages in a chat
-    """
-    # Verify chat exists
-    result = await db.execute(select(Chat).where(Chat.id == chat_id))
-    chat = result.scalar_one_or_none()
-    
-    if not chat:
-        raise HTTPException(status_code=404, detail="Chat not found")
-    
-    # Get messages
-    result = await db.execute(
-        select(Message)
-        .where(Message.chat_id == chat_id)
-        .order_by(Message.created_at)
-        .limit(limit)
-        .offset(offset)
-    )
-    messages = result.scalars().all()
-    
-    return messages
+class ChatCreate(BaseModel):
+    title: str = Field(DEFAULT_TITLE, min_length=1, max_length=255)
 
 
-@router.get("/", response_model=List[ChatResponse])
-async def get_chats(
-    folder_id: Optional[int] = None,
-    archived: bool = False,
-    limit: int = 50,
-    offset: int = 0,
-    db: AsyncSession = Depends(get_db)
-):
-    """
-    Get all chats, optionally filtered by folder
-    """
-    query = select(Chat).where(Chat.archived == archived)
-    
-    if folder_id is not None:
-        query = query.where(Chat.folder_id == folder_id)
-    
-    query = query.order_by(desc(Chat.updated_at)).limit(limit).offset(offset)
-    
-    result = await db.execute(query)
-    chats = result.scalars().all()
-    
-    return chats
+class ChatUpdate(BaseModel):
+    title: Optional[str] = Field(None, min_length=1, max_length=255)
+    pinned: Optional[bool] = None
+    system_prompt: Optional[str] = Field(None, max_length=50_000)
 
 
-@router.post("/", response_model=ChatResponse)
-async def create_chat(
-    title: str = "New Chat",
-    model_id: Optional[int] = None,
-    folder_id: Optional[int] = None,
-    db: AsyncSession = Depends(get_db)
-):
+class ReplyRequest(BaseModel):
     """
-    Create a new chat session
+    Ask for a reply. With `content` this sends a message, without it the last
+    reply is written again. `replace_from` first removes that message and every
+    later one, which is how an earlier message is edited.
     """
-    chat = Chat(
-        title=title,
-        model_id=model_id,
-        folder_id=folder_id,
-    )
-    
-    db.add(chat)
-    await db.commit()
-    await db.refresh(chat)
-    
-    logger.info(f"Created new chat: {chat.id} - {chat.title}")
-    
+
+    content: Optional[str] = Field(None, min_length=1)
+    replace_from: Optional[int] = None
+
+
+async def _get_chat(db: AsyncSession, chat_id: int) -> Chat:
+    chat = await db.get(Chat, chat_id)
+    if chat is None:
+        raise HTTPException(404, "Chat not found")
     return chat
 
 
-@router.delete("/{chat_id}")
-async def delete_chat(
-    chat_id: int,
-    db: AsyncSession = Depends(get_db)
-):
-    """
-    Delete a chat and all its messages
-    """
-    result = await db.execute(select(Chat).where(Chat.id == chat_id))
-    chat = result.scalar_one_or_none()
-    
-    if not chat:
-        raise HTTPException(status_code=404, detail="Chat not found")
-    
-    await db.delete(chat)
-    await db.commit()
-    
-    logger.info(f"Deleted chat: {chat_id}")
-    
-    return {"status": "deleted", "chat_id": chat_id}
-
-
-@router.patch("/{chat_id}/message/{message_id}", response_model=MessageResponse)
-async def edit_message(
-    chat_id: int,
-    message_id: int,
-    content: str,
-    db: AsyncSession = Depends(get_db)
-):
-    """
-    Edit a message (typically user messages)
-    TODO: Implement regeneration after edit
-    """
+async def _get_messages(db: AsyncSession, chat_id: int) -> List[Message]:
     result = await db.execute(
-        select(Message).where(
-            Message.id == message_id,
-            Message.chat_id == chat_id
-        )
+        select(Message).where(Message.chat_id == chat_id).order_by(Message.id)
     )
-    message = result.scalar_one_or_none()
-    
-    if not message:
-        raise HTTPException(status_code=404, detail="Message not found")
-    
-    message.content = content
+    return list(result.scalars())
+
+
+@router.get("/", response_model=List[ChatResponse])
+async def list_chats(db: AsyncSession = Depends(get_db)) -> List[Chat]:
+    """List chats, pinned first, then newest first."""
+    result = await db.execute(select(Chat).order_by(desc(Chat.pinned), desc(Chat.updated_at)))
+    return list(result.scalars())
+
+
+@router.post("/", response_model=ChatResponse, status_code=201)
+async def create_chat(request: ChatCreate, db: AsyncSession = Depends(get_db)) -> Chat:
+    chat = Chat(title=request.title)
+    db.add(chat)
     await db.commit()
-    await db.refresh(message)
-    
-    logger.info(f"Edited message: {message_id}")
-    
-    return message
+    return chat
 
 
-@router.websocket("/stream")
-async def websocket_chat(websocket: WebSocket):
+@router.patch("/{chat_id}", response_model=ChatResponse)
+async def update_chat(
+    chat_id: int, request: ChatUpdate, db: AsyncSession = Depends(get_db)
+) -> Chat:
+    chat = await _get_chat(db, chat_id)
+    changes = request.model_dump(exclude_unset=True)
+    for name, value in changes.items():
+        if value is not None or name == "system_prompt":
+            setattr(chat, name, value)
+    # Renaming or pinning isn't activity, so keep the chat's place in the list.
+    chat.updated_at = _as_utc(chat.updated_at)
+    await db.commit()
+    return chat
+
+
+@router.delete("/{chat_id}", status_code=204)
+async def delete_chat(chat_id: int, db: AsyncSession = Depends(get_db)) -> None:
+    await _get_chat(db, chat_id)
+    await db.execute(delete(Chat).where(Chat.id == chat_id))
+    await db.commit()
+
+
+@router.get("/{chat_id}/messages", response_model=List[MessageResponse])
+async def list_messages(chat_id: int, db: AsyncSession = Depends(get_db)) -> List[Message]:
+    await _get_chat(db, chat_id)
+    return await _get_messages(db, chat_id)
+
+
+def _title_from(content: str) -> str:
+    line = " ".join(content.split())
+    return line if len(line) <= 60 else line[:57].rstrip() + "..."
+
+
+def _event(kind: str, **data: Any) -> str:
+    return json.dumps({"type": kind, **data}) + "\n"
+
+
+async def _generate(
+    services: Services, history: List[Dict[str, str]], system: str, settings: AppSettings
+) -> AsyncIterator[Dict[str, Any]]:
+    """Stream a reply, dropping the oldest messages if the conversation is too long."""
+    sampling = {"temperature": settings.temperature, "top_p": settings.top_p}
+    prefix = [{"role": "system", "content": system}] if system else []
+    while True:
+        try:
+            async for piece in services.engine.chat(prefix + history, sampling):
+                yield piece
+            return
+        except ContextFullError:
+            # Keep starting on a question, as many chat templates require it.
+            rest = history[1:]
+            while rest and rest[0]["role"] != "user":
+                rest = rest[1:]
+            if not rest:
+                raise
+            history = rest
+
+
+@router.post("/{chat_id}/reply")
+async def reply(
+    chat_id: int,
+    request: ReplyRequest,
+    services: Services = Depends(get_services),
+    db: AsyncSession = Depends(get_db),
+) -> StreamingResponse:
     """
-    WebSocket endpoint for streaming chat responses
-    TODO: Implement full streaming logic
+    Stream a reply as one JSON object per line: `user`, `thinking`, `text`, and
+    finally `done` or `error`. Closing the connection stops the reply and keeps
+    what was written so far.
     """
-    await websocket.accept()
-    
-    try:
-        while True:
-            # Receive message from client
-            await websocket.receive_json()
-            
-            # TODO: Validate data
-            # TODO: Load model
-            # TODO: Get chat history
-            # TODO: Apply system prompt
-            # TODO: Apply RAG if enabled
-            # TODO: Generate response with streaming
-            # TODO: Save messages to database
-            
-            # Placeholder response
-            await websocket.send_json({
-                "type": "error",
-                "error": "Streaming not yet implemented",
-            })
-            
-    except WebSocketDisconnect:
-        logger.info("WebSocket disconnected")
-    except Exception as e:
-        logger.error(f"WebSocket error: {e}")
-        await websocket.close(code=1011, reason=str(e))
+    chat = await _get_chat(db, chat_id)
+    if services.engine.state()["status"] != "ready":
+        raise HTTPException(409, "Load a model first.")
+    settings = await load_settings(db)
+
+    if request.replace_from is not None:
+        await db.execute(
+            delete(Message).where(Message.chat_id == chat_id, Message.id >= request.replace_from)
+        )
+    user_message: Optional[Message] = None
+    if request.content is not None:
+        user_message = Message(chat_id=chat_id, role="user", content=request.content)
+        db.add(user_message)
+        if chat.title == DEFAULT_TITLE:
+            chat.title = _title_from(request.content)
+    else:
+        existing = await _get_messages(db, chat_id)
+        while existing and existing[-1].role == "assistant":
+            await db.delete(existing.pop())
+        if not existing:
+            raise HTTPException(400, "There is no message to reply to.")
+    model = services.engine.model
+    chat.model = model
+    chat.updated_at = utcnow()
+    await db.commit()
+
+    history = [
+        {"role": message.role, "content": message.content}
+        for message in await _get_messages(db, chat_id)
+        if message.content
+    ]
+    system = settings.system_prompt if chat.system_prompt is None else chat.system_prompt
+    title = chat.title
+    sent = MessageResponse.model_validate(user_message) if user_message else None
+
+    async def stream() -> AsyncIterator[str]:
+        text, thinking, stats = "", "", {}
+        saved: Optional[MessageResponse] = None
+
+        async def save() -> Optional[MessageResponse]:
+            if not text and not thinking:
+                return None
+            async with async_session_maker() as session:
+                if await session.get(Chat, chat_id) is None:
+                    return None  # The chat was deleted while the reply was being written
+                message = Message(
+                    chat_id=chat_id, role="assistant", content=text,
+                    thinking_content=thinking or None, tokens=stats.get("tokens"),
+                    extra={"model": model, "tokens_per_second": stats.get("tokens_per_second")},
+                )
+                session.add(message)
+                await session.commit()
+                return MessageResponse.model_validate(message)
+
+        yield _event("user", title=title, message=sent.model_dump(mode="json") if sent else None)
+        finished = False
+        try:
+            async for piece in _generate(services, history, system, settings):
+                if "text" in piece:
+                    text += piece["text"]
+                    yield _event("text", text=piece["text"])
+                elif "thinking" in piece:
+                    thinking += piece["thinking"]
+                    yield _event("thinking", text=piece["thinking"])
+                else:
+                    stats = {k: v for k, v in {**stats, **piece["stats"]}.items() if v is not None}
+            finished = True
+            saved = await save()
+            yield _event("done", message=saved.model_dump(mode="json") if saved else None)
+        except EngineError as error:
+            finished = True
+            await save()
+            yield _event("error", error=str(error))
+        finally:
+            if not finished:
+                # The person pressed stop. Shield the save from that cancellation.
+                with anyio.CancelScope(shield=True):
+                    try:
+                        await save()
+                    except Exception:
+                        logger.exception("Couldn't save a stopped reply")
+
+    return StreamingResponse(stream(), media_type="application/x-ndjson")

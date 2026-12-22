@@ -22,7 +22,7 @@ def get_app_root() -> Path:
         return Path(sys.executable).parent
     else:
         # Running in development
-        return Path(__file__).parent.parent
+        return Path(__file__).resolve().parent.parent.parent
 
 
 def get_data_dir() -> Path:
@@ -82,6 +82,13 @@ def get_database_path() -> Path:
     return get_database_dir() / settings.DATABASE_NAME
 
 
+def get_engine_dir() -> Path:
+    """
+    Get the directory that holds the downloaded llama.cpp builds
+    """
+    return get_data_dir() / "engine"
+
+
 def get_uploads_dir() -> Path:
     """
     Get the uploads directory path
@@ -122,6 +129,7 @@ def ensure_data_directories() -> None:
         get_vector_store_dir(),
         get_database_dir(),
         get_uploads_dir(),
+        get_engine_dir(),
         get_logs_dir(),
     ]
     

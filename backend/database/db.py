@@ -3,20 +3,25 @@ Database configuration and connection management
 """
 from typing import AsyncGenerator
 
-from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine, async_sessionmaker
-from sqlalchemy.orm import declarative_base
 from loguru import logger
+from sqlalchemy import event, text
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.orm import declarative_base
 
-from utils.config import settings
 from utils.portable_paths import get_database_path
-
 
 # Create async engine
 engine = create_async_engine(
     f"sqlite+aiosqlite:///{get_database_path()}",
-    echo=settings.DEBUG,
-    future=True,
+    echo=False,
 )
+
+
+@event.listens_for(engine.sync_engine, "connect")
+def _enable_foreign_keys(connection, _record) -> None:
+    """SQLite ignores foreign keys, including cascades, unless asked."""
+    connection.execute("PRAGMA foreign_keys=ON")
+
 
 # Create async session factory
 async_session_maker = async_sessionmaker(
@@ -72,22 +77,16 @@ async def _create_indexes() -> None:
     """
     Create database indexes for performance
     """
+    indexes = {
+        "idx_messages_chat_id": "messages(chat_id)",
+        "idx_messages_created_at": "messages(created_at)",
+        "idx_chats_updated_at": "chats(updated_at)",
+        "idx_chats_folder_id": "chats(folder_id)",
+        "idx_chats_pinned": "chats(pinned)",
+    }
     async with engine.begin() as conn:
-        await conn.execute("""
-            CREATE INDEX IF NOT EXISTS idx_messages_chat_id ON messages(chat_id);
-        """)
-        await conn.execute("""
-            CREATE INDEX IF NOT EXISTS idx_messages_created_at ON messages(created_at);
-        """)
-        await conn.execute("""
-            CREATE INDEX IF NOT EXISTS idx_chats_updated_at ON chats(updated_at);
-        """)
-        await conn.execute("""
-            CREATE INDEX IF NOT EXISTS idx_chats_folder_id ON chats(folder_id);
-        """)
-        await conn.execute("""
-            CREATE INDEX IF NOT EXISTS idx_chats_pinned ON chats(pinned);
-        """)
+        for name, columns in indexes.items():
+            await conn.execute(text(f"CREATE INDEX IF NOT EXISTS {name} ON {columns}"))
     logger.info("Database indexes created")
 
 
