@@ -1,0 +1,19 @@
+name: Diag
+on:
+  push:
+    branches: [claude/project-thread-aypxic]
+jobs:
+  diag:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, windows-2022]
+        elevated: [as-is]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: {python-version: '3.13'}
+      - run: pip install "pywebview>=6.2,<7" httpx psutil
+      - run: python scripts/window_diag.py
