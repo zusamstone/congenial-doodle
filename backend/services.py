@@ -2,12 +2,14 @@
 import asyncio
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Annotated, Any, Dict, List, Literal, Optional
 
+from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from database.db import async_session_maker
 from database.models import Setting
 from engine.server import Engine
 from hub.downloads import DownloadManager
@@ -17,6 +19,12 @@ from utils.portable_paths import get_models_dir
 
 _SETTINGS_KEY = "app"
 _MODEL_PREFIX = "model:"
+
+
+# Models that can't turn it off, or never think, ignore this.
+NO_THINKING = {"reasoning_effort": "none", "chat_template_kwargs": {"enable_thinking": False}}
+THINKING_TOKENS = {"brief": 500, "long": 3000}
+IDLE_CHECK_SECONDS = 30
 
 
 class AppSettings(BaseModel):
@@ -31,6 +39,7 @@ class AppSettings(BaseModel):
     compact_share: float = Field(0.8, ge=0.3, le=0.95)
     compact_tokens: Optional[int] = Field(None, ge=512, le=1_048_576)  # In place of the share
     compact_prompt: str = Field("", max_length=10_000)  # Empty for the app's own
+    unload_after: Optional[int] = Field(30, ge=1, le=1440)  # Minutes, or never
     other_apps: bool = False  # Whether other programs on this PC may use the loaded model
 
     @field_validator("models_dir")
@@ -54,7 +63,37 @@ class ModelSettings(BaseModel):
 
     context: Optional[int] = Field(None, ge=512, le=1_048_576)
     gpu_layers: Optional[int] = Field(None, ge=0, le=10_000)
+    small_cache: Optional[bool] = None  # 8 bits for the conversation cache, not 16
     temperature: Optional[float] = Field(None, ge=0, le=2)
+    thinking: Optional[Literal["off", "brief", "long"]] = None
+    max_tokens: Optional[int] = Field(None, ge=16, le=1_048_576)
+    top_p: Optional[float] = Field(None, gt=0, le=1)
+    top_k: Optional[int] = Field(None, ge=0, le=1000)
+    min_p: Optional[float] = Field(None, ge=0, le=1)
+    repeat_penalty: Optional[float] = Field(None, ge=0.5, le=2)
+    seed: Optional[int] = Field(None, ge=0, le=2**32 - 2)
+    stop: Optional[List[Annotated[str, Field(min_length=1, max_length=200)]]] = Field(
+        None, max_length=8
+    )
+
+    def for_reply(self, usual: AppSettings) -> Dict[str, Any]:
+        """What to ask llama.cpp for with each reply. It decides whatever is left out."""
+        names = {
+            "temperature", "top_p", "top_k", "min_p", "repeat_penalty", "max_tokens", "seed",
+            "stop",
+        }
+        asked = {
+            "temperature": usual.temperature, "top_p": usual.top_p,
+            **self.model_dump(include=names, exclude_none=True),
+        }
+        if self.thinking == "off":
+            asked |= NO_THINKING
+        elif self.thinking:
+            asked |= {
+                "thinking_budget_tokens": THINKING_TOKENS[self.thinking],
+                "reasoning_budget_message": "\n\nThat is enough thinking. I will answer now.\n",
+            }
+        return asked
 
 
 async def load_model_settings(db: AsyncSession, model_id: str) -> ModelSettings:
@@ -123,6 +162,19 @@ class Services:
         """The hardware that models can really run on, for every estimate of what fits."""
         hardware = await self.hardware()
         return replace(hardware, gpus=[]) if self.engine.gpu_unusable() else hardware
+
+    async def unload_when_idle(self) -> None:
+        """Free the memory of a model that hasn't been used for a while. Runs forever."""
+        while True:
+            await asyncio.sleep(IDLE_CHECK_SECONDS)
+            try:
+                async with async_session_maker() as db:
+                    minutes = (await load_settings(db)).unload_after
+                if minutes and self.engine.idle_seconds() > minutes * 60:
+                    logger.info("Unloading {}, unused for a while", self.engine.model)
+                    await self.engine.unload()
+            except Exception:
+                logger.exception("Couldn't check for an unused model")
 
     async def shutdown(self) -> None:
         await self.downloads.shutdown()

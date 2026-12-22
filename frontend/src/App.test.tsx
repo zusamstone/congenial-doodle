@@ -90,7 +90,11 @@ it('previews memory, warns, and saves settings for one model', async () => {
   const model = { id: 'a/b/m.gguf', name: 'm', quant: null, size: 4e9, params: null, fit: 'gpu', gpu_share: 1 };
   RESPONSES['/api/models/'] = [model];
   const estimate = { fit: 'gpu', gpu_memory: 6 * GIB, ram_memory: 0, gpu_share: 1 };
-  const chosen = { context: null, gpu_layers: null, temperature: null };
+  const chosen = {
+    context: null, gpu_layers: null, small_cache: null, temperature: null, thinking: null,
+    max_tokens: null, top_p: null, top_k: null, min_p: null, repeat_penalty: null, seed: null,
+    stop: null,
+  };
   const info = {
     chosen, defaults: { context: 8192, temperature: 0.7 }, estimate, warning: null,
     layers: 32, max_context: 40960,
@@ -111,9 +115,14 @@ it('previews memory, warns, and saves settings for one model', async () => {
   expect(await screen.findByText('Too much.')).toBeTruthy();
   await userEvent.click(screen.getByRole('checkbox', { name: 'Let the app choose' }));
   expect(screen.getByRole('slider', { name: 'Layers on the graphics card' })).toBeTruthy();
+  await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Thinking' }), 'off');
+  await userEvent.type(screen.getByLabelText('Longest reply'), '900');
+  await userEvent.type(screen.getByLabelText('Stop at'), 'END{enter}');
   await userEvent.click(screen.getByRole('button', { name: 'Save' }));
   await waitFor(() => expect(screen.queryByText('Model settings')).toBeNull());
-  expect(bodies.at(-1)).toEqual({ context: 40960, gpu_layers: 32, temperature: null });
+  expect(bodies.at(-1)).toEqual({
+    ...chosen, context: 40960, gpu_layers: 32, thinking: 'off', max_tokens: 900, stop: ['END'],
+  });
 });
 
 it('searches inside chats, and opens the search with Ctrl+K', async () => {

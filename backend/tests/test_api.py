@@ -29,6 +29,10 @@ class FakeEngine:
         self.unusable = self.unusable_after_check = False
 
     context: int | None = None
+    last_model: str | None = None
+
+    def is_replying(self) -> bool:
+        return False
 
     async def count_tokens(self, _messages: Any) -> int:
         return 0
@@ -260,12 +264,18 @@ def test_each_model_keeps_its_own_settings(
     assert forced["estimate"]["over_gpu"] and "graphics card" in forced["warning"]
     assert client.get("/api/models/settings", **where).json() == start, "A preview saved something"
 
+    small = client.post(
+        "/api/models/settings/preview", json={"small_cache": True}, **where
+    ).json()
+    assert small["estimate"]["gpu_memory"] < start["estimate"]["gpu_memory"]
+
     chosen = {"context": 4096, "gpu_layers": 10, "temperature": 0.2}
-    assert client.put("/api/models/settings", json=chosen, **where).json()["chosen"] == chosen
+    saved = client.put("/api/models/settings", json=chosen, **where).json()["chosen"]
+    assert {name: value for name, value in saved.items() if value is not None} == chosen
     listed = {m["id"]: m for m in client.get("/api/models/").json()}
     assert listed[model]["gpu_share"] == round(10 / 32, 3)
     assert client.post("/api/models/load", json={"model": model}).is_success
-    assert engine.loaded_with == (4096, 10)
+    assert engine.loaded_with == (4096, 10, False)
     reply(client, new_chat(client), content="Hi")
     assert engine.sampling["temperature"] == 0.2
 

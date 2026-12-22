@@ -6,6 +6,8 @@ from fastapi.testclient import TestClient
 from engine.runtime import EngineError
 from engine.server import Engine
 from tests.test_api import FakeEngine, client, engine  # noqa: F401
+from tests.test_gguf import LLAMA, header
+from utils.portable_paths import get_models_dir
 
 ASK = {"messages": [{"role": "user", "content": "Hi"}]}
 
@@ -27,7 +29,7 @@ def test_is_off_until_turned_on(
     assert "settings" in refused.json()["error"]["message"]
 
     assert client.patch("/api/system/settings", json={"other_apps": True}).status_code == 200
-    assert [m["id"] for m in client.get("/v1/models").json()["data"]] == ["acme/model.gguf"]
+    assert client.get("/v1/models").json()["object"] == "list"
     answer = client.post("/v1/chat/completions", json=ASK)
     assert answer.status_code == 200
     assert answer.headers["content-type"].startswith("text/event-stream")
@@ -47,6 +49,27 @@ def test_says_when_no_model_is_loaded(
     answer = client.post("/v1/chat/completions", json=ASK)
     assert answer.status_code == 503
     assert "No model is loaded" in answer.json()["error"]["message"]
+
+
+def test_loads_the_model_that_is_named(
+    client: TestClient, engine: FakeEngine, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    monkeypatch.setattr(engine, "forward", _forward, raising=False)
+    monkeypatch.setattr("api.routes.models.memory_available", lambda: 60 * 2**30)
+    file = get_models_dir() / "acme" / "named" / "Named-1B-Q4_K_M.gguf"
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_bytes(header(arch="llama", **LLAMA))
+    client.patch("/api/system/settings", json={"other_apps": True})
+    assert "acme/named/Named-1B-Q4_K_M.gguf" in [
+        model["id"] for model in client.get("/v1/models").json()["data"]
+    ]
+    client.post("/v1/chat/completions", json={**ASK, "model": "gpt-4"})
+    assert engine.model == "acme/model.gguf", "An unknown name gets the loaded model"
+    assert client.post(
+        "/v1/chat/completions", json={**ASK, "model": "named-1b-q4_k_m"}
+    ).is_success
+    assert engine.model == "acme/named/Named-1B-Q4_K_M.gguf"
+    file.unlink()
 
 
 @pytest.mark.asyncio

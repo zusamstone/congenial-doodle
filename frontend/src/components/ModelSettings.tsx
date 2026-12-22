@@ -4,8 +4,14 @@ import { useApp } from '@/state/app';
 import type { ModelChoices, ModelSettingsInfo } from '@/types';
 import { api, errorText } from '@/utils/api';
 import { describeContext, describeMemory, modelName } from '@/utils/format';
+import { AdvancedSettings } from './AdvancedSettings';
 import { FitBadge } from './FitBadge';
 
+const UNTOUCHED: ModelChoices = {
+  context: null, gpu_layers: null, small_cache: null, temperature: null, thinking: null,
+  max_tokens: null, top_p: null, top_k: null, min_p: null, repeat_penalty: null, seed: null,
+  stop: null,
+};
 const CONTEXTS = [2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144];
 
 function Control({ title, value, hint, children }: {
@@ -58,14 +64,15 @@ export function ModelSettings({ id, onClose }: { id: string; onClose: () => void
   // Work out the memory again shortly after a choice changes.
   const context = draft?.context;
   const layers = draft?.gpu_layers;
+  const smallCache = draft?.small_cache;
   useEffect(() => {
-    if (context === undefined || layers === undefined) return;
+    if (context === undefined || layers === undefined || smallCache === undefined) return;
     const controller = new AbortController();
     const timer = setTimeout(() => {
       api
         .post<ModelSettingsInfo>(
           `/models/settings/preview?${query}`,
-          { context, gpu_layers: layers },
+          { context, gpu_layers: layers, small_cache: smallCache },
           controller.signal,
         )
         .then((found) => {
@@ -78,11 +85,14 @@ export function ModelSettings({ id, onClose }: { id: string; onClose: () => void
       clearTimeout(timer);
       controller.abort();
     };
-  }, [context, layers, query]);
+  }, [context, layers, smallCache, query]);
 
   const loaded = engine?.status === 'ready' && engine.model === id;
   const needsReload =
-    loaded && (saved?.context !== draft?.context || saved?.gpu_layers !== draft?.gpu_layers);
+    loaded &&
+    (saved?.context !== draft?.context ||
+      saved?.gpu_layers !== draft?.gpu_layers ||
+      saved?.small_cache !== draft?.small_cache);
 
   const save = async () => {
     setSaving(true);
@@ -174,6 +184,28 @@ export function ModelSettings({ id, onClose }: { id: string; onClose: () => void
           />
         </Control>
 
+        <Control
+          title="Thinking"
+          value=""
+          hint="Some models think before they answer. That helps with hard questions, and takes longer. Models that don't think ignore this."
+        >
+          <select
+            className="field"
+            aria-label="Thinking"
+            value={choices.thinking ?? ''}
+            onChange={(event) =>
+              change({ thinking: (event.target.value || null) as ModelChoices['thinking'] })
+            }
+          >
+            <option value="">Let the model decide</option>
+            <option value="off">Off, for quick answers</option>
+            <option value="brief">Brief, up to about a page</option>
+            <option value="long">Longer, up to about 5 pages</option>
+          </select>
+        </Control>
+
+        <AdvancedSettings choices={choices} defaults={defaults} change={change} />
+
         <section className="rounded-xl border bg-bg p-3 text-sm" aria-live="polite">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span>Needs about {describeMemory(estimate.gpu_memory, estimate.ram_memory)}</span>
@@ -216,7 +248,7 @@ export function ModelSettings({ id, onClose }: { id: string; onClose: () => void
           <button
             className="btn mr-auto text-accent enabled:hover:bg-hover"
             disabled={!draft || untouched === true}
-            onClick={() => setDraft({ context: null, gpu_layers: null, temperature: null })}
+            onClick={() => setDraft(UNTOUCHED)}
           >
             Reset to recommended
           </button>

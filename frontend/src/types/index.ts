@@ -14,13 +14,23 @@ export interface Estimate {
 export interface ModelChoices {
   context: number | null;
   gpu_layers: number | null;
+  /** Whether the conversation cache holds 8-bit numbers in place of 16-bit ones. */
+  small_cache: boolean | null;
   temperature: number | null;
+  thinking: 'off' | 'brief' | 'long' | null;
+  max_tokens: number | null;
+  top_p: number | null;
+  top_k: number | null;
+  min_p: number | null;
+  repeat_penalty: number | null;
+  seed: number | null;
+  stop: string[] | null;
 }
 
 /** A model's settings, and the memory it needs with them. */
 export interface ModelSettingsInfo {
   chosen: ModelChoices;
-  defaults: { context: number; temperature: number };
+  defaults: { context: number; temperature: number; top_p: number };
   estimate: Estimate;
   warning: string | null;
   /** Null when there is no graphics card to put layers on. */
@@ -49,6 +59,8 @@ export interface Message {
     tokens_per_second?: number | null;
     /** How many older messages the model couldn't look back on. */
     left_out?: number;
+    /** Whether the reply ended because it reached the length limit. */
+    cut?: boolean;
     /** How many tokens the conversation took, with this reply. */
     context_used?: number | null;
     /** Files attached to the person's message. */
@@ -176,6 +188,8 @@ export interface Settings {
   system_prompt: string;
   temperature: number;
   top_p: number;
+  /** Minutes, or null to keep models loaded. */
+  unload_after: number | null;
   other_apps: boolean;
   compact: boolean;
   compact_share: number;

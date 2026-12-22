@@ -40,7 +40,9 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     await asyncio.to_thread(stop_leftover_server)
     detection = asyncio.create_task(services.hardware())
     logger.info("Congenial Doodle {} is ready", settings.VERSION)
+    idle = asyncio.create_task(services.unload_when_idle())
     yield
+    idle.cancel()
     detection.cancel()
     await services.shutdown()
     await close_db()

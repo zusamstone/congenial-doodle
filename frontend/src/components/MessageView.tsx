@@ -118,6 +118,12 @@ export function MessageView({ message, busy, onEdit, onRegenerate }: Props) {
           {speed ? `, ${speed.toFixed(1)} tokens per second` : ''}
         </span>
       </div>
+      {message.extra?.cut && (
+        <p className="mt-1 text-xs text-muted">
+          This reply stopped at its length limit. The limit is in the model's settings, and a long
+          chat leaves less room too.
+        </p>
+      )}
       {!!leftOut && (
         <p className="mt-1 text-xs text-muted">
           This chat is longer than the model can look back on, so it didn't see the oldest{' '}

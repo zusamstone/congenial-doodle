@@ -1,19 +1,25 @@
 """
-The loaded model for other programs on this PC, in the form that most AI programs know
-from OpenAI. It is off until the person turns it on, and `OnlyLocal` in main.py keeps
-other PCs and websites out.
+The models for other programs on this PC, in the form that most AI programs know from
+OpenAI. It is off until the person turns it on, and `OnlyLocal` in main.py keeps other
+PCs and websites out.
 """
-from typing import Any, Dict
+import asyncio
+import json
+from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
+import library
+from api.routes import models
 from database.db import get_db
 from engine.runtime import EngineError
 from services import Services, get_services, load_settings
 
 router = APIRouter()
+
+OFF = "Turn on \"Let other apps use your models\" in Congenial Doodle's settings first."
 
 
 def _refuse(status: int, message: str) -> JSONResponse:
@@ -21,26 +27,37 @@ def _refuse(status: int, message: str) -> JSONResponse:
     return JSONResponse({"error": {"message": message, "type": "invalid_request_error"}}, status)
 
 
-async def _is_on(db: AsyncSession) -> bool:
-    return (await load_settings(db)).other_apps
+async def _models(services: Services, db: AsyncSession) -> List[str]:
+    settings = await load_settings(db)
+    found = await asyncio.to_thread(
+        library.list_models, settings.models_path(), await services.usable_hardware()
+    )
+    return [model["id"] for model in found]
 
 
-OFF = "Turn on \"Let other apps use the loaded model\" in Congenial Doodle's settings first."
+def _match(name: Any, ids: List[str]) -> Optional[str]:
+    """The model that a program names, by its id or its file name. None if there is none."""
+    if not isinstance(name, str):
+        return None
+    wanted = name.lower().removesuffix(".gguf")
+    for model in ids:
+        known = model.lower().removesuffix(".gguf")
+        if wanted in (known, known.rsplit("/", 1)[-1]):
+            return model
+    return None
 
 
 @router.get("/models")
 async def list_models(
     db: AsyncSession = Depends(get_db), services: Services = Depends(get_services)
 ) -> Any:
-    """The loaded model, or nothing when there is none."""
-    if not await _is_on(db):
+    if not (await load_settings(db)).other_apps:
         return _refuse(403, OFF)
-    state = services.engine.state()
-    loaded = [state["model"]] if state["status"] == "ready" else []
-    models: list[Dict[str, Any]] = [
-        {"id": model, "object": "model", "created": 0, "owned_by": "local"} for model in loaded
+    data: List[Dict[str, Any]] = [
+        {"id": model, "object": "model", "created": 0, "owned_by": "local"}
+        for model in await _models(services, db)
     ]
-    return {"object": "list", "data": models}
+    return {"object": "list", "data": data}
 
 
 @router.post("/chat/completions")
@@ -49,13 +66,32 @@ async def chat_completions(
     db: AsyncSession = Depends(get_db),
     services: Services = Depends(get_services),
 ) -> Response:
-    """Answer with the loaded model, whichever model the program names."""
-    if not await _is_on(db):
+    """
+    Answer with the model that the program names, and load it if needed. A name that
+    isn't one of the models gets the loaded one, or the last one that was.
+    """
+    if not (await load_settings(db)).other_apps:
         return _refuse(403, OFF)
-    # A long answer shouldn't keep the database waiting.
-    await db.close()
+    body = await request.body()
     try:
-        status, kind, content = await services.engine.forward(await request.body())
+        named = json.loads(body).get("model")
+    except (ValueError, AttributeError):
+        return _refuse(400, "The request isn't valid JSON.")
+    engine = services.engine
+    ready = engine.state()["status"] == "ready"
+    wanted = _match(named, await _models(services, db)) or (
+        engine.model if ready else engine.last_model
+    )
+    try:
+        if wanted and not (ready and engine.model == wanted):
+            if engine.is_replying():
+                return _refuse(503, "Another model is writing a reply. Try again after that.")
+            await models.load(services, db, wanted)
+        # A long answer shouldn't keep the database waiting.
+        await db.close()
+        status, kind, content = await engine.forward(body)
+    except HTTPException as error:
+        return _refuse(503, str(error.detail))
     except EngineError as error:
         return _refuse(503, str(error))
     return StreamingResponse(content, status_code=status, media_type=kind)

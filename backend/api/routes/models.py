@@ -72,7 +72,7 @@ def memory_warning(estimate: fit.Estimate, ram_available: int) -> Optional[str]:
 
 
 async def _estimate(
-    services: Services, path: Path, context: int, gpu_layers: Optional[int]
+    services: Services, path: Path, context: int, chosen: ModelSettings
 ) -> tuple[fit.Estimate, Optional[str], Optional[gguf.Shape]]:
     """How a model would run with these settings, and a warning if that is a bad idea."""
     try:
@@ -81,7 +81,8 @@ async def _estimate(
         raise HTTPException(404, "Part of this model is missing. Download it again.") from error
     shape = await asyncio.to_thread(gguf.shape_of_file, path)
     estimate = library.estimate(
-        path, size, await services.usable_hardware(), context, gpu_layers, shape
+        path, size, await services.usable_hardware(), context, chosen.gpu_layers, shape,
+        bool(chosen.small_cache),
     )
     # The model that is loaded now makes room first.
     free = memory_available() + services.engine.ram_in_use()
@@ -89,9 +90,9 @@ async def _estimate(
 
 
 async def _refuse_if_too_big(
-    services: Services, path: Path, context: int, gpu_layers: Optional[int]
+    services: Services, path: Path, context: int, chosen: ModelSettings
 ) -> None:
-    _, warning, _ = await _estimate(services, path, context, gpu_layers)
+    _, warning, _ = await _estimate(services, path, context, chosen)
     if warning:
         raise HTTPException(409, warning)
 
@@ -103,12 +104,12 @@ async def _describe(
     settings = await load_settings(db)
     path = _find(settings, model_id)
     estimate, warning, shape = await _estimate(
-        services, path, chosen.context or settings.context, chosen.gpu_layers
+        services, path, chosen.context or settings.context, chosen
     )
     hardware = await services.usable_hardware()
     return {
         "chosen": chosen.model_dump(),
-        "defaults": {"context": settings.context, "temperature": settings.temperature},
+        "defaults": settings.model_dump(include={"context", "temperature", "top_p"}),
         "estimate": estimate.to_dict(),
         "warning": warning,
         # Without a graphics card, or for a file it can't read, there is nothing to split.
@@ -158,13 +159,36 @@ async def list_models(
     """List the models in the models folder."""
     settings = await load_settings(db)
     chosen = {
-        model: (own.context, own.gpu_layers)
+        model: (own.context, own.gpu_layers, bool(own.small_cache))
         for model, own in (await all_model_settings(db)).items()
     }
     return await asyncio.to_thread(
         library.list_models, settings.models_path(), await services.usable_hardware(),
         settings.context, chosen,
     )
+
+
+async def load(
+    services: Services, db: AsyncSession, model_id: str,
+    context: Optional[int] = None, force: bool = False,
+) -> None:
+    """Load a model with its own settings, unless it is a bad idea and not forced."""
+    settings = await load_settings(db)
+    path = _find(settings, model_id)
+    chosen = await load_model_settings(db, model_id)
+    context = context or chosen.context or settings.context
+    how = (context, chosen.gpu_layers, bool(chosen.small_cache))
+    try:
+        if not force and not services.engine.has_loaded(model_id, *how):
+            await _refuse_if_too_big(services, path, context, chosen)
+            before = services.engine.gpu_unusable()
+            await services.engine.prepare(await services.hardware())
+            if services.engine.gpu_unusable() != before:
+                # The model runs somewhere else than the first answer was about.
+                await _refuse_if_too_big(services, path, context, chosen)
+        await services.engine.load(model_id, path, await services.hardware(), *how)
+    except EngineError as error:
+        raise HTTPException(502, str(error)) from error
 
 
 @router.post("/load")
@@ -177,24 +201,7 @@ async def load_model(
     Load a model. The first load also installs the engine. If the model doesn't seem to
     fit, this answers 409 with the reason, and `force` loads it anyway.
     """
-    settings = await load_settings(db)
-    path = _find(settings, request.model)
-    chosen = await load_model_settings(db, request.model)
-    context = request.context or chosen.context or settings.context
-    wanted = (request.model, context, chosen.gpu_layers)
-    try:
-        if not request.force and not services.engine.has_loaded(*wanted):
-            await _refuse_if_too_big(services, path, context, chosen.gpu_layers)
-            before = services.engine.gpu_unusable()
-            await services.engine.prepare(await services.hardware())
-            if services.engine.gpu_unusable() != before:
-                # The model runs somewhere else than the first answer was about.
-                await _refuse_if_too_big(services, path, context, chosen.gpu_layers)
-        await services.engine.load(
-            request.model, path, await services.hardware(), context, chosen.gpu_layers
-        )
-    except EngineError as error:
-        raise HTTPException(502, str(error)) from error
+    await load(services, db, request.model, request.context, request.force)
     return services.engine.state()
 
 

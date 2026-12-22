@@ -23,6 +23,8 @@ UNKNOWN = "unknown"
 
 # Bytes per parameter of a Q4_K_M file, the usual balance of size and quality.
 Q4_BYTES_PER_PARAM = 0.61
+# The size of a cache of 8-bit numbers (34 bytes for every 32), compared with 16 bits.
+SMALL_CACHE = 34 / 64
 # Memory the engine leaves free on the graphics card for the desktop.
 GPU_RESERVE = 1 * GIB
 # Working memory that llama.cpp needs besides the model and the conversation.
@@ -71,16 +73,19 @@ def model_memory(
     params: Optional[int] = None,
     context: int = DEFAULT_CONTEXT,
     shape: Optional[Shape] = None,
+    small_cache: bool = False,
 ) -> int:
     """
     The memory for a model's weights and its conversation cache. The cache is exact
     when the model's shape is known, and a guess before that.
     """
     if shape:
-        return file_size + shape.cache_size(min(context, shape.trained_context or context))
-    effective_params = params or file_size / Q4_BYTES_PER_PARAM
-    # About 1 GiB for an 8B model at 8K context, growing slower than the model does.
-    return file_size + int(GIB * math.sqrt(effective_params / 8e9) * context / DEFAULT_CONTEXT)
+        cache = shape.cache_size(min(context, shape.trained_context or context))
+    else:
+        effective_params = params or file_size / Q4_BYTES_PER_PARAM
+        # About 1 GiB for an 8B model at 8K context, growing slower than the model does.
+        cache = int(GIB * math.sqrt(effective_params / 8e9) * context / DEFAULT_CONTEXT)
+    return file_size + int(cache * (SMALL_CACHE if small_cache else 1))
 
 
 def ram_budget(ram_total: int) -> int:
@@ -122,6 +127,7 @@ def estimate(
     context: int = DEFAULT_CONTEXT,
     shape: Optional[Shape] = None,
     gpu_layers: Optional[int] = None,
+    small_cache: bool = False,
 ) -> Estimate:
     """
     Say how a model file of this size would run on this PC.
@@ -132,7 +138,7 @@ def estimate(
     """
     if not file_size:
         return Estimate(UNKNOWN)
-    model = model_memory(file_size, params, context, shape)
+    model = model_memory(file_size, params, context, shape, small_cache)
     gpu = gpu_budget(hardware)
     if gpu_layers is not None and shape and hardware.used_gpus:
         share = min(gpu_layers, shape.layers) / shape.layers

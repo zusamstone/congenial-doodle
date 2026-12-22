@@ -35,11 +35,12 @@ def estimate(
     context: int,
     gpu_layers: Optional[int] = None,
     shape: Optional[gguf.Shape] = None,
+    small_cache: bool = False,
 ) -> fit.Estimate:
     """Say how a downloaded model would run on this PC."""
     params = fit.params_from_name(path.stem)
     shape = shape or gguf.shape_of_file(path)
-    return fit.estimate(size, hardware, params, context, shape, gpu_layers)
+    return fit.estimate(size, hardware, params, context, shape, gpu_layers, small_cache)
 
 
 def size_of(path: Path) -> int:
@@ -51,11 +52,11 @@ def list_models(
     root: Path,
     hardware: HardwareInfo,
     context: int = fit.DEFAULT_CONTEXT,
-    chosen: Optional[Dict[str, Tuple[Optional[int], Optional[int]]]] = None,
+    chosen: Optional[Dict[str, Tuple[Optional[int], Optional[int], bool]]] = None,
 ) -> List[Dict[str, Any]]:
     """
-    List every complete model in the models folder. `chosen` has the context length and
-    graphics card layers that the person set for a model.
+    List every complete model in the models folder. `chosen` has the context length, the
+    graphics card layers and the cache that the person set for a model.
     """
     models = []
     for path in sorted(root.rglob("*.gguf")) if root.is_dir() else []:
@@ -67,8 +68,10 @@ def list_models(
         except OSError:
             continue  # A part is missing, so the model can't load
         model_id = path.relative_to(root).as_posix()
-        own_context, gpu_layers = (chosen or {}).get(model_id, (None, None))
-        found = estimate(path, size, hardware, own_context or context, gpu_layers)
+        own_context, gpu_layers, small = (chosen or {}).get(model_id, (None, None, False))
+        found = estimate(
+            path, size, hardware, own_context or context, gpu_layers, small_cache=small
+        )
         models.append(
             {
                 "id": model_id,

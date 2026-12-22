@@ -127,7 +127,10 @@ def check(client: httpx.Client) -> None:
     print("Downloaded:", models)
 
     which = {"model": models[0]["id"]}
-    chosen = {"context": 4096, "gpu_layers": 0, "temperature": 0.1}
+    chosen = {
+        "context": 4096, "gpu_layers": 0, "temperature": 0.1, "small_cache": True,
+        "thinking": "off", "top_k": 20, "repeat_penalty": 1.1,
+    }
     saved = ok(client.put("/api/models/settings", params=which, json=chosen)).json()
     print("Settings:", saved)
     assert saved["max_context"] >= 4096 and saved["estimate"]["ram_memory"] > 0
@@ -148,6 +151,16 @@ def check(client: httpx.Client) -> None:
     print("Reply:", text)
     assert text.strip()
     assert len(ok(client.get(f"/api/chat/{chat['id']}/messages")).json()) == 2
+
+    # Another program names the model. Off until it is turned on.
+    ask = {"model": Path(which["model"]).stem, "max_tokens": 8,
+           "messages": [{"role": "user", "content": "Hi"}]}
+    assert client.post("/v1/chat/completions", json=ask).status_code == 403
+    ok(client.patch("/api/system/settings", json={"other_apps": True}))
+    ok(client.post("/api/models/unload"))
+    answer = ok(client.post("/v1/chat/completions", json=ask)).json()
+    print("For another app:", answer["choices"][0]["message"]["content"])
+    ok(client.patch("/api/system/settings", json={"other_apps": False}))
 
     # Shortening a chat, with a first message that is far longer than any summary.
     story = "The garden has beans, peas and twelve tomato plants. Anna waters it daily. " * 80

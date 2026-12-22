@@ -322,14 +322,13 @@ def _prefix(system: str) -> List[Dict[str, str]]:
 
 
 async def _generate(
-    services: Services, history: List[Dict[str, str]], system: str, settings: AppSettings
+    services: Services, history: List[Dict[str, str]], system: str, sampling: Dict[str, Any]
 ) -> AsyncGenerator[Dict[str, Any], None]:
     """
     Stream a reply, dropping the oldest messages if the conversation is too long. Then
     {left_out} says how many.
     """
     total = len(history)
-    sampling = {"temperature": settings.temperature, "top_p": settings.top_p}
     prefix = _prefix(system)
     while True:
         try:
@@ -455,8 +454,7 @@ async def reply(
         raise HTTPException(409, "Load a model first.")
     settings = await load_settings(db)
     chosen = await load_model_settings(db, services.engine.model or "")
-    if chosen.temperature is not None:
-        settings = settings.model_copy(update={"temperature": chosen.temperature})
+    sampling = chosen.for_reply(settings)
 
     files = [file.model_dump() for file in request.files or []]
     if request.replace_from is not None:
@@ -512,7 +510,7 @@ async def reply(
                     extra={
                         "model": model, "tokens_per_second": stats.get("tokens_per_second"),
                         "context_used": stats.get("context_used"),
-                        "left_out": left_out,
+                        "left_out": left_out, "cut": stats.get("cut", False),
                     },
                 )
                 session.add(message)
@@ -531,7 +529,7 @@ async def reply(
                     yield _shortening_event(piece)
             history = [turn.message() for turn in recent]
             instructions = compaction.system_with(system, summary)
-            async with aclosing(_generate(services, history, instructions, settings)) as pieces:
+            async with aclosing(_generate(services, history, instructions, sampling)) as pieces:
                 async for piece in pieces:
                     if "text" in piece:
                         text += piece["text"]

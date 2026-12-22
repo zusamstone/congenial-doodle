@@ -120,6 +120,25 @@ export function SettingsPage() {
             </Row>
             <ShorteningSettings settings={settings} save={save} />
             <Row
+              title="Free the memory of a model that isn't used"
+              hint="The model loads again when you send a message, which takes a moment."
+            >
+              <select
+                className="field"
+                value={settings.unload_after ?? ''}
+                onChange={(event) =>
+                  void save({ unload_after: event.target.value ? Number(event.target.value) : null })
+                }
+              >
+                {[5, 15, 30, 60, 120].map((minutes) => (
+                  <option key={minutes} value={minutes}>
+                    After {minutes < 60 ? `${minutes} minutes` : minutes === 60 ? '1 hour' : '2 hours'}
+                  </option>
+                ))}
+                <option value="">Never, keep it loaded</option>
+              </select>
+            </Row>
+            <Row
               title="Models folder"
               hint="Pick a drive with plenty of space. An LM Studio models folder works too. Leave it empty for the default."
             >
@@ -146,11 +165,11 @@ export function SettingsPage() {
                 checked={settings.other_apps}
                 onChange={(event) => void save({ other_apps: event.target.checked })}
               />
-              Let other apps use the loaded model
+              Let other apps use your models
             </label>
             <p className="text-xs text-muted">
               For programs on this PC that work with OpenAI's API, such as code editors. Other PCs
-              and websites can't use it. Congenial Doodle has to be open with a model loaded.
+              and websites can't use it. Congenial Doodle has to be open.
             </p>
             {settings.other_apps && (
               <p className="text-sm">
@@ -159,7 +178,8 @@ export function SettingsPage() {
                   {window.location.origin}/v1
                 </code>
                 <span className="mt-1 block text-xs text-muted">
-                  If it asks for a key, any text works. If it asks for a model, any name works.
+                  If it asks for a key, any text works. A model that the app names gets loaded if it
+                  is one of yours. Any other name uses the model you have loaded.
                 </span>
               </p>
             )}

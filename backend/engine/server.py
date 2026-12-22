@@ -5,8 +5,10 @@ import re
 import secrets
 import socket
 import subprocess
+import time
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, AsyncGenerator, Dict, List, Optional, Tuple
+from typing import Any, AsyncGenerator, Dict, Iterator, List, Optional, Tuple
 
 import httpx
 import psutil
@@ -53,6 +55,11 @@ def _load_error(log: str) -> str:
     lowered = log.lower()
     if "unknown model architecture" in lowered:
         return "This model is too new for the installed engine. Update the engine in Settings."
+    if "cache type q8_0" in lowered or "quantization requires flash_attn" in lowered:
+        return (
+            "This model can't use half the memory for the conversation. Turn that off under "
+            "Advanced in the model's settings."
+        )
     if any(text in lowered for text in ("out of memory", "failed to allocate", "bad_alloc")):
         return "There isn't enough memory for this model. Try a smaller version or context."
     if "invalid magic" in lowered or "failed to read" in lowered:
@@ -68,6 +75,8 @@ class Engine:
         self.model: Optional[str] = None
         self.context: Optional[int] = None
         self.gpu_layers: Optional[int] = None  # None when llama.cpp decides
+        self.small_cache = False
+        self.last_model: Optional[str] = None  # Still known after it was unloaded
         self.error: Optional[str] = None
         self.memory: Optional[Dict[str, int]] = None
         self.unused_gpu = False  # Whether the model runs beside a card it should be on
@@ -77,6 +86,8 @@ class Engine:
         self._port = 0
         self._key = ""
         self._lock = asyncio.Lock()
+        self._replies = 0  # How many are being written
+        self._last_used = 0.0
 
     def state(self) -> Dict[str, Any]:
         if self.status == "ready" and not self._running():
@@ -98,10 +109,30 @@ class Engine:
             "problem": installed.get("problem") if installed else None,
         }
 
-    def has_loaded(self, model_id: str, context: int, gpu_layers: Optional[int]) -> bool:
+    @contextmanager
+    def _in_use(self) -> Iterator[None]:
+        self._replies += 1
+        try:
+            yield
+        finally:
+            self._replies -= 1
+            self._last_used = time.monotonic()
+
+    def is_replying(self) -> bool:
+        return self._replies > 0
+
+    def idle_seconds(self) -> float:
+        """How long the loaded model has had nothing to do. 0 when there is none."""
+        if self.status != "ready" or self.is_replying():
+            return 0
+        return time.monotonic() - self._last_used
+
+    def has_loaded(
+        self, model_id: str, context: int, gpu_layers: Optional[int], small_cache: bool = False
+    ) -> bool:
         """Whether this model is ready with these settings, so loading it changes nothing."""
-        wanted = (model_id, context, gpu_layers)
-        current = (self.model, self.context, self.gpu_layers)
+        wanted = (model_id, context, gpu_layers, small_cache)
+        current = (self.model, self.context, self.gpu_layers, self.small_cache)
         return self.status == "ready" and self._running() and current == wanted
 
     def ram_in_use(self) -> int:
@@ -179,17 +210,19 @@ class Engine:
         hardware: HardwareInfo,
         context: int,
         gpu_layers: Optional[int] = None,
+        small_cache: bool = False,
     ) -> None:
         """Load a model, installing llama.cpp first if this is the first time."""
         async with self._lock:
-            if self.has_loaded(model_id, context, gpu_layers):
+            if self.has_loaded(model_id, context, gpu_layers, small_cache):
                 return
             await self._stop()
             await self._prepare(hardware)
             self.status, self.error = "loading", None
             self.model, self.context, self.gpu_layers = model_id, context, gpu_layers
+            self.small_cache = small_cache
             try:
-                await self._start(path, context, gpu_layers)
+                await self._start(path, context, gpu_layers, small_cache)
             except EngineError as error:
                 await self._stop()
                 self._fail(str(error))
@@ -197,7 +230,8 @@ class Engine:
             except BaseException:
                 await self._stop()
                 raise
-            self.status = "ready"
+            self.status, self.last_model = "ready", model_id
+            self._last_used = time.monotonic()
             on_gpu = self.memory is not None and self.memory["gpu"] > 0
             self.unused_gpu = bool(hardware.gpus) and gpu_layers != 0 and not on_gpu
             logger.info("Loaded {}", model_id)
@@ -206,7 +240,9 @@ class Engine:
         async with self._lock:
             await self._stop()
 
-    async def _start(self, path: Path, context: int, gpu_layers: Optional[int]) -> None:
+    async def _start(
+        self, path: Path, context: int, gpu_layers: Optional[int], small_cache: bool
+    ) -> None:
         installed = runtime.installed()
         if installed is None:
             raise EngineError("The engine isn't installed.")
@@ -226,6 +262,8 @@ class Engine:
             # Detailed enough to say how much memory the model took.
             "--verbosity", "4",
         ]
+        if small_cache:
+            command += ["--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]
         if gpu_layers is not None:
             # llama.cpp counts the output as one more layer.
             shape = gguf.shape_of_file(path)
@@ -318,18 +356,21 @@ class Engine:
             },
         )
         try:
-            response = await client.send(request, stream=True)
+            # Without streaming, this waits for the whole answer.
+            with self._in_use():
+                response = await client.send(request, stream=True)
         except httpx.HTTPError as error:
             await client.aclose()
             raise EngineError("The engine stopped. Load the model again.") from error
 
         async def content() -> AsyncGenerator[bytes, None]:
-            try:
-                async for piece in response.aiter_raw():
-                    yield piece
-            finally:
-                await response.aclose()
-                await client.aclose()
+            with self._in_use():
+                try:
+                    async for piece in response.aiter_raw():
+                        yield piece
+                finally:
+                    await response.aclose()
+                    await client.aclose()
 
         return response.status_code, response.headers.get("content-type"), content()
 
@@ -349,34 +390,37 @@ class Engine:
         headers = {"Authorization": f"Bearer {self._key}"}
         timeout = httpx.Timeout(None, connect=10)
         try:
-            async with (
-                httpx.AsyncClient(trust_env=False, timeout=timeout) as client,
-                client.stream("POST", url, json=body, headers=headers) as response,
-            ):
-                if response.status_code != 200:
-                    self._raise_chat_error(await response.aread())
-                async for line in response.aiter_lines():
-                    if not line.startswith("data: ") or line == "data: [DONE]":
-                        continue
-                    chunk = json.loads(line[6:])
-                    if "error" in chunk:
-                        self._raise_chat_error(line[6:].encode())
-                    for choice in chunk.get("choices") or []:
-                        delta = choice.get("delta") or {}
-                        if delta.get("reasoning_content"):
-                            yield {"thinking": delta["reasoning_content"]}
-                        if delta.get("content"):
-                            yield {"text": delta["content"]}
-                    if chunk.get("usage") or chunk.get("timings"):
-                        yield {
-                            "stats": {
-                                "tokens": (chunk.get("usage") or {}).get("completion_tokens"),
-                                "context_used": (chunk.get("usage") or {}).get("total_tokens"),
-                                "tokens_per_second": (chunk.get("timings") or {}).get(
-                                    "predicted_per_second"
-                                ),
+            with self._in_use():
+                async with (
+                    httpx.AsyncClient(trust_env=False, timeout=timeout) as client,
+                    client.stream("POST", url, json=body, headers=headers) as response,
+                ):
+                    if response.status_code != 200:
+                        self._raise_chat_error(await response.aread())
+                    async for line in response.aiter_lines():
+                        if not line.startswith("data: ") or line == "data: [DONE]":
+                            continue
+                        chunk = json.loads(line[6:])
+                        if "error" in chunk:
+                            self._raise_chat_error(line[6:].encode())
+                        for choice in chunk.get("choices") or []:
+                            delta = choice.get("delta") or {}
+                            if choice.get("finish_reason") == "length":
+                                yield {"stats": {"cut": True}}
+                            if delta.get("reasoning_content"):
+                                yield {"thinking": delta["reasoning_content"]}
+                            if delta.get("content"):
+                                yield {"text": delta["content"]}
+                        if chunk.get("usage") or chunk.get("timings"):
+                            yield {
+                                "stats": {
+                                    "tokens": (chunk.get("usage") or {}).get("completion_tokens"),
+                                    "context_used": (chunk.get("usage") or {}).get("total_tokens"),
+                                    "tokens_per_second": (chunk.get("timings") or {}).get(
+                                        "predicted_per_second"
+                                    ),
+                                }
                             }
-                        }
         except httpx.HTTPError as error:
             raise EngineError("The engine stopped while replying. Load the model again.") from error
 

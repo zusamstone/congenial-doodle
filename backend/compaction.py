@@ -8,6 +8,7 @@ from typing import Any, AsyncGenerator, Dict, List, Optional, Protocol, Tuple
 
 from engine.runtime import EngineError
 from engine.server import ContextFullError
+from services import NO_THINKING
 
 DEFAULT_PROMPT = """\
 Summarize the conversation below, so that it can go on without the original messages.
@@ -87,8 +88,8 @@ async def _write(
     )
     sampling = {
         "temperature": 0.3, "max_tokens": tokens,
-        # Thinking would use up the space for the summary. Other models ignore these.
-        "chat_template_kwargs": {"enable_thinking": False, "reasoning_effort": "low"},
+        # Thinking would use up the space for the summary.
+        **NO_THINKING,
     }
     text = ""
     pieces = engine.chat([{"role": "user", "content": request}], sampling)
