@@ -29,7 +29,10 @@
 - **Unloading**: `Services.unload_when_idle` frees the model after the time in the `unload_after` setting.
 - **Settings > Check this PC** (`backend/report.py`) writes the hardware, engine and measured speed as text. It must never contain anything from chats.
 - **Other apps** can use the models at `/v1/chat/completions` (`api/routes/other_apps.py`). It is off by default, and only this PC can reach it. Keep it that way.
-- **Interface**: shared state is in `frontend/src/state`, and colors are CSS variables in `globals.css`.
+- **Interface**: shared state is in `frontend/src/state`.
+- **Look**: color schemes are CSS variables in `styles/themes.css`, each with a light and a dark version. Use their Tailwind names (`bg-raised`, `text-muted`), never a fixed color. To add a scheme, add it there, to `SCHEMES` in `utils/appearance.ts` and to the names in `AppearanceSettings.tsx`. `themes.test.ts` fails when a text color can't be read (contrast below 4.5, or 7 for High contrast). What a person chose is in the browser's storage, and `index.html` applies the colors before the first paint.
+- **Icons** are from Lucide only. The character is `components/Doodle.tsx`, drawn from the approved icon in `packaging/icon.svg`. Keep the two alike. It is decoration, so words must say the same.
+- **Licenses** of everything in the interface are collected into `licenses.txt` by the build, and Settings links to it.
 - **The installer** is built only from `backend/requirements-build.lock`, which fixes every version and checksum. After changing the requirements, make it again with the command at its top. CI scans every installer with Windows Defender (`scripts/scan_installer.ps1`). Never add Defender exclusions.
 - **Dependencies**: `backend/requirements.txt` holds only what the app uses. Everything in it must have Windows wheels.
 - **Checks**: `ruff check .` and `python -m pytest` in `backend`; `npm run lint`, `npm test` and `npm run build` in `frontend`. CI also builds the installer, installs it and uses the app on Windows (`scripts/smoke_test.py`).

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { PanelLeft } from 'lucide-react';
-import { Outlet, useNavigate } from 'react-router-dom';
+import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useApp } from '@/state/app';
 import { ChatActions } from './ChatActions';
 import { ModelPicker } from './ModelPicker';
@@ -12,6 +12,14 @@ export function Layout() {
   const { offline, stop } = useApp();
   const [open, setOpen] = useState(() => window.innerWidth >= 768);
   const navigate = useNavigate();
+  const { pathname } = useLocation();
+
+  // On a narrow window the sidebar lies over the page, so it goes away after a choice.
+  const [shown, setShown] = useState(pathname);
+  if (shown !== pathname) {
+    setShown(pathname);
+    if (window.innerWidth < 768) setOpen(false);
+  }
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -24,6 +32,9 @@ export function Layout() {
       } else if (control && event.shiftKey && event.key.toLowerCase() === 'o') {
         event.preventDefault();
         navigate('/');
+      } else if (control && event.key === ',') {
+        event.preventDefault();
+        navigate('/settings');
       } else if (event.key === 'Escape' && !document.querySelector('dialog[open]')) {
         stop();
       }
@@ -34,7 +45,12 @@ export function Layout() {
 
   return (
     <div className="flex h-dvh overflow-hidden">
-      {open && <Sidebar onClose={() => setOpen(false)} />}
+      {open && (
+        <>
+          <div className="absolute inset-0 z-20 bg-black/40 md:hidden" onClick={() => setOpen(false)} />
+          <Sidebar onClose={() => setOpen(false)} />
+        </>
+      )}
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="flex h-12 shrink-0 items-center gap-2 px-3">
           {!open && (

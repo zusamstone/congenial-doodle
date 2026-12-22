@@ -1,8 +1,10 @@
 import { Fragment, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
+import { ArrowDown, Sparkles } from 'lucide-react';
 import { Composer } from '@/components/Composer';
 import { Markdown } from '@/components/Markdown';
 import { ContextUse, SummaryNote } from '@/components/ContextUse';
+import { Doodle } from '@/components/Doodle';
 import { MessageView, Thinking } from '@/components/MessageView';
 import { useApp } from '@/state/app';
 import type { AttachedFile, Message } from '@/types';
@@ -15,6 +17,7 @@ export function ChatPage() {
   const navigate = useNavigate();
   const scroller = useRef<HTMLDivElement>(null);
   const following = useRef(true);
+  const [away, setAway] = useState(false);
 
   const shown = chatId ? messages[chatId] : undefined;
   const current = live && live.chatId === chatId ? live : null;
@@ -49,12 +52,13 @@ export function ChatPage() {
     }
   };
 
-  const composer = <Composer running={running} onSend={(text, files) => void send(text, files)} onStop={stop} />;
+  const composer = <Composer starters={!chatId && models.length > 0} running={running} onSend={(text, files) => void send(text, files)} onStop={stop} />;
 
   if (!chatId) {
     return (
       <div className="flex h-full flex-col items-center justify-center px-4 pb-24">
-        <h1 className="mb-8 text-center text-3xl font-semibold tracking-tight">
+        <Doodle moving className="mb-4 size-24" />
+        <h1 className="mb-7 text-center text-3xl font-semibold tracking-tight">
           What's on your mind?
         </h1>
         <div className="w-full max-w-3xl">
@@ -65,12 +69,12 @@ export function ChatPage() {
             </p>
           )}
           {models.length === 0 && (
-            <p className="mt-4 text-center text-sm text-muted">
-              You need a model first.{' '}
-              <Link className="text-accent underline" to="/discover">
-                Find one that suits your PC
+            <div className="mt-5 flex flex-wrap items-center justify-center gap-x-4 gap-y-2 text-sm text-muted">
+              You need a model first.
+              <Link className="btn-primary" to="/discover">
+                <Sparkles className="size-4" aria-hidden="true" /> Find one that suits your PC
               </Link>
-            </p>
+            </div>
           )}
         </div>
       </div>
@@ -108,6 +112,7 @@ export function ChatPage() {
         className="min-h-0 flex-1 overflow-y-auto"
         onScroll={({ currentTarget: box }) => {
           following.current = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+          setAway(!following.current);
         }}
       >
         <div className="mx-auto max-w-3xl space-y-6 px-4 py-6">
@@ -140,8 +145,8 @@ export function ChatPage() {
               ) : (
                 !current.thinking && (
                   <p className="flex items-center gap-3 text-sm text-muted">
-                    <span className="size-3 animate-pulse rounded-full bg-accent" />
-                    {waiting}
+                    <Doodle mood="thinking" moving className="size-9" />
+                    {waiting ?? <span className="sr-only">Waiting for the reply</span>}
                   </p>
                 )
               )}
@@ -159,7 +164,17 @@ export function ChatPage() {
           )}
         </div>
       </div>
-      <div className="mx-auto w-full max-w-3xl px-4 pb-4">
+      <div className="relative mx-auto w-full max-w-3xl px-4 pb-4">
+        {away && (
+          <button
+            className="absolute -top-12 left-1/2 flex size-9 -translate-x-1/2 animate-appear items-center justify-center rounded-full border bg-raised shadow-md hover:bg-hover"
+            aria-label="Go to the end"
+            title="Go to the end"
+            onClick={() => scroller.current?.scrollTo({ top: scroller.current.scrollHeight })}
+          >
+            <ArrowDown className="size-4" />
+          </button>
+        )}
         {composer}
         <div className="mt-2 flex flex-wrap items-center justify-center gap-x-3 text-xs text-muted">
           <span>Runs on this PC. Models can make mistakes, so check important facts.</span>

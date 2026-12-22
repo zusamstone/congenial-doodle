@@ -1,18 +1,29 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowUp, FileText, LoaderCircle, Paperclip, Square, X } from 'lucide-react';
+import {
+  ArrowUp, Code, FileText, Lightbulb, LoaderCircle, Paperclip, PenLine, Square, Telescope, X,
+} from 'lucide-react';
 import clsx from 'clsx';
 import { useApp } from '@/state/app';
 import type { AttachedFile } from '@/types';
 import { errorText, readFile } from '@/utils/api';
 import { describeContext } from '@/utils/format';
 
+/** Beginnings of a message, for someone who doesn't know what to ask yet. */
+const STARTERS = [
+  { label: 'Write', icon: PenLine, text: 'Help me write ' },
+  { label: 'Explain', icon: Telescope, text: 'Explain in simple words how ' },
+  { label: 'Code', icon: Code, text: 'Write code that ' },
+  { label: 'Ideas', icon: Lightbulb, text: 'Give me ten ideas for ' },
+];
+
 interface Props {
+  starters?: boolean;
   running: boolean;
   onSend: (text: string, files: AttachedFile[]) => void;
   onStop: () => void;
 }
 
-export function Composer({ running, onSend, onStop }: Props) {
+export function Composer({ starters = false, running, onSend, onStop }: Props) {
   const { engine } = useApp();
   const [text, setText] = useState('');
   const [files, setFiles] = useState<AttachedFile[]>([]);
@@ -60,11 +71,11 @@ export function Composer({ running, onSend, onStop }: Props) {
   // The backend decides this exactly, and says so with the reply.
   const tooLong = engine?.context && tokens > engine.context * 0.5 ? engine.context : null;
 
-  return (
+  const box = (
     <div
       className={clsx(
-        'rounded-3xl border bg-raised shadow-sm focus-within:border-muted',
-        dragging && 'border-accent',
+        'rounded-3xl border bg-raised shadow-sm transition-colors focus-within:border-accent',
+        dragging && 'border-accent ring-2 ring-accent/40',
       )}
       onDragOver={(event) => {
         if (!event.dataTransfer.types.includes('Files')) return;
@@ -152,7 +163,7 @@ export function Composer({ running, onSend, onStop }: Props) {
           value={text}
           aria-label="Message"
           placeholder={files.length > 0 ? 'Ask about your files' : 'Ask anything'}
-          className="max-h-60 min-w-0 flex-1 resize-none bg-transparent py-2 outline-none placeholder:text-muted"
+          className="max-h-60 min-w-0 flex-1 resize-none bg-transparent py-2 outline-none"
           onChange={(event) => setText(event.target.value)}
           onPaste={(event) => {
             // Copied text can come with a picture of itself. The text is what's wanted.
@@ -189,5 +200,26 @@ export function Composer({ running, onSend, onStop }: Props) {
         )}
       </div>
     </div>
+  );
+  return (
+    <>
+      {box}
+      {starters && (
+        <div className={clsx('mt-4 flex flex-wrap justify-center gap-2', (text || files.length > 0) && 'invisible')}>
+          {STARTERS.map(({ label, icon: Icon, text: beginning }) => (
+            <button
+              key={label}
+              className="btn-plain rounded-full font-normal"
+              onClick={() => {
+                setText(beginning);
+                area.current?.focus();
+              }}
+            >
+              <Icon className="size-4 text-accent" aria-hidden="true" /> {label}
+            </button>
+          ))}
+        </div>
+      )}
+    </>
   );
 }

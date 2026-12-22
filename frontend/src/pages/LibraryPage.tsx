@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
-import { SlidersHorizontal, Trash2 } from 'lucide-react';
+import { Eye, MessageCircle, SlidersHorizontal, Trash2 } from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
 import { AddModel } from '@/components/AddModel';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { Downloads } from '@/components/Downloads';
+import { EmptyState } from '@/components/EmptyState';
 import { FitBadge } from '@/components/FitBadge';
 import { ModelSettings } from '@/components/ModelSettings';
 import { useApp } from '@/state/app';
@@ -50,47 +51,59 @@ export function LibraryPage() {
           </p>
         )}
         {models.length === 0 ? (
-          <div className="rounded-xl border border-dashed p-8 text-center text-sm text-muted">
-            <p>You haven't downloaded a model yet.</p>
-            <Link className="btn-primary mt-4" to="/discover">
-              Find models
-            </Link>
+          <div className="card">
+            <EmptyState mood="asleep" title="You haven't downloaded a model yet.">
+              <p>A model is the part that answers you. It stays on this PC, and so do your chats.</p>
+              <Link className="btn-primary mt-4" to="/discover">
+                Find models
+              </Link>
+            </EmptyState>
           </div>
         ) : (
-          <ul className="divide-y rounded-xl border bg-raised">
+          <ul className="card divide-y">
             {models.map((model) => (
               <li key={model.id} className="flex flex-wrap items-center gap-3 p-4">
-                <div className="min-w-48 flex-1">
+                <div className="min-w-60 flex-1">
                   <p className="font-medium break-all">{model.name}</p>
-                  <p className="text-xs text-muted">{formatSize(model.size)}</p>
+                  <p className="mt-0.5 flex items-center gap-3 text-xs text-muted">
+                    {formatSize(model.size)}
+                    {model.quant && <span>{model.quant}</span>}
+                    {model.pictures && (
+                      <span className="flex items-center gap-1">
+                        <Eye className="size-3.5" aria-hidden="true" /> Pictures
+                      </span>
+                    )}
+                  </p>
                 </div>
-                <FitBadge model={model} />
-                <button
-                  className="btn-plain"
-                  disabled={busy}
-                  onClick={() => {
-                    loadModel(model.id).catch(() => undefined);
-                    navigate('/');
-                  }}
-                >
-                  Chat
-                </button>
-                <button
-                  className="btn-icon"
-                  aria-label={`Settings for ${model.name}`}
-                  title="Settings"
-                  onClick={() => setAdjusting(model.id)}
-                >
-                  <SlidersHorizontal className="size-4" />
-                </button>
-                <button
-                  className="btn-icon"
-                  aria-label={`Delete ${model.name}`}
-                  title="Delete"
-                  onClick={() => setDeleting(model)}
-                >
-                  <Trash2 className="size-4" />
-                </button>
+                <div className="ml-auto flex items-center gap-2">
+                  <FitBadge model={model} />
+                  <button
+                    className="btn-plain"
+                    disabled={busy}
+                    onClick={() => {
+                      loadModel(model.id).catch(() => undefined);
+                      navigate('/');
+                    }}
+                  >
+                    <MessageCircle className="size-4" /> Chat
+                  </button>
+                  <button
+                    className="btn-icon"
+                    aria-label={`Settings for ${model.name}`}
+                    title="Settings"
+                    onClick={() => setAdjusting(model.id)}
+                  >
+                    <SlidersHorizontal className="size-4" />
+                  </button>
+                  <button
+                    className="btn-icon"
+                    aria-label={`Delete ${model.name}`}
+                    title="Delete"
+                    onClick={() => setDeleting(model)}
+                  >
+                    <Trash2 className="size-4" />
+                  </button>
+                </div>
               </li>
             ))}
           </ul>

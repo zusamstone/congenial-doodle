@@ -150,7 +150,7 @@ export function ModelSettings({ id, onClose }: { id: string; onClose: () => void
             <label className="flex items-center gap-2 text-sm">
               <input
                 type="checkbox"
-                className="size-4 accent-accent"
+                className="switch"
                 checked={choices.gpu_layers === null}
                 onChange={(event) => change({ gpu_layers: event.target.checked ? null : automatic })}
               />
@@ -179,7 +179,7 @@ export function ModelSettings({ id, onClose }: { id: string; onClose: () => void
             <label className="flex items-center gap-2 text-sm">
               <input
                 type="checkbox"
-                className="size-4 accent-accent"
+                className="switch"
                 checked={choices.pictures !== false}
                 onChange={(event) => change({ pictures: event.target.checked ? null : false })}
               />
@@ -227,7 +227,7 @@ export function ModelSettings({ id, onClose }: { id: string; onClose: () => void
 
         <AdvancedSettings choices={choices} defaults={defaults} change={change} />
 
-        <section className="rounded-xl border bg-bg p-3 text-sm" aria-live="polite">
+        <section className="rounded-xl border bg-panel p-3 text-sm" aria-live="polite">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span>Needs about {describeMemory(estimate.gpu_memory, estimate.ram_memory)}</span>
             <FitBadge model={estimate} />

@@ -1,0 +1,192 @@
+/*
+ * The color schemes. Each has a light and a dark version, and the attribute and the class
+ * can be on any element, which is how Settings shows small previews of all of them.
+ * themes.test.ts checks that every text color can be read on every background.
+ */
+
+/* The doodle's own colors: mint, with a little of its ink in the grays. */
+[data-scheme='mint'] {
+  color-scheme: light;
+  --bg: #fbfcfc;
+  --panel: #f1f5f4;
+  --raised: #ffffff;
+  --hover: #e2ebe8;
+  --line: #d4dfdb;
+  --text: #1f1b33;
+  --muted: #585a6d;
+  --accent: #0b7359;
+  --on-accent: #ffffff;
+  --good: #1a673e;
+  --warn: #774c05;
+  --bad: #ab2f27;
+}
+
+.dark[data-scheme='mint'] {
+  color-scheme: dark;
+  --bg: #1c1a27;
+  --panel: #15131e;
+  --raised: #272436;
+  --hover: #332f45;
+  --line: #3d3950;
+  --text: #ecebf2;
+  --muted: #aba8bd;
+  --accent: #5fd9b4;
+  --on-accent: #10241e;
+  --good: #86d993;
+  --warn: #e8bd62;
+  --bad: #ff9f92;
+}
+
+/* Warm paper and terracotta. */
+[data-scheme='clay'] {
+  color-scheme: light;
+  --bg: #faf9f7;
+  --panel: #f1efeb;
+  --raised: #ffffff;
+  --hover: #e7e4de;
+  --line: #dedad2;
+  --text: #21201d;
+  --muted: #5f5b53;
+  --accent: #a04724;
+  --on-accent: #ffffff;
+  --good: #1a663d;
+  --warn: #774c05;
+  --bad: #a32c23;
+}
+
+.dark[data-scheme='clay'] {
+  color-scheme: dark;
+  --bg: #232220;
+  --panel: #1b1a19;
+  --raised: #2e2d2a;
+  --hover: #383633;
+  --line: #403e3a;
+  --text: #eeece7;
+  --muted: #b0aba1;
+  --accent: #e79069;
+  --on-accent: #1f1512;
+  --good: #6fcb98;
+  --warn: #e0b355;
+  --bad: #f7a298;
+}
+
+/* Plain grays and blue, with nothing that asks for attention. */
+[data-scheme='graphite'] {
+  color-scheme: light;
+  --bg: #ffffff;
+  --panel: #f7f7f8;
+  --raised: #ffffff;
+  --hover: #ececee;
+  --line: #dfdfe2;
+  --text: #1b1b1f;
+  --muted: #5b5c64;
+  --accent: #2257cf;
+  --on-accent: #ffffff;
+  --good: #1a663d;
+  --warn: #774c05;
+  --bad: #ab2f27;
+}
+
+.dark[data-scheme='graphite'] {
+  color-scheme: dark;
+  --bg: #1f1f21;
+  --panel: #171718;
+  --raised: #2b2b2e;
+  --hover: #38383c;
+  --line: #434348;
+  --text: #ececee;
+  --muted: #adadb4;
+  --accent: #8fb4ff;
+  --on-accent: #0e1a33;
+  --good: #6fcb98;
+  --warn: #e0b355;
+  --bad: #faa59b;
+}
+
+/* Like an e-book, for long reading. */
+[data-scheme='sepia'] {
+  color-scheme: light;
+  --bg: #f7efdf;
+  --panel: #efe4cf;
+  --raised: #fdf8ec;
+  --hover: #e6d9bf;
+  --line: #d6c7a8;
+  --text: #3b2f1e;
+  --muted: #625238;
+  --accent: #81440d;
+  --on-accent: #fff8ea;
+  --good: #24583a;
+  --warn: #704603;
+  --bad: #96281f;
+}
+
+.dark[data-scheme='sepia'] {
+  color-scheme: dark;
+  --bg: #29231b;
+  --panel: #211c15;
+  --raised: #352d23;
+  --hover: #42382c;
+  --line: #4d4335;
+  --text: #ebdfc9;
+  --muted: #bcad93;
+  --accent: #e4b06a;
+  --on-accent: #2a1c08;
+  --good: #92cd97;
+  --warn: #e6bf68;
+  --bad: #f8a99a;
+}
+
+/* As much contrast as possible, and clear lines around everything. */
+[data-scheme='contrast'] {
+  color-scheme: light;
+  --bg: #ffffff;
+  --panel: #ffffff;
+  --raised: #ffffff;
+  --hover: #e6e9f5;
+  --line: #55565e;
+  --text: #000000;
+  --muted: #2e2e33;
+  --accent: #0031ad;
+  --on-accent: #ffffff;
+  --good: #00421d;
+  --warn: #4f2f00;
+  --bad: #7d0000;
+}
+
+.dark[data-scheme='contrast'] {
+  color-scheme: dark;
+  --bg: #000000;
+  --panel: #000000;
+  --raised: #0d0d0d;
+  --hover: #2a2a2a;
+  --line: #a8a8ad;
+  --text: #ffffff;
+  --muted: #dedee2;
+  --accent: #ffe04a;
+  --on-accent: #000000;
+  --good: #8dffb9;
+  --warn: #ffd98a;
+  --bad: #ffcbc6;
+}
+
+/* Code. The colors work on the panel color of every scheme. */
+[data-scheme] {
+  --code-comment: #54514d;
+  --code-keyword: #85258a;
+  --code-string: #1c5f33;
+  --code-number: #834000;
+  --code-title: #1a46a8;
+  --code-type: #6b4a00;
+  /* The person's own messages. */
+  --bubble: color-mix(in srgb, var(--accent) 10%, var(--bg));
+}
+
+.dark[data-scheme] {
+  --code-comment: #a3a1ac;
+  --code-keyword: #dcacff;
+  --code-string: #9adbaa;
+  --code-number: #f2b577;
+  --code-title: #97c1ff;
+  --code-type: #ebcf84;
+  --bubble: color-mix(in srgb, var(--accent) 14%, var(--bg));
+}

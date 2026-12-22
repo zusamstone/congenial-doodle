@@ -1,12 +1,40 @@
 import { useEffect, useState, type ReactNode } from 'react';
+import {
+  AppWindow, Cog, FolderOpen, Keyboard, MemoryStick, MessageCircle, Palette, type LucideIcon,
+} from 'lucide-react';
+import { AppearanceSettings } from '@/components/AppearanceSettings';
 import { PcCheck } from '@/components/PcCheck';
 import { useApp } from '@/state/app';
 import type { Settings } from '@/types';
 import { api, errorText } from '@/utils/api';
 import { ShorteningSettings } from '@/components/ShorteningSettings';
-import { applyTheme, readTheme, type Theme } from '@/utils/theme';
 
 const CONTEXTS = [4096, 8192, 16384, 32768, 65536, 131072];
+
+const SHORTCUTS: [string, string][] = [
+  ['Enter', 'Send the message'],
+  ['Shift + Enter', 'Start a new line'],
+  ['Escape', 'Stop the reply'],
+  ['Ctrl + Shift + O', 'New chat'],
+  ['Ctrl + K', 'Search chats'],
+  ['Ctrl + ,', 'Settings'],
+];
+
+function Section({ title, icon: Icon, children }: {
+  title: string;
+  icon: LucideIcon;
+  children: ReactNode;
+}) {
+  return (
+    <section aria-label={title}>
+      <h2 className="mb-2 flex items-center gap-2 font-semibold">
+        <Icon className="size-4 text-accent" aria-hidden="true" />
+        {title}
+      </h2>
+      <div className="card space-y-6 p-5">{children}</div>
+    </section>
+  );
+}
 
 function Row({ title, hint, children }: { title: string; hint: string; children: ReactNode }) {
   return (
@@ -22,7 +50,6 @@ export function SettingsPage() {
   const { engine, installEngine, refreshModels } = useApp();
   const [settings, setSettings] = useState<Settings | null>(null);
   const [status, setStatus] = useState<{ text: string; bad: boolean } | null>(null);
-  const [theme, setTheme] = useState<Theme>(readTheme);
 
   useEffect(() => {
     api
@@ -44,7 +71,7 @@ export function SettingsPage() {
   const busy = engine?.status === 'installing' || engine?.status === 'loading';
   return (
     <div className="h-full overflow-y-auto">
-      <div className="mx-auto max-w-2xl space-y-8 px-5 pt-3 pb-16">
+      <div className="mx-auto max-w-2xl space-y-7 px-5 pt-3 pb-16">
         <div className="flex items-baseline justify-between">
           <h1 className="text-xl font-semibold">Settings</h1>
           <span role="status" className={status?.bad ? 'text-sm text-bad' : 'text-sm text-muted'}>
@@ -52,123 +79,117 @@ export function SettingsPage() {
           </span>
         </div>
 
-        <Row title="Appearance" hint="System follows your Windows setting.">
-          <select
-            className="field"
-            value={theme}
-            onChange={(event) => {
-              const next = event.target.value as Theme;
-              setTheme(next);
-              applyTheme(next);
-            }}
-          >
-            <option value="system">System</option>
-            <option value="light">Light</option>
-            <option value="dark">Dark</option>
-          </select>
-        </Row>
+        <Section title="Appearance" icon={Palette}>
+          <AppearanceSettings />
+        </Section>
 
         {settings && (
           <>
-            <Row
-              title="Instructions"
-              hint="Every chat starts with these. For example, how you like answers written."
-            >
-              <textarea
-                className="field min-h-28"
-                defaultValue={settings.system_prompt}
-                onBlur={(event) =>
-                  event.target.value !== settings.system_prompt &&
-                  void save({ system_prompt: event.target.value })
-                }
-              />
-            </Row>
-            <Row
-              title={`Creativity: ${settings.temperature}`}
-              hint="Lower is more focused and predictable. Higher is more varied. Each model can have its own, under My models."
-            >
-              <input
-                type="range"
-                className="w-full accent-accent"
-                min={0}
-                max={1.5}
-                step={0.1}
-                value={settings.temperature}
-                onChange={(event) =>
-                  setSettings({ ...settings, temperature: Number(event.target.value) })
-                }
-                onPointerUp={() => void save({ temperature: settings.temperature })}
-                onKeyUp={() => void save({ temperature: settings.temperature })}
-              />
-            </Row>
-            <Row
-              title="Conversation length"
-              hint="How much of a chat a model can look back on. More needs more memory. Applies the next time a model loads. Each model can have its own, under My models."
-            >
-              <select
-                className="field"
-                value={settings.context}
-                onChange={(event) => void save({ context: Number(event.target.value) })}
+            <Section title="Chats" icon={MessageCircle}>
+              <Row
+                title="Instructions"
+                hint="Every chat starts with these. For example, how you like answers written."
               >
-                {[...new Set([...CONTEXTS, settings.context])]
-                  .sort((a, b) => a - b)
-                  .map((value) => (
-                    <option key={value} value={value}>
-                      {value.toLocaleString('en')} tokens
+                <textarea
+                  className="field min-h-28"
+                  defaultValue={settings.system_prompt}
+                  onBlur={(event) =>
+                    event.target.value !== settings.system_prompt &&
+                    void save({ system_prompt: event.target.value })
+                  }
+                />
+              </Row>
+              <Row
+                title={`Creativity: ${settings.temperature}`}
+                hint="Lower is more focused and predictable. Higher is more varied. Each model can have its own, under My models."
+              >
+                <input
+                  type="range"
+                  className="w-full accent-accent"
+                  min={0}
+                  max={1.5}
+                  step={0.1}
+                  value={settings.temperature}
+                  onChange={(event) =>
+                    setSettings({ ...settings, temperature: Number(event.target.value) })
+                  }
+                  onPointerUp={() => void save({ temperature: settings.temperature })}
+                  onKeyUp={() => void save({ temperature: settings.temperature })}
+                />
+              </Row>
+            </Section>
+            <Section title="Memory" icon={MemoryStick}>
+              <Row
+                title="Conversation length"
+                hint="How much of a chat a model can look back on. More needs more memory. Applies the next time a model loads. Each model can have its own, under My models."
+              >
+                <select
+                  className="field"
+                  value={settings.context}
+                  onChange={(event) => void save({ context: Number(event.target.value) })}
+                >
+                  {[...new Set([...CONTEXTS, settings.context])]
+                    .sort((a, b) => a - b)
+                    .map((value) => (
+                      <option key={value} value={value}>
+                        {value.toLocaleString('en')} tokens
+                      </option>
+                    ))}
+                </select>
+              </Row>
+              <ShorteningSettings settings={settings} save={save} />
+              <Row
+                title="Free the memory of a model that isn't used"
+                hint="The model loads again when you send a message, which takes a moment."
+              >
+                <select
+                  className="field"
+                  value={settings.unload_after ?? ''}
+                  onChange={(event) =>
+                    void save({ unload_after: event.target.value ? Number(event.target.value) : null })
+                  }
+                >
+                  {[5, 15, 30, 60, 120].map((minutes) => (
+                    <option key={minutes} value={minutes}>
+                      After {minutes < 60 ? `${minutes} minutes` : minutes === 60 ? '1 hour' : '2 hours'}
                     </option>
                   ))}
-              </select>
-            </Row>
-            <ShorteningSettings settings={settings} save={save} />
-            <Row
-              title="Free the memory of a model that isn't used"
-              hint="The model loads again when you send a message, which takes a moment."
-            >
-              <select
-                className="field"
-                value={settings.unload_after ?? ''}
-                onChange={(event) =>
-                  void save({ unload_after: event.target.value ? Number(event.target.value) : null })
-                }
+                  <option value="">Never, keep it loaded</option>
+                </select>
+              </Row>
+            </Section>
+            <Section title="Models folder" icon={FolderOpen}>
+              <Row
+                title="Where models are kept"
+                hint="Pick a drive with plenty of space. An LM Studio models folder works too. Leave it empty for the default."
               >
-                {[5, 15, 30, 60, 120].map((minutes) => (
-                  <option key={minutes} value={minutes}>
-                    After {minutes < 60 ? `${minutes} minutes` : minutes === 60 ? '1 hour' : '2 hours'}
-                  </option>
-                ))}
-                <option value="">Never, keep it loaded</option>
-              </select>
-            </Row>
-            <Row
-              title="Models folder"
-              hint="Pick a drive with plenty of space. An LM Studio models folder works too. Leave it empty for the default."
-            >
-              <input
-                key={settings.models_dir ?? ''}
-                className="field"
-                defaultValue={settings.models_dir ?? ''}
-                placeholder={settings.models_path}
-                onBlur={(event) =>
-                  event.target.value !== (settings.models_dir ?? '') &&
-                  void save({ models_dir: event.target.value || null })
-                }
-              />
-            </Row>
+                <input
+                  key={settings.models_dir ?? ''}
+                  className="field"
+                  defaultValue={settings.models_dir ?? ''}
+                  placeholder={settings.models_path}
+                  onBlur={(event) =>
+                    event.target.value !== (settings.models_dir ?? '') &&
+                    void save({ models_dir: event.target.value || null })
+                  }
+                />
+              </Row>
+            </Section>
           </>
         )}
 
         {settings && (
-          <section className="space-y-2">
-            <label className="flex items-center gap-2.5 text-sm font-medium">
+          <Section title="Other apps" icon={AppWindow}>
+            <label className="flex items-center justify-between gap-6 text-sm font-medium">
+              Let other apps use your models
               <input
                 type="checkbox"
-                className="size-4 accent-accent"
+                className="switch"
                 checked={settings.other_apps}
                 onChange={(event) => void save({ other_apps: event.target.checked })}
               />
-              Let other apps use your models
             </label>
-            <p className="text-xs text-muted">
+            <p className="-mt-4 text-xs text-muted">
               For programs on this PC that work with OpenAI's API, such as code editors. Other PCs
               and websites can't use it. Congenial Doodle has to be open.
             </p>
@@ -184,11 +205,10 @@ export function SettingsPage() {
                 </span>
               </p>
             )}
-          </section>
+          </Section>
         )}
 
-        <section className="space-y-2">
-          <h2 className="text-sm font-medium">Engine</h2>
+        <Section title="Engine" icon={Cog}>
           <p className="text-sm text-muted">
             {engine?.installed
               ? `llama.cpp ${engine.version}, using ${engine.backend}.`
@@ -208,8 +228,27 @@ export function SettingsPage() {
                 ? 'Update engine'
                 : 'Set up now'}
           </button>
-        </section>
-        <PcCheck />
+          <PcCheck />
+        </Section>
+
+        <Section title="Keyboard" icon={Keyboard}>
+          <dl className="grid grid-cols-[1fr_auto] items-center gap-y-2.5 text-sm">
+            {SHORTCUTS.map(([keys, what]) => (
+              <div key={keys} className="col-span-2 grid grid-cols-subgrid">
+                <dt className="order-2">
+                  <kbd className="rounded-md border bg-panel px-1.5 py-0.5 font-sans text-xs text-muted">{keys}</kbd>
+                </dt>
+                <dd>{what}</dd>
+              </div>
+            ))}
+          </dl>
+        </Section>
+        <p className="text-center text-xs text-muted">
+          Made with open source software.{' '}
+          <a className="underline hover:text-text" href="/licenses.txt" target="_blank" rel="noreferrer">
+            Licenses
+          </a>
+        </p>
       </div>
     </div>
   );

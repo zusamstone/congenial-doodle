@@ -1,39 +1,7 @@
 @import 'tailwindcss';
-@import 'highlight.js/styles/github-dark-dimmed.css';
+@import './themes.css';
 
 @custom-variant dark (&:where(.dark, .dark *));
-
-:root {
-  --bg: #faf9f7;
-  --panel: #f1efeb;
-  --raised: #ffffff;
-  --hover: #e7e4de;
-  --line: #dedad2;
-  --text: #21201d;
-  --muted: #6b675f;
-  --accent: #b4552f;
-  --on-accent: #ffffff;
-  --good: #1f7a4a;
-  --warn: #94610a;
-  --bad: #b3352b;
-  color-scheme: light;
-}
-
-.dark {
-  --bg: #232220;
-  --panel: #1b1a19;
-  --raised: #2e2d2a;
-  --hover: #383633;
-  --line: #403e3a;
-  --text: #eeece7;
-  --muted: #a8a399;
-  --accent: #e0835c;
-  --on-accent: #1f1512;
-  --good: #6fcb98;
-  --warn: #e0b355;
-  --bad: #f0897e;
-  color-scheme: dark;
-}
 
 @theme inline {
   --color-bg: var(--bg);
@@ -48,7 +16,31 @@
   --color-good: var(--good);
   --color-warn: var(--warn);
   --color-bad: var(--bad);
+  --color-bubble: var(--bubble);
   --font-sans: 'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  --font-serif: 'Sitka Text', Charter, Georgia, 'Times New Roman', serif;
+  --font-mono: 'Cascadia Code', Consolas, ui-monospace, Menlo, monospace;
+
+  --animate-appear: appear 0.18s ease-out;
+  --animate-wave: wave 0.5s ease-in-out 0.4s 4 alternate;
+  --animate-bob: bob 1.4s ease-in-out infinite;
+
+  @keyframes appear {
+    from {
+      opacity: 0;
+      transform: translateY(4px);
+    }
+  }
+  @keyframes wave {
+    to {
+      rotate: -16deg;
+    }
+  }
+  @keyframes bob {
+    50% {
+      translate: 0 -8%;
+    }
+  }
 }
 
 @layer base {
@@ -61,8 +53,22 @@
     font-family: var(--font-sans);
   }
   button:not(:disabled),
-  select {
+  select,
+  summary {
     cursor: pointer;
+  }
+  ::selection {
+    background: color-mix(in srgb, var(--accent) 30%, transparent);
+  }
+  ::placeholder {
+    color: var(--muted);
+    opacity: 1;
+  }
+  * {
+    scrollbar-color: var(--line) transparent;
+  }
+  dialog[open] {
+    @apply animate-appear;
   }
   :focus-visible {
     outline: 2px solid var(--accent);
@@ -87,12 +93,88 @@
 }
 
 @utility field {
-  @apply w-full rounded-lg border bg-raised px-3 py-2 text-sm;
+  @apply w-full rounded-lg border bg-raised px-3 py-2 text-sm transition-colors enabled:hover:border-muted;
+}
+
+/* An area of its own, such as a group of settings. */
+@utility card {
+  @apply rounded-2xl border bg-raised;
+}
+
+@utility menu {
+  @apply animate-appear rounded-xl border bg-raised p-1.5 shadow-lg;
+}
+
+/* A checkbox that turns something on or off at once. */
+@utility switch {
+  @apply relative h-5 w-9 shrink-0 cursor-pointer appearance-none rounded-full border border-muted bg-hover transition-colors;
+  &::before {
+    @apply absolute top-1/2 left-0.5 size-3.5 -translate-y-1/2 rounded-full bg-muted transition-[left] content-[''];
+  }
+  &:checked {
+    @apply border-accent bg-accent;
+  }
+  &:checked::before {
+    @apply left-[calc(100%-1rem)] bg-on-accent;
+  }
+  @media (forced-colors: active) {
+    appearance: auto;
+    &::before {
+      content: none;
+    }
+  }
 }
 
 @layer components {
+  /* Lists that open in the app's own colors. Older browsers show their usual ones. */
+  @supports (appearance: base-select) {
+    select,
+    select::picker(select) {
+      appearance: base-select;
+    }
+    select {
+      @apply items-center;
+    }
+    select::picker-icon {
+      content: '';
+      width: 0.5rem;
+      height: 0.5rem;
+      margin: 0 0.25rem 0.25rem auto;
+      border: solid var(--muted);
+      border-width: 0 1.5px 1.5px 0;
+      rotate: 45deg;
+    }
+    select::picker(select) {
+      @apply rounded-xl border border-line bg-raised p-1 text-text shadow-lg;
+      margin-block: 0.25rem;
+    }
+    option {
+      @apply rounded-lg px-2 py-1.5;
+    }
+    option:is(:hover, :focus-visible):not(:disabled) {
+      @apply bg-hover;
+      outline: none;
+    }
+    option::checkmark {
+      color: var(--accent);
+    }
+  }
+
+  /* The size and font that a person chose for reading. */
+  .reading {
+    font-size: var(--reading-size, 1rem);
+    line-height: 1.75;
+  }
+  [data-font='serif'] .reading {
+    font-family: var(--font-serif);
+  }
+
+  [data-scheme='contrast'] .bubble {
+    border: 1px solid var(--line);
+  }
+
   .markdown {
-    @apply leading-7 break-words;
+    @apply break-words;
   }
   .markdown > * + * {
     @apply mt-4;
@@ -101,10 +183,10 @@
     @apply mt-6 font-semibold;
   }
   .markdown h1 {
-    @apply text-xl;
+    @apply text-[1.375em] leading-snug;
   }
   .markdown h2 {
-    @apply text-lg;
+    @apply text-[1.2em] leading-snug;
   }
   .markdown ul {
     @apply list-disc space-y-1 pl-6;
@@ -116,30 +198,91 @@
     @apply text-accent underline;
   }
   .markdown blockquote {
-    @apply border-l-2 pl-4 text-muted;
+    @apply border-l-2 border-accent/50 pl-4 text-muted;
   }
   .markdown :not(pre) > code {
     @apply rounded bg-hover px-1 py-0.5 font-mono text-[0.875em];
   }
   .markdown pre code {
-    @apply block overflow-x-auto p-4 font-mono text-[0.8125rem] leading-6;
+    @apply block overflow-x-auto px-4 pt-1 pb-4 font-mono text-[0.84em] leading-6;
   }
   .markdown .katex-display {
     @apply overflow-x-auto overflow-y-hidden py-1;
   }
   .markdown table {
-    @apply block w-full overflow-x-auto border-collapse text-sm;
+    @apply block w-full overflow-x-auto border-collapse text-[0.9em];
   }
   .markdown :is(th, td) {
-    @apply border px-3 py-1.5 text-left;
+    @apply border-b px-3 py-2 text-left;
+  }
+  .markdown th {
+    @apply font-semibold;
+  }
+
+  .hljs-comment,
+  .hljs-quote,
+  .hljs-meta {
+    color: var(--code-comment);
+  }
+  .hljs-keyword,
+  .hljs-selector-tag,
+  .hljs-literal,
+  .hljs-operator,
+  .hljs-doctag {
+    color: var(--code-keyword);
+  }
+  .hljs-string,
+  .hljs-regexp,
+  .hljs-addition,
+  .hljs-symbol,
+  .hljs-bullet {
+    color: var(--code-string);
+  }
+  .hljs-number,
+  .hljs-attr,
+  .hljs-attribute,
+  .hljs-variable,
+  .hljs-template-variable,
+  .hljs-deletion {
+    color: var(--code-number);
+  }
+  .hljs-title,
+  .hljs-section,
+  .hljs-name,
+  .hljs-selector-id,
+  .hljs-selector-class {
+    color: var(--code-title);
+  }
+  .hljs-type,
+  .hljs-built_in,
+  .hljs-params .hljs-type {
+    color: var(--code-type);
+  }
+  .hljs-emphasis {
+    font-style: italic;
+  }
+  .hljs-strong {
+    font-weight: 600;
   }
 }
 
+/* The contrast themes of Windows replace all colors, so what is chosen needs an outline. */
+@media (forced-colors: active) {
+  label:has(> input[type='radio']:checked) {
+    outline: 3px solid Highlight;
+  }
+}
+
+/* Windows can ask for less motion, and so can the setting. */
 @media (prefers-reduced-motion: reduce) {
   *,
   ::before,
   ::after {
-    animation-duration: 0.01ms !important;
-    transition-duration: 0.01ms !important;
+    animation: none !important;
+    transition: none !important;
   }
+}
+[data-motion='less'] :is(*, ::before, ::after) {
+  animation: none !important;
+  transition: none !important;
 }
