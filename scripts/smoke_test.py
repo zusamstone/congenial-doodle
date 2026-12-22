@@ -50,6 +50,12 @@ def check_window(app: subprocess.Popen[bytes]) -> None:
     ctypes.windll.user32.SetForegroundWindow(find_window())
     time.sleep(5)
     ImageGrab.grab().save(ROOT / "window.png")
+    import base64
+    import io
+
+    small = io.BytesIO()
+    ImageGrab.grab().convert("RGB").resize((800, 600)).save(small, "JPEG", quality=45)
+    print("TEMP-SHOT", base64.b64encode(small.getvalue()).decode())
 
 
 def check_closing(app: subprocess.Popen[bytes]) -> None:

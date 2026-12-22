@@ -29,6 +29,29 @@ interface Results extends Page {
 
 const EMPTY: Results = { key: '', models: [], next_cursor: null, error: null };
 const MIN_VISIBLE = 12;
+const MAX_PAGES = 4;
+const fits = (model: HubModel) => model.fit !== 'too_big';
+
+/**
+ * Read on from a page until there are enough models to show. Popular models are often
+ * too big, so with the filter on, one page can add very little.
+ */
+async function readPages(
+  search: Record<string, string>,
+  start: Page,
+  enough: (models: HubModel[]) => boolean,
+  signal?: AbortSignal,
+): Promise<Page> {
+  let { models, next_cursor } = start;
+  for (let page = 0; next_cursor && page < MAX_PAGES && !enough(models); page++) {
+    const query = new URLSearchParams({ ...search, cursor: next_cursor });
+    const next: Page = await api.get<Page>(`/hub/search?${query}`, signal);
+    const known = new Set(models.map((m) => m.id));
+    models = [...models, ...next.models.filter((m) => !known.has(m.id))];
+    next_cursor = next.next_cursor;
+  }
+  return { models, next_cursor };
+}
 
 function Row({ model, sort, selected, onSelect }: {
   model: HubModel;
@@ -116,6 +139,9 @@ export function DiscoverPage() {
     const controller = new AbortController();
     api
       .get<Page>(`/hub/search?${new URLSearchParams({ q: query, sort })}`, controller.signal)
+      .then((page) =>
+        readPages({ q: query, sort }, page, (m) => m.filter(fits).length >= MIN_VISIBLE, controller.signal),
+      )
       .then((page) => setResults({ ...page, key, error: null }))
       .catch((caught) => {
         if (!controller.signal.aborted) setResults({ ...EMPTY, key, error: errorText(caught) });
@@ -124,24 +150,16 @@ export function DiscoverPage() {
   }, [query, sort, key]);
 
   const loading = results.key !== key;
-  const visible = onlyFitting ? results.models.filter((m) => m.fit !== 'too_big') : results.models;
+  const visible = onlyFitting ? results.models.filter(fits) : results.models;
   const hidden = results.models.length - visible.length;
 
   const loadMore = async () => {
     setLoadingMore(true);
     try {
-      let { models, next_cursor } = results;
+      const count = (models: HubModel[]) => (onlyFitting ? models.filter(fits) : models).length;
       const target = visible.length + MIN_VISIBLE;
-      // With the filter on, one page can add very little, so read a few.
-      for (let page = 0; next_cursor && page < 4; page++) {
-        const search = new URLSearchParams({ q: query, sort, cursor: next_cursor });
-        const next: Page = await api.get<Page>(`/hub/search?${search}`);
-        const known = new Set(models.map((m) => m.id));
-        models = [...models, ...next.models.filter((m) => !known.has(m.id))];
-        next_cursor = next.next_cursor;
-        if (!onlyFitting || models.filter((m) => m.fit !== 'too_big').length >= target) break;
-      }
-      const page = { key, models, next_cursor, error: null };
+      const more = await readPages({ q: query, sort }, results, (m) => count(m) >= target);
+      const page = { ...more, key, error: null };
       setResults((current) => (current.key === key ? page : current));
     } catch (caught) {
       setResults((current) => ({ ...current, error: errorText(caught) }));

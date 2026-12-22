@@ -42,7 +42,8 @@ def measured_memory(log: str) -> Dict[str, int]:
     for device, size in _BUFFER.findall(log):
         place = "ram" if device.startswith("CPU") or device.endswith("_Host") else "gpu"
         memory[place] += int(float(size) * _MIB)
-    if layers := _LAYERS.search(log):
+    # Builds without graphics support also claim to have moved every layer.
+    if memory["gpu"] and (layers := _LAYERS.search(log)):
         memory["gpu_layers"], memory["layers"] = int(layers.group(1)), int(layers.group(2))
     return memory
 

@@ -21,3 +21,8 @@ def test_reads_the_memory_the_engine_took() -> None:
         "gpu": int(5263.5 * mib), "ram": int(3700.5 * mib), "gpu_layers": 19, "layers": 65,
     }
     assert measured_memory("")["gpu"] == 0
+
+
+def test_a_build_without_graphics_support_moves_no_layers() -> None:
+    log = "offloaded 31/31 layers to GPU\n   CPU_Mapped model buffer size =  100.00 MiB"
+    assert measured_memory(log)["gpu_layers"] == 0
