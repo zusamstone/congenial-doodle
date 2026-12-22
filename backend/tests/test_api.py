@@ -421,3 +421,17 @@ def test_copies_a_chat_up_to_a_message(client: TestClient) -> None:
     whole = client.post(f"/api/chat/{chat}/copy", json={}).json()
     assert len(client.get(f"/api/chat/{whole['id']}/messages").json()) == 4
     assert len(client.get(f"/api/chat/{chat}/messages").json()) == 4
+
+
+def test_adds_a_model_file(client: TestClient) -> None:
+    where = {"name": "Mine-1B-Q4_0.gguf", "model": "Mine-1B-Q4_0.gguf"}
+    folder = get_models_dir() / "added"
+    assert client.post("/api/models/add", params=where, content=b"MZ").status_code == 422
+    assert not (folder / "Mine-1B-Q4_0").exists()
+    model = client.post("/api/models/add", params=where, content=b"GGUF" + b"x" * 99).json()["id"]
+    try:
+        assert model in [one["id"] for one in client.get("/api/models/").json()]
+        assert client.post("/api/models/add", params=where, content=b"GGUF").status_code == 409
+        assert [file.name for file in (folder / "Mine-1B-Q4_0").iterdir()] == [where["name"]]
+    finally:
+        client.delete(f"/api/models/{model}")

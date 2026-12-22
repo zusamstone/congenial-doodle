@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { SlidersHorizontal, Trash2 } from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
+import { AddModel } from '@/components/AddModel';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { Downloads } from '@/components/Downloads';
 import { FitBadge } from '@/components/FitBadge';
@@ -42,6 +43,7 @@ export function LibraryPage() {
           {total > 0 && <span className="text-sm text-muted">{formatSize(total)} on disk</span>}
         </div>
         <Downloads />
+        <AddModel onAdded={refreshModels} />
         {error && (
           <p role="alert" className="text-sm text-bad">
             {error}

@@ -1,10 +1,11 @@
 """Routes for the models on this PC."""
 import asyncio
+import shutil
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import psutil
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -210,6 +211,46 @@ async def unload_model(services: Services = Depends(get_services)) -> Dict[str, 
     """Unload the model and free its memory."""
     await services.engine.unload()
     return services.engine.state()
+
+
+@router.post("/add", status_code=201)
+async def add_model_file(
+    name: str, model: str, request: Request, db: AsyncSession = Depends(get_db)
+) -> Dict[str, str]:
+    """Copy a .gguf file, sent as the request's body, into the models folder."""
+    root = (await load_settings(db)).models_path()
+    try:
+        target = library.place_for(root, name, model)
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    if target.exists():
+        raise HTTPException(409, f"{target.name} is in your models already.")
+    part = target.with_name(target.name + ".part")
+    size = int(request.headers.get("content-length") or 0)
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        free = shutil.disk_usage(target.parent).free
+        if size > free - fit.GIB:
+            raise HTTPException(
+                409, f"Not enough disk space: this needs {_gb(size)} and {_gb(free)} is free."
+            )
+        with await asyncio.to_thread(part.open, "wb") as file:
+            async for chunk in request.stream():
+                if file.tell() == 0 and chunk and not chunk.startswith(b"GGUF"):
+                    raise HTTPException(422, f"{target.name} isn't a model file.")
+                await asyncio.to_thread(file.write, chunk)
+            written = file.tell()
+        if written == 0 or (size and written != size):
+            raise HTTPException(422, f"{target.name} arrived incomplete. Try again.")
+        await asyncio.to_thread(part.replace, target)
+    except OSError as error:
+        raise HTTPException(409, f"Couldn't store the file: {error.strerror}") from error
+    finally:
+        # Also when the person cancels, which ends the stream with an error.
+        part.unlink(missing_ok=True)
+        if target.parent.is_dir() and not any(target.parent.iterdir()):
+            target.parent.rmdir()
+    return {"id": target.relative_to(root).as_posix()}
 
 
 @router.delete("/{model_id:path}", status_code=204)

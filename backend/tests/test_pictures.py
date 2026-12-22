@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import pytest
+
 import library
 from hub.client import find_projector
 from utils.hardware_detection import HardwareInfo
@@ -26,3 +28,14 @@ def test_a_picture_file_belongs_to_the_models_beside_it(
     assert (folder / "mmproj-F16.gguf").exists()
     library.delete(tmp_path, folder / "b-Q8_0.gguf")
     assert not folder.exists()
+
+
+@pytest.mark.parametrize("name", ["a.exe", "..", 'a".gguf', ".gguf"])
+def test_refuses_bad_names(tmp_path: Path, name: str) -> None:
+    with pytest.raises(ValueError, match="gguf|name"):
+        library.place_for(tmp_path, name, name)
+
+
+def test_added_files_stay_in_the_models_folder(tmp_path: Path) -> None:
+    added = library.place_for(tmp_path, "..\\..\\a-00002-of-00002.gguf", "a-00001-of-00002.gguf")
+    assert added == tmp_path / "added" / "a" / "a-00002-of-00002.gguf"

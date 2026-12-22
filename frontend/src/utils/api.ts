@@ -64,6 +64,29 @@ export async function readFile(file: File): Promise<AttachedFile> {
   return (await response.json()) as AttachedFile;
 }
 
+/** Copy a model file into the models folder. `model` is the model it is part of. */
+export function addModelFile(
+  file: File,
+  model: string,
+  onProgress: (sent: number) => void,
+  signal: AbortSignal,
+): Promise<void> {
+  // Unlike fetch, this says how far it is, which matters for a file of many gigabytes.
+  return new Promise((resolve, reject) => {
+    const request = new XMLHttpRequest();
+    request.open('POST', `/api/models/add?${new URLSearchParams({ name: file.name, model })}`);
+    request.upload.onprogress = (event) => onProgress(event.loaded);
+    request.onload = () => {
+      if (request.status < 300) return resolve();
+      void failure(new Response(request.responseText, { status: request.status })).then(reject);
+    };
+    request.onerror = () => reject(new Error(`${file.name} couldn't be added.`));
+    request.onabort = () => resolve();
+    signal.addEventListener('abort', () => request.abort());
+    request.send(file);
+  });
+}
+
 /** Split a stream of bytes into one parsed event per line. */
 export async function* readEvents(body: ReadableStream<Uint8Array>): AsyncGenerator<ReplyEvent> {
   const reader = body.getReader();

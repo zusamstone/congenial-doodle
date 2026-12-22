@@ -6,13 +6,14 @@ author/repository/file.gguf, is the one LM Studio uses, so pointing the app at a
 LM Studio models folder works.
 """
 import re
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any, Dict, List, Optional, Tuple
 
 from hub import fit, gguf
 from utils.hardware_detection import HardwareInfo
 
 _PART = re.compile(r"-(\d{5})-of-(\d{5})\.gguf$", re.IGNORECASE)
+_FORBIDDEN = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 _NOT_A_MODEL = re.compile(r"mmproj|imatrix|^mtp-|-draft", re.IGNORECASE)
 
 
@@ -99,6 +100,20 @@ def resolve(root: Path, model_id: str) -> Optional[Path]:
     if path.suffix.lower() != ".gguf" or not path.is_relative_to(root.resolve()):
         return None
     return path if path.is_file() else None
+
+
+def place_for(root: Path, name: str, model: str) -> Path:
+    """
+    Where to put a file that the person adds. `model` is the name of the model it is part
+    of, because the parts of one model share a folder. Raises ValueError for a bad name.
+    """
+    folder = _PART.sub("", PureWindowsPath(model).name).removesuffix(".gguf")
+    name = PureWindowsPath(name).name
+    if not name.lower().endswith(".gguf") or _FORBIDDEN.search(name + folder):
+        raise ValueError("Only .gguf files can be added.")
+    if not folder.strip(". "):
+        raise ValueError("This file needs a name.")
+    return root / "added" / folder.strip(". ") / name
 
 
 def delete(root: Path, path: Path) -> None:
