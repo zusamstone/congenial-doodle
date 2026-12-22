@@ -47,7 +47,7 @@ class Settings(BaseSettings):
     
     # Application
     APP_NAME: str = "Congenial Doodle"
-    VERSION: str = "0.4.0"
+    VERSION: str = "0.4.1"
     DEBUG: bool = False
     
     # Server
