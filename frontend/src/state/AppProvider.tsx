@@ -19,6 +19,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [live, setLive] = useState<LiveReply | null>(null);
   const [warning, setWarning] = useState<{ text: string; answer: (load: boolean) => void } | null>(null);
   const abort = useRef<AbortController | null>(null);
+  const engineKind = useRef<string | null>(null);
 
   const refreshModels = useCallback(
     async () => setModels(await api.get<LocalModel[]>('/models/')),
@@ -63,6 +64,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
         if (cancelled) return;
         setEngine(state);
         setOffline(false);
+        // An engine that uses the graphics card differently changes which models fit.
+        const kind = `${state.backend} ${state.problem}`;
+        if (engineKind.current !== null && engineKind.current !== kind) {
+          refreshModels().catch(() => undefined);
+          refreshHardware().catch(() => undefined);
+        }
+        engineKind.current = kind;
       } catch {
         if (!cancelled) setOffline(true);
       }
@@ -73,7 +81,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [busy]);
+  }, [busy, refreshModels, refreshHardware]);
 
   const downloading = downloads.some(isActive);
   useEffect(() => {

@@ -88,6 +88,12 @@ export function ModelPicker() {
                 `, with ${engine.memory.gpu_layers} of ${engine.memory.layers} layers on the graphics card`}
             </p>
           )}
+          {engine?.status === 'ready' && engine.unused_gpu && (
+            <p className="px-3 pt-1 text-xs text-warn">
+              This model runs on your processor, not on your graphics card, so replies are slower.{' '}
+              {engine.problem}
+            </p>
+          )}
           <div className="mt-1 flex items-center justify-between border-t px-1 pt-1.5">
             <Link className="btn text-accent hover:bg-hover" to="/discover" onClick={() => setOpen(false)}>
               Find models

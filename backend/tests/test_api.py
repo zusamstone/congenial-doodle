@@ -26,6 +26,7 @@ class FakeEngine:
         self.requests: list[list[dict[str, str]]] = []
         self.max_messages = 100
         self.fail = False
+        self.unusable = self.unusable_after_check = False
 
     def state(self) -> dict[str, Any]:
         return {"status": self.status, "model": self.model}
@@ -46,6 +47,12 @@ class FakeEngine:
 
     async def load(self, model: str, _path: Any, _hardware: Any, *settings: Any) -> None:
         self.model, self.loaded_with = model, settings
+
+    async def prepare(self, _hardware: Any) -> None:
+        self.unusable = self.unusable_after_check
+
+    def gpu_unusable(self) -> bool:
+        return self.unusable
 
     def has_loaded(self, *_: Any) -> bool:
         return False
@@ -260,3 +267,29 @@ def test_each_model_keeps_its_own_settings(
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_bytes(header(arch="llama", **LLAMA))
     assert client.get("/api/models/settings", **where).json()["chosen"]["context"] is None
+
+
+def test_estimates_follow_an_engine_that_cannot_use_the_card(
+    client: TestClient, engine: FakeEngine, monkeypatch: pytest.MonkeyPatch, laptop: HardwareInfo
+) -> None:
+    model = "acme/unusable/unusable-8B-Q4_K_M.gguf"
+    file = get_models_dir() / model
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_bytes(header(arch="llama", **LLAMA))
+    monkeypatch.setattr("library.size_of", lambda _path: int(4.9e9))
+    monkeypatch.setattr("services.get_hardware_info", lambda: laptop)
+    monkeypatch.setattr("api.routes.models.memory_available", lambda: 2**30)
+
+    def fits() -> str:
+        return next(m["fit"] for m in client.get("/api/models/").json() if m["id"] == model)
+
+    assert fits() == fit.GPU
+    # The first load finds out, and then checks system memory instead.
+    engine.unusable_after_check = True
+    refused = client.post("/api/models/load", json={"model": model})
+    assert refused.status_code == 409 and "system memory" in refused.json()["detail"]
+    assert fits() == fit.CPU
+    hardware = client.get("/api/system/hardware").json()
+    assert hardware["gpus"] and hardware["gpu_unusable"]
+    assert hardware["guidance"]["gpu_params"] == 0
+    file.unlink()

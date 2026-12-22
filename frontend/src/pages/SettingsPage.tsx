@@ -142,6 +142,13 @@ export function SettingsPage() {
               ? `llama.cpp ${engine.version}, using ${engine.backend}.`
               : 'llama.cpp gets set up the first time you load a model.'}
           </p>
+          {engine?.problem && (
+            <p className="text-sm text-warn">
+              {engine.backend !== 'CUDA' &&
+                `The usual engine for your graphics card didn't work, so the app uses ${engine.backend}. `}
+              {engine.problem} Choose Update engine to try again.
+            </p>
+          )}
           <button className="btn-plain" disabled={busy} onClick={() => installEngine().catch(() => undefined)}>
             {engine?.status === 'installing'
               ? 'Setting up'

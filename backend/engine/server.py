@@ -1,7 +1,6 @@
 """Starts llama.cpp's server with a model and streams chat replies from it."""
 import asyncio
 import json
-import os
 import re
 import secrets
 import socket
@@ -71,6 +70,7 @@ class Engine:
         self.gpu_layers: Optional[int] = None  # None when llama.cpp decides
         self.error: Optional[str] = None
         self.memory: Optional[Dict[str, int]] = None
+        self.unused_gpu = False  # Whether the model runs beside a card it should be on
         self.received = 0
         self.total = 0
         self._process: Optional["subprocess.Popen[bytes]"] = None
@@ -94,6 +94,8 @@ class Engine:
             "installed": bool(installed),
             "version": installed["version"] if installed else None,
             "backend": installed["backend"] if installed else None,
+            "unused_gpu": self.unused_gpu,
+            "problem": installed.get("problem") if installed else None,
         }
 
     def has_loaded(self, model_id: str, context: int, gpu_layers: Optional[int]) -> bool:
@@ -115,6 +117,7 @@ class Engine:
     def _fail(self, message: str) -> None:
         self.status, self.error, self.model, self.context = "error", message, None, None
         self.memory = self.gpu_layers = None
+        self.unused_gpu = False
 
     def _on_progress(self, received: int, total: int) -> None:
         self.received, self.total = received, total
@@ -125,6 +128,38 @@ class Engine:
             await self._stop()
             await self._install(hardware)
             self.status = "idle"
+
+    def gpu_unusable(self) -> bool:
+        """Whether the installed engine turned out not to work with the graphics card."""
+        installed = runtime.installed()
+        return installed is not None and installed.get("devices") == []
+
+    async def prepare(self, hardware: HardwareInfo) -> None:
+        """
+        Make sure there is an engine, and that it can use the graphics card if there is
+        one. Models then run where the app says they do.
+        """
+        async with self._lock:
+            await self._prepare(hardware)
+
+    async def _prepare(self, hardware: HardwareInfo) -> None:
+        installed = runtime.installed()
+        if installed is None:
+            await self._stop()
+            await self._install(hardware)
+            self.status = "idle"
+        elif hardware.gpus and "devices" not in installed:
+            await self._stop()
+            self.status = "loading"
+            if not await asyncio.to_thread(runtime.check, hardware):
+                logger.warning("The {} engine can't use the graphics card", installed["backend"])
+                try:
+                    # Again from the start, because the download itself may be at fault.
+                    await self._install(hardware)
+                except EngineError as error:
+                    # The old one still works, on the processor.
+                    logger.warning("Kept the old engine: {}", error)
+            self.status, self.error = "idle", None
 
     async def _install(self, hardware: HardwareInfo) -> None:
         self.status, self.error, self.received, self.total = "installing", None, 0, 0
@@ -150,8 +185,7 @@ class Engine:
             if self.has_loaded(model_id, context, gpu_layers):
                 return
             await self._stop()
-            if runtime.installed() is None:
-                await self._install(hardware)
+            await self._prepare(hardware)
             self.status, self.error = "loading", None
             self.model, self.context, self.gpu_layers = model_id, context, gpu_layers
             try:
@@ -164,6 +198,8 @@ class Engine:
                 await self._stop()
                 raise
             self.status = "ready"
+            on_gpu = self.memory is not None and self.memory["gpu"] > 0
+            self.unused_gpu = bool(hardware.gpus) and gpu_layers != 0 and not on_gpu
             logger.info("Loaded {}", model_id)
 
     async def unload(self) -> None:
@@ -198,7 +234,7 @@ class Engine:
         log_path = get_logs_dir() / "llama-server.log"
         log_path.parent.mkdir(parents=True, exist_ok=True)
         try:
-            with log_path.open("wb") as log:
+            with log_path.open("wb") as log, runtime.outside_the_app() as environment:
                 # Not asyncio's version: on Windows that needs a specific event loop.
                 self._process = subprocess.Popen(  # noqa: ASYNC220
                     command,
@@ -206,7 +242,7 @@ class Engine:
                     stdout=log,
                     stderr=subprocess.STDOUT,
                     cwd=Path(installed["server"]).parent,
-                    env={**os.environ, "LLAMA_API_KEY": self._key},
+                    env={**environment, "LLAMA_API_KEY": self._key},
                     # Without this, a console window opens next to the app on Windows.
                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 )
@@ -243,6 +279,7 @@ class Engine:
         (get_engine_dir() / "server.pid").unlink(missing_ok=True)
         self.status, self.model, self.context, self.error = "idle", None, None, None
         self.memory = self.gpu_layers = None
+        self.unused_gpu = False
 
     async def chat(
         self, messages: List[Dict[str, str]], sampling: Dict[str, Any]

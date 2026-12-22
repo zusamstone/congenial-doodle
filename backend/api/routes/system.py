@@ -21,7 +21,12 @@ async def hardware(
     """The PC's hardware, and the model sizes that suit it."""
     info = await services.hardware(refresh=True)
     context = (await load_settings(db)).context
-    return {**info.to_dict(), "guidance": fit.guidance(info, context)}
+    usable = await services.usable_hardware()
+    return {
+        **info.to_dict(),
+        "gpu_unusable": services.engine.gpu_unusable(),
+        "guidance": fit.guidance(usable, context),
+    }
 
 
 @router.get("/engine")

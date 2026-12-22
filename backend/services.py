@@ -1,5 +1,6 @@
 """The app's long-lived parts, shared by the API routes."""
 import asyncio
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -112,6 +113,11 @@ class Services:
         if self._hardware is None or (refresh and idle and self._hardware.done()):
             self._hardware = asyncio.create_task(asyncio.to_thread(get_hardware_info))
         return await asyncio.shield(self._hardware)
+
+    async def usable_hardware(self) -> HardwareInfo:
+        """The hardware that models can really run on, for every estimate of what fits."""
+        hardware = await self.hardware()
+        return replace(hardware, gpus=[]) if self.engine.gpu_unusable() else hardware
 
     async def shutdown(self) -> None:
         await self.downloads.shutdown()

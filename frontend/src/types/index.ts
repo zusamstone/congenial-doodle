@@ -66,6 +66,10 @@ export interface EngineState {
   installed: boolean;
   version: string | null;
   backend: string | null;
+  /** Whether the model runs on the processor although this PC has a graphics card. */
+  unused_gpu?: boolean;
+  /** Why the best engine for this PC can't use its graphics card. */
+  problem?: string | null;
 }
 
 export interface Gpu {
@@ -82,6 +86,8 @@ export interface Hardware {
   unified_memory: boolean;
   vram_total: number;
   gpus: Gpu[];
+  /** Whether the installed engine turned out not to work with the graphics card. */
+  gpu_unusable?: boolean;
   guidance: { gpu_params: number; gpu_size: number; max_params: number; max_size: number };
 }
 

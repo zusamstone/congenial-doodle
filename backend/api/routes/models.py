@@ -81,11 +81,19 @@ async def _estimate(
         raise HTTPException(404, "Part of this model is missing. Download it again.") from error
     shape = await asyncio.to_thread(gguf.shape_of_file, path)
     estimate = library.estimate(
-        path, size, await services.hardware(), context, gpu_layers, shape
+        path, size, await services.usable_hardware(), context, gpu_layers, shape
     )
     # The model that is loaded now makes room first.
     free = memory_available() + services.engine.ram_in_use()
     return estimate, memory_warning(estimate, free), shape
+
+
+async def _refuse_if_too_big(
+    services: Services, path: Path, context: int, gpu_layers: Optional[int]
+) -> None:
+    _, warning, _ = await _estimate(services, path, context, gpu_layers)
+    if warning:
+        raise HTTPException(409, warning)
 
 
 async def _describe(
@@ -97,7 +105,7 @@ async def _describe(
     estimate, warning, shape = await _estimate(
         services, path, chosen.context or settings.context, chosen.gpu_layers
     )
-    hardware = await services.hardware()
+    hardware = await services.usable_hardware()
     return {
         "chosen": chosen.model_dump(),
         "defaults": {"context": settings.context, "temperature": settings.temperature},
@@ -154,7 +162,7 @@ async def list_models(
         for model, own in (await all_model_settings(db)).items()
     }
     return await asyncio.to_thread(
-        library.list_models, settings.models_path(), await services.hardware(),
+        library.list_models, settings.models_path(), await services.usable_hardware(),
         settings.context, chosen,
     )
 
@@ -174,11 +182,14 @@ async def load_model(
     chosen = await load_model_settings(db, request.model)
     context = request.context or chosen.context or settings.context
     wanted = (request.model, context, chosen.gpu_layers)
-    if not request.force and not services.engine.has_loaded(*wanted):
-        _, warning, _ = await _estimate(services, path, context, chosen.gpu_layers)
-        if warning:
-            raise HTTPException(409, warning)
     try:
+        if not request.force and not services.engine.has_loaded(*wanted):
+            await _refuse_if_too_big(services, path, context, chosen.gpu_layers)
+            before = services.engine.gpu_unusable()
+            await services.engine.prepare(await services.hardware())
+            if services.engine.gpu_unusable() != before:
+                # The model runs somewhere else than the first answer was about.
+                await _refuse_if_too_big(services, path, context, chosen.gpu_layers)
         await services.engine.load(
             request.model, path, await services.hardware(), context, chosen.gpu_layers
         )

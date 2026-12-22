@@ -2,10 +2,13 @@
 Starts the installed app and uses it for real: searches Hugging Face, sets up
 llama.cpp, downloads a small model and chats with it. Needs an internet connection.
 """
+import asyncio
 import json
 import os
+import re
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -146,6 +149,27 @@ def check(client: httpx.Client) -> None:
     assert len(ok(client.get(f"/api/chat/{chat['id']}/messages")).json()) == 2
 
 
+def check_cuda_engine() -> None:
+    """
+    Download the engine that a PC with an NVIDIA card gets from today's release, and check
+    that Windows can load its CUDA libraries. This works without such a card.
+    """
+    sys.path.insert(0, str(ROOT / "backend"))
+    os.environ["DATA_DIR"] = tempfile.mkdtemp()
+    from engine import runtime
+    from utils.hardware_detection import GPUInfo, HardwareInfo
+
+    card = GPUInfo("RTX 4050", "NVIDIA", 6 * 2**30, compute_capability=8.9)
+    pc = HardwareInfo("Windows", "x64", "", 8, 16, 16 * 2**30, 8 * 2**30, False, (13, 5), [card])
+    info = asyncio.run(runtime._install_build(pc, lambda *_: None, ()))
+    assert info["backend"] == "CUDA", info
+    report = runtime._library_errors(Path(info["server"]).parent)
+    print("CUDA engine:", info, report)
+    libraries = re.findall(r"(cudart64|cublas64|cublasLt64)\w*\.dll: (.+)", report)
+    assert {name for name, _ in libraries} == {"cudart64", "cublas64", "cublasLt64"}, report
+    assert all(result == "loads" for _, result in libraries), report
+
+
 def main() -> None:
     app = start()
     try:
@@ -163,6 +187,8 @@ def main() -> None:
                 process.kill()
         except psutil.NoSuchProcess:
             pass  # It already quit, as it should
+    if sys.platform == "win32":
+        check_cuda_engine()
 
 
 if __name__ == "__main__":
