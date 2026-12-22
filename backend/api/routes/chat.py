@@ -15,6 +15,7 @@ from fastapi.responses import StreamingResponse
 from loguru import logger
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import delete, desc, select
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.types import Receive, Scope, Send
 
@@ -22,7 +23,7 @@ import attachments
 import compaction
 import passages
 from compaction import Turn
-from database.db import async_session_maker, get_db
+from database.db import async_session_maker, get_db, why_not_saved
 from database.models import Chat, Folder, Message, Summary, utcnow
 from engine.runtime import EngineError
 from engine.server import ContextFullError
@@ -781,6 +782,10 @@ async def reply(
             finished = True
             await save()
             yield _event("error", error=str(error))
+        except OperationalError as error:
+            finished = True
+            logger.exception("Couldn't save a reply")
+            yield _event("error", error=why_not_saved(error))
         finally:
             if not finished:
                 # The person pressed stop. Shield the save from that cancellation.

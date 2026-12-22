@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Download, GitBranch, ScrollText } from 'lucide-react';
 import clsx from 'clsx';
 import { useMatch, useNavigate } from 'react-router-dom';
 import { useApp } from '@/state/app';
 import type { Chat } from '@/types';
 import { api, errorText } from '@/utils/api';
+import { useDialog } from './useDialog';
 
 interface SavedInstructions {
   id: number;
@@ -112,9 +113,8 @@ function Instructions({ chat, onClose }: { chat?: Chat; onClose: () => void }) {
   const { createChat, updateChat } = useApp();
   const [text, setText] = useState(chat?.system_prompt ?? '');
   const [error, setError] = useState<string | null>(null);
-  const dialog = useRef<HTMLDialogElement>(null);
+  const dialog = useDialog();
   const navigate = useNavigate();
-  useEffect(() => dialog.current?.showModal(), []);
 
   const save = async () => {
     try {

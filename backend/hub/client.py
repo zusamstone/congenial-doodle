@@ -29,7 +29,8 @@ _NOT_CHAT = {
     "image-to-video", "sentence-similarity", "text-classification", "text-ranking",
     "text-to-audio", "text-to-image", "text-to-speech", "text-to-video", "translation",
 }
-_PROJECTOR = re.compile(r"(^|/)[^/]*mmproj[^/]*\.gguf$", re.IGNORECASE)
+# Only at the top of a repository, where `library.projector_of` finds it for every version
+_PROJECTOR = re.compile(r"^[^/]*mmproj[^/]*\.gguf$", re.IGNORECASE)
 # Trained with compression in mind, so 4 bits cost less quality than usual
 _QAT = re.compile(r"(^|[^a-z])qat([^a-z]|$)", re.IGNORECASE)
 _HELPER = re.compile(r"mmproj|imatrix|(^|/)mtp[-/]|-draft", re.IGNORECASE)

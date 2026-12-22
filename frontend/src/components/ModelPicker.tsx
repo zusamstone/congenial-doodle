@@ -29,9 +29,12 @@ export function ModelPicker() {
   useEffect(() => {
     if (!open) return;
     const close = (event: Event) => {
-      if (event instanceof KeyboardEvent ? event.key === 'Escape' : !root.current?.contains(event.target as Node)) {
-        setOpen(false);
-      }
+      if (event instanceof KeyboardEvent) {
+        if (event.key !== 'Escape') return;
+        event.preventDefault(); // Else it also stops the reply
+        root.current?.querySelector('button')?.focus();
+      } else if (root.current?.contains(event.target as Node)) return;
+      setOpen(false);
     };
     document.addEventListener('mousedown', close);
     document.addEventListener('keydown', close);

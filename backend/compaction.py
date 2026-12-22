@@ -11,10 +11,19 @@ from engine.server import ContextFullError
 from services import NO_THINKING
 
 DEFAULT_PROMPT = """\
-Summarize the conversation below, so that it can go on without the original messages.
-Keep what the person wants, what was decided, facts, names, numbers, preferences, and \
-questions that are still open. Keep code, commands and file names exactly as they are.
-Leave out greetings and repetition. Write in the language of the conversation."""
+List the facts from the conversation below that are needed to go on with it later, one per line.
+Keep every name, number, date and place, what the person wants, likes or must avoid, \
+what was decided or ruled out, and questions that are still open. When something changed, \
+write how it is now.
+Copy code, commands and file names exactly, and say what they are for.
+Don't retell the messages. Leave out greetings, repetition and general advice. \
+Write in the language of the conversation."""
+
+MERGE_PROMPT = """\
+Shorten the notes below. Put lines about the same thing together. Where two lines disagree, \
+the later one is right, so leave out the earlier one. Keep names, numbers, dates, decisions, \
+preferences and open questions. Copy code, commands and file names exactly. \
+Write in the language of the notes."""
 
 KEEP_SHARE = 0.25  # How much of the trigger the newest messages may fill, word for word
 WORTH_SHARE = 0.15  # Shortening less than this isn't worth the wait
@@ -64,7 +73,10 @@ def system_with(system: str, summary: Optional[str]) -> str:
     """The instructions with the summary, since every chat template has a place for those."""
     if not summary:
         return system
-    note = f"Summary of the earlier part of this conversation:\n{summary}"
+    note = (
+        "Summary of the earlier part of this conversation. Where two parts of it disagree, "
+        f"the later one is right:\n{summary}"
+    )
     return f"{system}\n\n{note}" if system else note
 
 
@@ -86,26 +98,49 @@ def split(turns: List[Turn], keep: int) -> Tuple[List[Turn], List[Turn]]:
     return turns[:start], turns[start:]
 
 
-async def _write(
-    engine: ChatEngine, prompt: str, summary: Optional[str], piece: str, tokens: int
-) -> str:
-    earlier = f"<summary_so_far>\n{summary}\n</summary_so_far>\n\n" if summary else ""
-    also = " Include what matters from the summary so far." if summary else ""
-    request = (
-        f"{prompt}\n\n{earlier}<conversation>\n{piece}\n</conversation>\n\n"
-        f"Write only the summary, in at most {tokens // 2} words.{also}"
-    )
+async def _ask(engine: ChatEngine, request: str, tokens: int) -> str:
     sampling = {
         "temperature": 0.3, "max_tokens": tokens,
         # Thinking would use up the space for the summary.
         **NO_THINKING,
     }
-    text = ""
+    text, cut = "", False
     pieces = engine.chat([{"role": "user", "content": request}], sampling)
     async with aclosing(pieces):
         async for part in pieces:
             text += part.get("text", "")
+            cut = cut or part.get("stats", {}).get("cut", False)
+    if cut and "\n" in text.strip():
+        text = text.strip().rpartition("\n")[0]  # Half a fact can be a wrong one
     return text.strip()
+
+
+async def _write(engine: ChatEngine, prompt: str, piece: str, tokens: int) -> str:
+    request = (
+        f"{prompt}\n\n<conversation>\n{piece}\n</conversation>\n\n"
+        f"Write only the summary, in at most {tokens // 2} words."
+    )
+    return await _ask(engine, request, tokens)
+
+
+def _add(summary: Optional[str], written: str) -> str:
+    """
+    Put the summary of a piece below the one so far. The model doesn't get to see that one:
+    small models then copy it and forget what is new.
+    """
+    # Small models can also get stuck and write the same lines again and again.
+    lines = [line.rstrip() for text in (summary, written) if text for line in text.splitlines()]
+    return "\n".join(dict.fromkeys(line for line in lines if line))
+
+
+async def _merge(engine: ChatEngine, summary: str, tokens: int) -> str:
+    """Shorten a summary that has grown too long. Keeps it if that doesn't work."""
+    request = (
+        f"{MERGE_PROMPT}\n\n<notes>\n{summary}\n</notes>\n\n"
+        f"Write only the notes, in at most {tokens // 2} words."
+    )
+    merged = await _ask(engine, request, tokens)
+    return merged if merged and len(merged) < len(summary) else summary
 
 
 async def shorten(
@@ -121,8 +156,11 @@ async def shorten(
     """
     context = engine.context or 4096
     room = max(128, min(1500, context // 6))
-    names = {"user": "Person", "assistant": "Model"}
-    text = "\n\n".join(f"{names.get(turn.role, turn.role)}: {turn.content}" for turn in turns)
+    # With "Person:" in front of messages, small models go on in that style and retell them.
+    tags = {"user": "person", "assistant": "answer"}
+    text = "\n\n".join(
+        "<{0}>\n{1}\n</{0}>".format(tags.get(turn.role, turn.role), turn.content) for turn in turns
+    )
     original = len(text) + len(earlier or "")
     size = max(MIN_PIECE, int(context * 0.55 * characters_per_token))
     summary, at = earlier, 0
@@ -134,7 +172,7 @@ async def shorten(
             # Rather not in the middle of a sentence.
             end = max(text.rfind("\n", at + size // 2, end) + 1, 0) or end
         try:
-            written = await _write(engine, prompt, summary, text[at:end], room)
+            written = await _write(engine, prompt, text[at:end], room)
         except ContextFullError:
             size //= 2
             if size < MIN_PIECE:
@@ -142,7 +180,9 @@ async def shorten(
             continue
         if not written:
             raise CannotShorten("The model didn't write a summary.")
-        summary, at = written, end
+        summary, at = _add(summary, written), end
+        if len(summary) > room * 1.5 * characters_per_token:
+            summary = await _merge(engine, summary, room)
     if not summary or len(summary) >= original:
         raise CannotShorten("This chat is still too short for that.")
     yield {"summary": summary}

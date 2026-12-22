@@ -1,7 +1,9 @@
 import asyncio
+import socket
 
 import pytest
 
+import launch
 import services as module
 from engine.server import Engine
 from services import NO_THINKING, AppSettings, ModelSettings, Services
@@ -54,3 +56,18 @@ def test_a_model_that_is_replying_is_not_idle() -> None:
     with engine._in_use():
         assert engine.is_replying() and engine.idle_seconds() == 0
     assert engine.idle_seconds() < 5
+
+
+def test_uses_the_usual_port_again_right_after_closing(monkeypatch: pytest.MonkeyPatch) -> None:
+    with socket.socket() as server:
+        server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)  # As uvicorn does
+        server.bind((launch.HOST, 0))
+        server.listen()
+        port = server.getsockname()[1]
+        monkeypatch.setattr(launch, "PREFERRED_PORT", port)
+        assert launch.choose_port() != port
+        with socket.create_connection((launch.HOST, port)) as page:
+            connection, _ = server.accept()
+            connection.close()  # The side that closes first keeps the port waiting
+            page.recv(1)
+    assert launch.choose_port() == port

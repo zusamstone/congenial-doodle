@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { TriangleAlert } from 'lucide-react';
 import { useApp } from '@/state/app';
 import type { ModelChoices, ModelSettingsInfo } from '@/types';
@@ -6,6 +6,7 @@ import { api, errorText } from '@/utils/api';
 import { describeContext, describeMemory, modelName } from '@/utils/format';
 import { AdvancedSettings } from './AdvancedSettings';
 import { FitBadge } from './FitBadge';
+import { useDialog } from './useDialog';
 
 const UNTOUCHED: ModelChoices = {
   context: null, gpu_layers: null, small_cache: null, pictures: null, temperature: null,
@@ -45,10 +46,9 @@ export function ModelSettings({ id, onClose }: { id: string; onClose: () => void
   const [draft, setDraft] = useState<ModelChoices | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const dialog = useRef<HTMLDialogElement>(null);
+  const dialog = useDialog();
   const query = new URLSearchParams({ model: id }).toString();
 
-  useEffect(() => dialog.current?.showModal(), []);
   useEffect(() => {
     const controller = new AbortController();
     api

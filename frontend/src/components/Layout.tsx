@@ -35,7 +35,13 @@ export function Layout() {
       } else if (control && event.key === ',') {
         event.preventDefault();
         navigate('/settings');
-      } else if (event.key === 'Escape' && !document.querySelector('dialog[open]')) {
+      } else if (
+        event.key === 'Escape' &&
+        !event.defaultPrevented &&
+        !document.querySelector('dialog[open]') &&
+        !(event.target instanceof Element && event.target.closest('select'))
+      ) {
+        // Something that Escape closes, such as a menu, prevents the default. An open list can't.
         stop();
       }
     };

@@ -197,7 +197,7 @@ export interface Download {
   id: string;
   repo_id: string;
   variant: string;
-  status: 'queued' | 'downloading' | 'verifying' | 'done' | 'error' | 'cancelled';
+  status: 'queued' | 'downloading' | 'verifying' | 'done' | 'error' | 'paused';
   error: string | null;
   received: number;
   total: number;

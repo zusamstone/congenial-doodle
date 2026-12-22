@@ -47,3 +47,17 @@ def test_only_promises_pictures_when_the_file_for_them_is_there() -> None:
     assert "pictures" in _abilities(tagged)
     without = {**tagged, "siblings": [{"rfilename": "b-Q4_0.gguf"}]}
     assert "pictures" not in _abilities(without)
+
+
+def test_versions_in_folders_share_the_picture_file(tmp_path: Path) -> None:
+    repo = tmp_path / "acme" / "big"
+    first, second = repo / "Q4" / "big-Q4_0.gguf", repo / "Q8" / "big-Q8_0.gguf"
+    helper = repo / "mmproj-F16.gguf"
+    for file in (first, second, helper):
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(b"x")
+    assert library.projector_of(first) == library.projector_of(second) == helper
+    library.delete(tmp_path, first)
+    assert helper.exists() and not first.parent.exists()
+    library.delete(tmp_path, second)
+    assert list(tmp_path.iterdir()) == []

@@ -58,7 +58,10 @@ function NameField({ label, name, onDone }: {
       onBlur={(event) => save(event.target.value)}
       onKeyDown={(event) => {
         if (event.key === 'Enter') save(event.currentTarget.value);
-        if (event.key === 'Escape') onDone(null);
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          onDone(null);
+        }
       }}
     />
   );

@@ -5,10 +5,11 @@ from typing import AsyncGenerator
 
 from loguru import logger
 from sqlalchemy import event, text
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import declarative_base
 
-from utils.portable_paths import get_database_path
+from utils.portable_paths import get_database_path, get_logs_dir
 
 # Create async engine
 engine = create_async_engine(
@@ -32,6 +33,13 @@ async_session_maker = async_sessionmaker(
 
 # Base class for all models
 Base = declarative_base()
+
+
+def why_not_saved(error: OperationalError) -> str:
+    """The reason that something couldn't be stored, worded for the person."""
+    if "disk is full" in str(error.orig):
+        return "Your disk is full, so this couldn't be saved. Free some space and try again."
+    return f"This couldn't be saved. Details are in {get_logs_dir()}."
 
 
 async def get_db() -> AsyncGenerator[AsyncSession, None]:

@@ -15,7 +15,7 @@ from engine.server import Engine
 from hub.downloads import DownloadManager
 from hub.fit import DEFAULT_CONTEXT
 from utils.hardware_detection import HardwareInfo, get_hardware_info
-from utils.portable_paths import get_models_dir
+from utils.portable_paths import get_data_dir, get_models_dir
 
 _SETTINGS_KEY = "app"
 _MODEL_PREFIX = "model:"
@@ -146,7 +146,7 @@ class Services:
 
     def __init__(self) -> None:
         self.engine = Engine()
-        self.downloads = DownloadManager()
+        self.downloads = DownloadManager(get_data_dir() / "downloads.json")
         self._hardware: Optional["asyncio.Task[HardwareInfo]"] = None
 
     async def hardware(self, refresh: bool = False) -> HardwareInfo:
