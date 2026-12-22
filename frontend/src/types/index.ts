@@ -157,6 +157,8 @@ export interface LocalModel extends Estimate {
   pictures?: boolean;
 }
 
+export type Ability = 'reasoning' | 'tools' | 'pictures';
+
 export type HubSort = 'trending' | 'downloads' | 'likes' | 'updated' | 'created';
 
 export interface HubModel extends Estimate {
@@ -168,7 +170,9 @@ export interface HubModel extends Estimate {
   updated_at: string | null;
   created_at: string | null;
   gated: boolean;
-  abilities: ('reasoning' | 'tools' | 'pictures')[];
+  abilities: Ability[];
+  /** Trained to lose less quality when it is compressed. */
+  qat?: boolean;
   architecture: string | null;
   context_length: number | null;
   params: number | null;

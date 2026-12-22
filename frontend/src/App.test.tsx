@@ -23,7 +23,7 @@ const RESPONSES: Record<string, unknown> = {
   '/api/hub/search': {
     models: [
       { ...HUB_MODEL, id: 'acme/small', name: 'small', fit: 'gpu', gpu_share: 1 },
-      { ...HUB_MODEL, id: 'acme/split', name: 'split', fit: 'partial', gpu_share: 0.62 },
+      { ...HUB_MODEL, id: 'acme/split', name: 'split', fit: 'partial', gpu_share: 0.62, abilities: ['pictures'] },
       { ...HUB_MODEL, id: 'acme/huge', name: 'huge', fit: 'too_big', gpu_share: 0.1 },
     ],
     next_cursor: null,
@@ -70,8 +70,12 @@ it('recommends sizes, hides models that are too big, and sorts', async () => {
   await userEvent.click(screen.getByRole('checkbox', { name: /fit this PC/ }));
   expect(screen.getByText('huge')).toBeTruthy();
 
-  await userEvent.selectOptions(screen.getByRole('combobox'), 'downloads');
+  await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Sort by' }), 'downloads');
   await waitFor(() => expect(requests.some((url) => url.includes('sort=downloads'))).toBe(true));
+
+  await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Show' }), 'pictures');
+  expect(await screen.findByText('split')).toBeTruthy();
+  expect(screen.queryByText('small')).toBeNull();
 });
 
 it('asks before loading a model that does not fit', async () => {

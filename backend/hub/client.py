@@ -30,6 +30,8 @@ _NOT_CHAT = {
     "text-to-audio", "text-to-image", "text-to-speech", "text-to-video", "translation",
 }
 _PROJECTOR = re.compile(r"(^|/)[^/]*mmproj[^/]*\.gguf$", re.IGNORECASE)
+# Trained with compression in mind, so 4 bits cost less quality than usual
+_QAT = re.compile(r"(^|[^a-z])qat([^a-z]|$)", re.IGNORECASE)
 _HELPER = re.compile(r"mmproj|imatrix|(^|/)mtp[-/]|-draft", re.IGNORECASE)
 _REPO_ID = re.compile(r"[A-Za-z0-9][\w.\-]*/[A-Za-z0-9][\w.\-]*")
 _SPLIT = re.compile(r"-(\d{5})-of-(\d{5})\.gguf$", re.IGNORECASE)
@@ -156,6 +158,7 @@ def _summary(raw: Dict[str, Any], hardware: HardwareInfo, context: int) -> Dict[
         "created_at": raw.get("createdAt"),
         "gated": bool(raw.get("gated")),
         "abilities": _abilities(raw),
+        "qat": _QAT.search(name) is not None,
         "architecture": header.get("architecture"),
         "context_length": header.get("context_length"),
         "params": params,
