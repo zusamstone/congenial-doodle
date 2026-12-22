@@ -147,10 +147,44 @@ async def test_works_in_pieces_and_refuses_to_make_it_longer() -> None:
     turns = [Turn(1, "user", "word " * 4000)]
     results = [p async for p in compaction.shorten(engine, turns, None, "Sum up.", 6.0)]
     assert results[-1] == {"summary": engine.summary}
-    assert len(engine.asked) > 5 and "<summary_so_far>" in engine.asked[1]
+    assert len(engine.asked) > 5 and engine.summary not in engine.asked[1]
     with pytest.raises(CannotShorten):
         async for _ in compaction.shorten(engine, [Turn(1, "user", "Hi")], None, "Sum up.", 4):
             pass
+
+
+async def test_a_later_summary_keeps_what_the_earlier_one_says() -> None:
+    engine = Summarizer()  # noqa: F811
+    engine.summary = "- Marta flies on May 12.\n- The budget is now 2900."
+    turns = [Turn(1, "user", "word " * 100)]
+    earlier = "- Marta flies on May 12.\n- The budget is 2400."
+    results = [p async for p in compaction.shorten(engine, turns, earlier, "Sum up.", 4)]
+    assert results[-1]["summary"] == f"{earlier}\n- The budget is now 2900."
+    assert "the later one is right" in compaction.system_with("", results[-1]["summary"])
+
+
+async def test_a_summary_that_grew_too_long_is_shortened() -> None:
+    class Merging(Summarizer):
+        merged = "- Everything in short."
+
+        async def chat(
+            self, sent: list[dict[str, str]], sampling: dict[str, Any]
+        ) -> AsyncGenerator[dict[str, Any], None]:
+            if "<notes>" in sent[-1]["content"]:
+                yield {"text": self.merged}
+                return
+            async for piece in super().chat(sent, sampling):
+                yield piece
+
+    engine = Merging()  # noqa: F811
+    turns = [Turn(1, "user", "word " * 200)]
+    earlier = "\n".join(f"- Fact {number}" for number in range(100))
+    results = [p async for p in compaction.shorten(engine, turns, earlier, "Sum up.", 4)]
+    assert results[-1]["summary"] == "- Everything in short."
+    # Nothing is lost when the model writes nothing.
+    engine.merged = ""
+    results = [p async for p in compaction.shorten(engine, turns, earlier, "Sum up.", 4)]
+    assert results[-1]["summary"] == f"{earlier}\n{engine.summary}"
 
 
 def test_leaves_room_for_a_reply() -> None:
