@@ -1,5 +1,5 @@
 import { createContext, useContext } from 'react';
-import type { AttachedFile, Chat, Download, EngineState, Hardware, LocalModel, Message } from '@/types';
+import type { AttachedFile, Chat, ChatSummary, Download, EngineState, Hardware, LocalModel, Message } from '@/types';
 
 /** The reply being written, or the one that just failed. */
 export interface LiveReply {
@@ -8,6 +8,8 @@ export interface LiveReply {
   thinking: string;
   error: string | null;
   running: boolean;
+  /** From 0 to 1 while the chat is being shortened. */
+  shortening?: number | null;
 }
 
 export interface AppState {
@@ -19,6 +21,8 @@ export interface AppState {
   offline: boolean;
 
   messages: Record<number, Message[]>;
+  /** Where each chat was shortened for the model. */
+  summaries: Record<number, ChatSummary[]>;
   live: LiveReply | null;
 
   refreshModels: () => Promise<void>;
@@ -40,6 +44,10 @@ export interface AppState {
     replaceFrom?: number,
     files?: AttachedFile[],
   ) => Promise<void>;
+  /** Sum up everything but the last question and its answer. */
+  shorten: (chatId: number) => Promise<void>;
+  /** Change what the model sees in place of older messages, or undo that with null. */
+  updateSummary: (chatId: number, id: number, text: string | null) => Promise<void>;
   stop: () => void;
 }
 

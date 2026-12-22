@@ -4,7 +4,7 @@ import re
 from contextlib import aclosing
 from datetime import datetime, timezone
 from pathlib import PurePosixPath
-from typing import Annotated, Any, AsyncGenerator, Dict, List, Optional
+from typing import Annotated, Any, AsyncGenerator, Dict, List, Optional, Tuple
 from urllib.parse import quote
 
 import anyio
@@ -17,8 +17,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.types import Receive, Scope, Send
 
 import attachments
+import compaction
+from compaction import Turn
 from database.db import async_session_maker, get_db
-from database.models import Chat, Message, utcnow
+from database.models import Chat, Message, Summary, utcnow
 from engine.runtime import EngineError
 from engine.server import ContextFullError
 from services import (
@@ -77,6 +79,19 @@ class MessageResponse(BaseModel):
     created_at: UtcDatetime
 
 
+class SummaryResponse(BaseModel):
+    """A summary that stands in for every message up to and including `until`."""
+
+    id: int
+    until: int
+    text: str
+    created_at: UtcDatetime
+
+
+class SummaryEdit(BaseModel):
+    text: str = Field(min_length=1, max_length=50_000)
+
+
 class SearchResult(BaseModel):
     chat_id: int
     snippet: str
@@ -117,6 +132,38 @@ async def _get_messages(db: AsyncSession, chat_id: int) -> List[Message]:
         select(Message).where(Message.chat_id == chat_id).order_by(Message.id)
     )
     return list(result.scalars())
+
+
+async def _get_summaries(db: AsyncSession, chat_id: int) -> List[Summary]:
+    """Oldest first. Each one covers what the earlier ones do, and more."""
+    result = await db.execute(
+        select(Summary).where(Summary.chat_id == chat_id).order_by(Summary.id)
+    )
+    return list(result.scalars())
+
+
+def _describe_summary(summary: Summary) -> SummaryResponse:
+    return SummaryResponse(
+        id=summary.id, until=summary.message_range["end"], text=summary.summary,
+        created_at=summary.created_at,
+    )
+
+
+async def _what_the_model_sees(
+    db: AsyncSession, chat_id: int
+) -> Tuple[Optional[str], List[Turn]]:
+    """The newest summary, and the messages after it."""
+    summaries = await _get_summaries(db, chat_id)
+    newest = summaries[-1] if summaries else None
+    until = newest.message_range["end"] if newest else 0
+    turns = [
+        Turn(message.id, message.role, attachments.with_files(
+            message.content, (message.extra or {}).get("files", [])
+        ))
+        for message in await _get_messages(db, chat_id)
+        if message.content and message.id > until
+    ]
+    return newest.summary if newest else None, turns
 
 
 @router.get("/", response_model=List[ChatResponse])
@@ -189,6 +236,41 @@ async def list_messages(chat_id: int, db: AsyncSession = Depends(get_db)) -> Lis
     return await _get_messages(db, chat_id)
 
 
+@router.get("/{chat_id}/summaries", response_model=List[SummaryResponse])
+async def list_summaries(
+    chat_id: int, db: AsyncSession = Depends(get_db)
+) -> List[SummaryResponse]:
+    """Where the chat was shortened for the model, and what it sees instead."""
+    await _get_chat(db, chat_id)
+    return [_describe_summary(summary) for summary in await _get_summaries(db, chat_id)]
+
+
+async def _get_summary(db: AsyncSession, chat_id: int, summary_id: int) -> Summary:
+    summary = await db.get(Summary, summary_id)
+    if summary is None or summary.chat_id != chat_id:
+        raise HTTPException(404, "Summary not found")
+    return summary
+
+
+@router.put("/{chat_id}/summaries/{summary_id}", response_model=SummaryResponse)
+async def edit_summary(
+    chat_id: int, summary_id: int, request: SummaryEdit, db: AsyncSession = Depends(get_db)
+) -> SummaryResponse:
+    summary = await _get_summary(db, chat_id, summary_id)
+    summary.summary = request.text
+    await db.commit()
+    return _describe_summary(summary)
+
+
+@router.delete("/{chat_id}/summaries/{summary_id}", status_code=204)
+async def delete_summary(
+    chat_id: int, summary_id: int, db: AsyncSession = Depends(get_db)
+) -> None:
+    """Let the model see the messages themselves again, or the summary before this one."""
+    await db.delete(await _get_summary(db, chat_id, summary_id))
+    await db.commit()
+
+
 @router.get("/{chat_id}/export")
 async def export_chat(chat_id: int, db: AsyncSession = Depends(get_db)) -> Response:
     """The chat as a Markdown file, which any text editor opens."""
@@ -235,6 +317,10 @@ def _event(kind: str, **data: Any) -> str:
     return json.dumps({"type": kind, **data}) + "\n"
 
 
+def _prefix(system: str) -> List[Dict[str, str]]:
+    return [{"role": "system", "content": system}] if system else []
+
+
 async def _generate(
     services: Services, history: List[Dict[str, str]], system: str, settings: AppSettings
 ) -> AsyncGenerator[Dict[str, Any], None]:
@@ -244,7 +330,7 @@ async def _generate(
     """
     total = len(history)
     sampling = {"temperature": settings.temperature, "top_p": settings.top_p}
-    prefix = [{"role": "system", "content": system}] if system else []
+    prefix = _prefix(system)
     while True:
         try:
             async with aclosing(services.engine.chat(prefix + history, sampling)) as pieces:
@@ -263,6 +349,95 @@ async def _generate(
             history = rest
 
 
+async def _shorten(
+    services: Services, chat_id: int, turns: List[Turn], earlier: Optional[str],
+    settings: AppSettings, characters_per_token: float,
+) -> AsyncGenerator[Dict[str, Any], None]:
+    """Sum up these messages and store that. Yields {progress}, then {saved}."""
+    prompt = settings.compact_prompt.strip() or compaction.DEFAULT_PROMPT
+    pieces = compaction.shorten(services.engine, turns, earlier, prompt, characters_per_token)
+    async with aclosing(pieces):
+        async for piece in pieces:
+            if "summary" not in piece:
+                yield piece
+                continue
+            async with async_session_maker() as session:
+                if await session.get(Message, turns[-1].id) is None:
+                    return  # The chat was deleted in the meantime
+                summary = Summary(
+                    chat_id=chat_id, summary=piece["summary"],
+                    message_range={"start": turns[0].id, "end": turns[-1].id},
+                )
+                session.add(summary)
+                await session.commit()
+                yield {"saved": _describe_summary(summary)}
+
+
+async def _shorten_if_long(
+    services: Services, chat_id: int, turns: List[Turn], earlier: Optional[str],
+    system: str, settings: AppSettings,
+) -> AsyncGenerator[Dict[str, Any], None]:
+    """Shorten the chat when it has reached the length that the person chose."""
+    context = services.engine.context
+    if not settings.compact or not context or len(turns) < 2:
+        return
+    limit = compaction.trigger(context, settings.compact_share, settings.compact_tokens)
+    prefix = _prefix(compaction.system_with(system, earlier))
+    messages = prefix + [turn.message() for turn in turns]
+    tokens = await services.engine.count_tokens(messages)
+    if tokens < limit:
+        return
+    per_token = max(1.0, sum(len(message["content"]) for message in messages) / tokens)
+    old, _ = compaction.split(turns, int(limit * compaction.KEEP_SHARE * per_token))
+    if sum(len(turn.content) for turn in old) < limit * compaction.WORTH_SHARE * per_token:
+        return
+    try:
+        pieces = _shorten(services, chat_id, old, earlier, settings, per_token)
+        async with aclosing(pieces):
+            async for piece in pieces:
+                yield piece
+    except EngineError as error:
+        # The reply still works without it, by leaving out the oldest messages.
+        logger.warning("Couldn't shorten chat {}: {}", chat_id, error)
+
+
+@router.post("/{chat_id}/compact")
+async def compact(
+    chat_id: int, services: Services = Depends(get_services), db: AsyncSession = Depends(get_db)
+) -> StreamingResponse:
+    """
+    Shorten the chat now, all but the last question and its answer. Streams
+    `shortening` with the progress, then `shortened` or `error`.
+    """
+    await _get_chat(db, chat_id)
+    if services.engine.state()["status"] != "ready":
+        raise HTTPException(409, "Load a model first.")
+    settings = await load_settings(db)
+    earlier, turns = await _what_the_model_sees(db, chat_id)
+    old, _ = compaction.split(turns, 0)
+    if not old:
+        raise HTTPException(400, "There is nothing to shorten yet.")
+
+    async def stream() -> AsyncGenerator[str, None]:
+        tokens = await services.engine.count_tokens([turn.message() for turn in old])
+        per_token = max(1.0, sum(len(turn.content) for turn in old) / max(1, tokens))
+        try:
+            pieces = _shorten(services, chat_id, old, earlier, settings, per_token)
+            async with aclosing(pieces):
+                async for piece in pieces:
+                    yield _shortening_event(piece)
+        except EngineError as error:
+            yield _event("error", error=str(error))
+
+    return ClosingStream(stream(), media_type="application/x-ndjson")
+
+
+def _shortening_event(piece: Dict[str, Any]) -> str:
+    if "saved" in piece:
+        return _event("shortened", summary=piece["saved"].model_dump(mode="json"))
+    return _event("shortening", progress=piece["progress"])
+
+
 @router.post("/{chat_id}/reply")
 async def reply(
     chat_id: int,
@@ -272,8 +447,8 @@ async def reply(
 ) -> StreamingResponse:
     """
     Stream a reply as one JSON object per line: `user`, `thinking`, `text`, and
-    finally `done` or `error`. Closing the connection stops the reply and keeps
-    what was written so far.
+    finally `done` or `error`. A long chat first gets `shortening` and `shortened`.
+    Closing the connection stops the reply and keeps what was written so far.
     """
     chat = await _get_chat(db, chat_id)
     if services.engine.state()["status"] != "ready":
@@ -291,6 +466,10 @@ async def reply(
         await db.execute(
             delete(Message).where(Message.chat_id == chat_id, Message.id >= request.replace_from)
         )
+        # A summary that covers a removed message would still tell the model about it.
+        for summary in await _get_summaries(db, chat_id):
+            if summary.message_range["end"] >= request.replace_from:
+                await db.delete(summary)
     user_message: Optional[Message] = None
     if request.content is not None:
         user_message = Message(
@@ -311,22 +490,14 @@ async def reply(
     chat.updated_at = utcnow()
     await db.commit()
 
-    history = [
-        {
-            "role": message.role,
-            "content": attachments.with_files(
-                message.content, (message.extra or {}).get("files", [])
-            ),
-        }
-        for message in await _get_messages(db, chat_id)
-        if message.content
-    ]
+    earlier, turns = await _what_the_model_sees(db, chat_id)
     system = settings.system_prompt if chat.system_prompt is None else chat.system_prompt
     title = chat.title
     sent = MessageResponse.model_validate(user_message) if user_message else None
 
     async def stream() -> AsyncGenerator[str, None]:
         text, thinking, stats, left_out = "", "", {}, 0
+        summary, recent = earlier, turns
         saved: Optional[MessageResponse] = None
 
         async def save() -> Optional[MessageResponse]:
@@ -340,6 +511,7 @@ async def reply(
                     thinking_content=thinking or None, tokens=stats.get("tokens"),
                     extra={
                         "model": model, "tokens_per_second": stats.get("tokens_per_second"),
+                        "context_used": stats.get("context_used"),
                         "left_out": left_out,
                     },
                 )
@@ -350,7 +522,16 @@ async def reply(
         yield _event("user", title=title, message=sent.model_dump(mode="json") if sent else None)
         finished = False
         try:
-            async with aclosing(_generate(services, history, system, settings)) as pieces:
+            shortening = _shorten_if_long(services, chat_id, turns, earlier, system, settings)
+            async with aclosing(shortening):
+                async for piece in shortening:
+                    if "saved" in piece:
+                        summary = piece["saved"].text
+                        recent = [turn for turn in turns if turn.id > piece["saved"].until]
+                    yield _shortening_event(piece)
+            history = [turn.message() for turn in recent]
+            instructions = compaction.system_with(system, summary)
+            async with aclosing(_generate(services, history, instructions, settings)) as pieces:
                 async for piece in pieces:
                     if "text" in piece:
                         text += piece["text"]

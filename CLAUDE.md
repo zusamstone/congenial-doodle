@@ -22,6 +22,7 @@
 - **Settings of one model** are rows in the settings table with the key `model:<id>` (`ModelSettings` in `backend/services.py`). A field that is missing is decided by the app. The settings panel previews memory with `POST /api/models/settings/preview`, which uses `fit.py` too.
 - **The models folder is the list of models** (`backend/library.py`). There is no models table.
 - **Replies** stream as one JSON object per line from `POST /api/chat/{id}/reply`. There is no WebSocket.
+- **Long chats** (`backend/compaction.py`): before a reply, a chat that has reached the trigger gets a summary of its older messages, stored in `summaries` with the last message it covers. The newest summary goes into the system message, and the messages stay. If that fails, `_generate` leaves out the oldest messages.
 - **Attached files** (`backend/attachments.py`): `POST /api/files/read` returns a file's text, which is kept with the message in `Message.extra["files"]` and goes to the model in front of the question.
 - **Other apps** can use the loaded model at `/v1/chat/completions` (`api/routes/other_apps.py`). It is off by default, and only this PC can reach it. Keep it that way.
 - **Interface**: shared state is in `frontend/src/state`, and colors are CSS variables in `globals.css`.

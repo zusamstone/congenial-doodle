@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import type { Chat, Download, EngineState, Hardware, LocalModel, Message } from '@/types';
+import type { Chat, ChatSummary, Download, EngineState, Hardware, LocalModel, Message } from '@/types';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
-import { ApiError, api, errorText, streamReply } from '@/utils/api';
+import { ApiError, api, errorText, streamReply, streamShortening } from '@/utils/api';
 import { AppContext, type AppState, type LiveReply } from './app';
 
 const LAST_MODEL = 'last-model';
@@ -16,6 +16,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [downloads, setDownloads] = useState<Download[]>([]);
   const [offline, setOffline] = useState(false);
   const [messages, setMessages] = useState<Record<number, Message[]>>({});
+  const [summaries, setSummaries] = useState<Record<number, ChatSummary[]>>({});
   const [live, setLive] = useState<LiveReply | null>(null);
   const [warning, setWarning] = useState<{ text: string; answer: (load: boolean) => void } | null>(null);
   const abort = useRef<AbortController | null>(null);
@@ -135,8 +136,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const openChat = useCallback(async (id: number) => {
-    const loaded = await api.get<Message[]>(`/chat/${id}/messages`);
+    const [loaded, shortened] = await Promise.all([
+      api.get<Message[]>(`/chat/${id}/messages`),
+      api.get<ChatSummary[]>(`/chat/${id}/summaries`),
+    ]);
     setMessages((all) => ({ ...all, [id]: loaded }));
+    setSummaries((all) => ({ ...all, [id]: shortened }));
   }, []);
 
   const createChat = useCallback(async () => {
@@ -165,6 +170,55 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [live?.chatId, stop],
   );
 
+  const ensureModel = useCallback(async () => {
+    // Bring back the model from last time, so reopening the app just works.
+    if (engine?.status === 'ready') return;
+    const last = localStorage.getItem(LAST_MODEL);
+    const model = models.find((m) => m.id === last) ?? models[0];
+    if (!model) throw new Error('Download a model first. Open Find models to choose one.');
+    await loadModel(model.id);
+  }, [engine?.status, loadModel, models]);
+
+  const addSummary = useCallback(
+    (chatId: number, summary: ChatSummary) =>
+      setSummaries((all) => ({ ...all, [chatId]: [...(all[chatId] ?? []), summary] })),
+    [],
+  );
+
+  const updateSummary = useCallback<AppState['updateSummary']>(
+    async (chatId, id, text) => {
+      const path = `/chat/${chatId}/summaries/${id}`;
+      await (text === null ? api.delete(path) : api.put(path, { text }));
+      await openChat(chatId);
+    },
+    [openChat],
+  );
+
+  const shorten = useCallback<AppState['shorten']>(
+    async (chatId) => {
+      if (abort.current) return;
+      const controller = new AbortController();
+      abort.current = controller;
+      const start = { chatId, text: '', thinking: '', error: null, running: true };
+      setLive({ ...start, shortening: 0 });
+      let error: string | null = null;
+      try {
+        await ensureModel();
+        for await (const event of streamShortening(chatId, controller.signal)) {
+          if (event.type === 'shortening') setLive({ ...start, shortening: event.progress });
+          else if (event.type === 'shortened') addSummary(chatId, event.summary);
+          else if (event.type === 'error') error = event.error;
+        }
+      } catch (caught) {
+        if (!controller.signal.aborted) error = errorText(caught);
+      } finally {
+        abort.current = null;
+        setLive(error ? { ...start, error, running: false } : null);
+      }
+    },
+    [addSummary, ensureModel],
+  );
+
   const reply = useCallback<AppState['reply']>(
     async (chatId, content, replaceFrom, files) => {
       if (abort.current) return;
@@ -175,13 +229,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setLive({ chatId, text: '', thinking: '', error: null, running: true });
       let error: string | null = null;
       try {
-        // Bring back the model from last time, so reopening the app just works.
-        if (engine?.status !== 'ready') {
-          const last = localStorage.getItem(LAST_MODEL);
-          const model = models.find((m) => m.id === last) ?? models[0];
-          if (!model) throw new Error('Download a model first. Open Find models to choose one.');
-          await loadModel(model.id);
-        }
+        await ensureModel();
         const request = {
           content,
           replace_from: replaceFrom,
@@ -197,14 +245,27 @@ export function AppProvider({ children }: { children: ReactNode }) {
               }
               return { ...all, [chatId]: event.message ? [...kept, event.message] : kept };
             });
+            if (replaceFrom !== undefined) {
+              setSummaries((all) => ({
+                ...all,
+                [chatId]: (all[chatId] ?? []).filter((summary) => summary.until < replaceFrom),
+              }));
+            }
             refreshChats().catch(() => undefined);
+          } else if (event.type === 'shortening') {
+            setLive((state) => state && { ...state, shortening: event.progress });
+          } else if (event.type === 'shortened') {
+            addSummary(chatId, event.summary);
+            setLive((state) => state && { ...state, shortening: null });
           } else if (event.type === 'done') {
             if (event.message) append(event.message);
           } else if (event.type === 'error') {
             error = event.error;
           } else {
             const key = event.type;
-            setLive((state) => state && { ...state, [key]: state[key] + event.text });
+            setLive(
+              (state) => state && { ...state, shortening: null, [key]: state[key] + event.text },
+            );
           }
         }
       } catch (caught) {
@@ -219,19 +280,19 @@ export function AppProvider({ children }: { children: ReactNode }) {
         setLive(error ? { chatId, text: '', thinking: '', error, running: false } : null);
       }
     },
-    [engine?.status, loadModel, models, openChat, refreshChats],
+    [addSummary, ensureModel, openChat, refreshChats],
   );
 
   const value = useMemo<AppState>(
     () => ({
-      chats, models, hardware, engine, downloads, offline, messages, live,
+      chats, models, hardware, engine, downloads, offline, messages, summaries, live,
       refreshModels, refreshHardware, refreshDownloads, loadModel, unloadModel, installEngine,
-      openChat, createChat, updateChat, deleteChat, reply, stop,
+      openChat, createChat, updateChat, deleteChat, reply, shorten, updateSummary, stop,
     }),
     [
-      chats, models, hardware, engine, downloads, offline, messages, live,
+      chats, models, hardware, engine, downloads, offline, messages, summaries, live,
       refreshModels, refreshHardware, refreshDownloads, loadModel, unloadModel, installEngine,
-      openChat, createChat, updateChat, deleteChat, reply, stop,
+      openChat, createChat, updateChat, deleteChat, reply, shorten, updateSummary, stop,
     ],
   );
   return (

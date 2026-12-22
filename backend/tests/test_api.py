@@ -28,6 +28,11 @@ class FakeEngine:
         self.fail = False
         self.unusable = self.unusable_after_check = False
 
+    context: int | None = None
+
+    async def count_tokens(self, _messages: Any) -> int:
+        return 0
+
     def state(self) -> dict[str, Any]:
         return {"status": self.status, "model": self.model}
 

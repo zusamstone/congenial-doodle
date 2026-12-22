@@ -44,7 +44,8 @@ beforeEach(() => {
     if (url === '/api/models/load' && !String(init?.body).includes('"force":true')) {
       return Promise.resolve(Response.json({ detail: 'It needs 40 GB.' }, { status: 409 }));
     }
-    return Promise.resolve(Response.json(RESPONSES[url.split('?')[0]] ?? {}));
+    // A stream has one event per line, each with a line end.
+    return Promise.resolve(new Response(`${JSON.stringify(RESPONSES[url.split('?')[0]] ?? {})}\n`));
   });
 });
 afterEach(cleanup);
@@ -139,4 +140,29 @@ it('attaches a file, warns when it is too long, and removes it', async () => {
   expect(await screen.findByText(/about 45 pages long/)).toBeTruthy();
   await userEvent.click(screen.getByRole('button', { name: 'Remove book.txt' }));
   expect(screen.queryByText('book.txt')).toBeNull();
+});
+
+it('shows where a chat was shortened, and shortens on request', async () => {
+  const message = { thinking_content: null, tokens: 1, created_at: '2026-12-01T00:00:00Z' };
+  const summary = { id: 1, until: 2, text: 'They talked about beans.', created_at: '2026-12-01T00:00:00Z' };
+  RESPONSES['/api/chat/1/messages'] = [
+    { ...message, id: 1, role: 'user', content: 'One', extra: null },
+    { ...message, id: 2, role: 'assistant', content: 'First', extra: null },
+    { ...message, id: 3, role: 'user', content: 'Two', extra: null },
+    { ...message, id: 4, role: 'assistant', content: 'Second', extra: null },
+    { ...message, id: 5, role: 'user', content: 'Three', extra: null },
+    { ...message, id: 6, role: 'assistant', content: 'Third', extra: { context_used: 1024 } },
+  ];
+  RESPONSES['/api/chat/1/summaries'] = [summary];
+  RESPONSES['/api/chat/1/compact'] = {
+    type: 'shortened', summary: { ...summary, id: 2, until: 4, text: 'Beans, and then peas.' },
+  };
+  window.history.pushState({}, '', '/chat/1');
+  render(<App />);
+  expect(await screen.findByText('They talked about beans.')).toBeTruthy();
+  expect(await screen.findByText('25% of the conversation length used')).toBeTruthy();
+  await userEvent.click(screen.getByRole('button', { name: 'Shorten now' }));
+  expect(await screen.findByText('Beans, and then peas.')).toBeTruthy();
+  expect(screen.getByText('One')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Shorten now' })).toBeNull();
 });

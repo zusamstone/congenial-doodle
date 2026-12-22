@@ -6,10 +6,11 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+import compaction
 from database.db import get_db
 from engine.runtime import EngineError
 from hub import fit
-from services import Services, get_services, load_settings, save_settings
+from services import AppSettings, Services, get_services, load_settings, save_settings
 
 router = APIRouter()
 
@@ -45,10 +46,17 @@ async def install_engine(services: Services = Depends(get_services)) -> Dict[str
     return services.engine.state()
 
 
+def _describe(settings: AppSettings) -> Dict[str, Any]:
+    return {
+        **settings.model_dump(),
+        "models_path": str(settings.models_path()),
+        "default_compact_prompt": compaction.DEFAULT_PROMPT,
+    }
+
+
 @router.get("/settings")
 async def get_settings(db: AsyncSession = Depends(get_db)) -> Dict[str, Any]:
-    settings = await load_settings(db)
-    return {**settings.model_dump(), "models_path": str(settings.models_path())}
+    return _describe(await load_settings(db))
 
 
 @router.patch("/settings")
@@ -64,4 +72,4 @@ async def update_settings(
     except OSError as error:
         await save_settings(db, {"models_dir": None})
         raise HTTPException(422, f"That folder can't be used: {error.strerror}") from error
-    return {**settings.model_dump(), "models_path": str(settings.models_path())}
+    return _describe(settings)

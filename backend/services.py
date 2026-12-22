@@ -27,6 +27,10 @@ class AppSettings(BaseModel):
     system_prompt: str = Field("", max_length=50_000)
     temperature: float = Field(0.7, ge=0, le=2)
     top_p: float = Field(0.95, gt=0, le=1)
+    compact: bool = True  # Whether long chats are shortened with a summary
+    compact_share: float = Field(0.8, ge=0.3, le=0.95)
+    compact_tokens: Optional[int] = Field(None, ge=512, le=1_048_576)  # In place of the share
+    compact_prompt: str = Field("", max_length=10_000)  # Empty for the app's own
     other_apps: bool = False  # Whether other programs on this PC may use the loaded model
 
     @field_validator("models_dir")

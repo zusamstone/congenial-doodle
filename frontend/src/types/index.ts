@@ -49,9 +49,19 @@ export interface Message {
     tokens_per_second?: number | null;
     /** How many older messages the model couldn't look back on. */
     left_out?: number;
+    /** How many tokens the conversation took, with this reply. */
+    context_used?: number | null;
     /** Files attached to the person's message. */
     files?: { name: string }[];
   } | null;
+  created_at: string;
+}
+
+/** What the model sees in place of every message up to and including `until`. */
+export interface ChatSummary {
+  id: number;
+  until: number;
+  text: string;
   created_at: string;
 }
 
@@ -66,6 +76,8 @@ export interface AttachedFile {
 export type ReplyEvent =
   | { type: 'user'; title: string; message: Message | null }
   | { type: 'text' | 'thinking'; text: string }
+  | { type: 'shortening'; progress: number }
+  | { type: 'shortened'; summary: ChatSummary }
   | { type: 'done'; message: Message | null }
   | { type: 'error'; error: string };
 
@@ -165,4 +177,10 @@ export interface Settings {
   temperature: number;
   top_p: number;
   other_apps: boolean;
+  compact: boolean;
+  compact_share: number;
+  /** Null when the share decides. */
+  compact_tokens: number | null;
+  compact_prompt: string;
+  default_compact_prompt: string;
 }

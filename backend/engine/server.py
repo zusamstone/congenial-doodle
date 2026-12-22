@@ -283,6 +283,25 @@ class Engine:
         self.memory = self.gpu_layers = None
         self.unused_gpu = False
 
+    async def count_tokens(self, messages: List[Dict[str, str]]) -> int:
+        """How much of the context these messages take, with the model's own formatting."""
+        try:
+            async with httpx.AsyncClient(
+                trust_env=False, timeout=60, base_url=f"http://127.0.0.1:{self._port}",
+                headers={"Authorization": f"Bearer {self._key}"},
+            ) as client:
+                formatted = await client.post("/apply-template", json={"messages": messages})
+                formatted.raise_for_status()
+                found = await client.post(
+                    "/tokenize",
+                    json={"content": formatted.json()["prompt"], "parse_special": True},
+                )
+                found.raise_for_status()
+                return len(found.json()["tokens"])
+        except (httpx.HTTPError, KeyError, ValueError) as error:
+            logger.warning("Couldn't count tokens: {}", error)
+            return sum(len(message["content"]) for message in messages) // 3
+
     async def forward(self, body: bytes) -> Tuple[int, Optional[str], AsyncGenerator[bytes, None]]:
         """
         Pass another program's chat request to llama.cpp as it is, and return the answer's
@@ -352,6 +371,7 @@ class Engine:
                         yield {
                             "stats": {
                                 "tokens": (chunk.get("usage") or {}).get("completion_tokens"),
+                                "context_used": (chunk.get("usage") or {}).get("total_tokens"),
                                 "tokens_per_second": (chunk.get("timings") or {}).get(
                                     "predicted_per_second"
                                 ),

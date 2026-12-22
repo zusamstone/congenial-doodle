@@ -86,6 +86,14 @@ export async function* streamReply(
   if (response.body) yield* readEvents(response.body);
 }
 
+export async function* streamShortening(
+  chatId: number,
+  signal: AbortSignal,
+): AsyncGenerator<ReplyEvent> {
+  const response = await send('POST', `/chat/${chatId}/compact`, {}, signal);
+  if (response.body) yield* readEvents(response.body);
+}
+
 /** Model ids and repository names contain slashes, which must stay slashes. */
 export const encodePath = (path: string) => path.split('/').map(encodeURIComponent).join('/');
 

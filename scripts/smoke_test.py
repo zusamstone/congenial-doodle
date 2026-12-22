@@ -149,6 +149,15 @@ def check(client: httpx.Client) -> None:
     assert text.strip()
     assert len(ok(client.get(f"/api/chat/{chat['id']}/messages")).json()) == 2
 
+    # Shortening a chat, with a first message that is far longer than any summary.
+    story = "The garden has beans, peas and twelve tomato plants. Anna waters it daily. " * 80
+    for content in (story, "Thanks!"):
+        ok(client.post(f"/api/chat/{chat['id']}/reply", json={"content": content}))
+    shortened = ok(client.post(f"/api/chat/{chat['id']}/compact")).text.splitlines()
+    print("Shortened:", shortened[-1])
+    assert json.loads(shortened[-1])["type"] == "shortened"
+    assert len(ok(client.get(f"/api/chat/{chat['id']}/summaries")).json()) == 1
+
 
 def check_cuda_engine() -> None:
     """

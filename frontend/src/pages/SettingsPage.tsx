@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { useApp } from '@/state/app';
 import type { Settings } from '@/types';
 import { api, errorText } from '@/utils/api';
+import { ShorteningSettings } from '@/components/ShorteningSettings';
 import { applyTheme, readTheme, type Theme } from '@/utils/theme';
 
 const CONTEXTS = [4096, 8192, 16384, 32768, 65536, 131072];
@@ -117,6 +118,7 @@ export function SettingsPage() {
                   ))}
               </select>
             </Row>
+            <ShorteningSettings settings={settings} save={save} />
             <Row
               title="Models folder"
               hint="Pick a drive with plenty of space. An LM Studio models folder works too. Leave it empty for the default."
