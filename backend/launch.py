@@ -27,7 +27,7 @@ import httpx
 import uvicorn
 from loguru import logger
 
-from utils.portable_paths import get_data_dir, get_logs_dir
+from utils.portable_paths import get_data_dir, get_interface_dir, get_logs_dir
 
 NAME = "Congenial Doodle"
 HOST = "127.0.0.1"
@@ -38,8 +38,15 @@ MUTEX = "CongenialDoodleIsRunning"
 
 SPLASH = """<!doctype html><html><body style="margin:0;height:100vh;display:grid;
 place-items:center;font:15px 'Segoe UI',system-ui,sans-serif;background:Canvas;color:GrayText;
-color-scheme:light dark"><p style="max-width:32em;padding:2em;text-align:center">{}</p>
-</body></html>"""
+color-scheme:light dark"><div style="max-width:32em;padding:2em;text-align:center">{}<p>{}</p>
+</div></body></html>"""
+
+
+def splash(text: str) -> str:
+    """A page with the app's character, for when the interface can't be shown yet."""
+    icon = get_interface_dir() / "icon.svg"
+    picture = icon.read_text(encoding="utf-8") if icon.is_file() else ""
+    return SPLASH.format(picture.replace("<svg ", '<svg width="96" height="96" ', 1), text)
 
 
 def is_app_running(port: int) -> bool:
@@ -163,9 +170,9 @@ def run_in_window(webview: Any, backend: Backend) -> None:
     window_log.addHandler(log)
     screen = webview.screens[0]
     window = webview.create_window(
-        NAME, html=SPLASH.format("Starting"), min_size=(480, 520), text_select=True,
+        NAME, html=splash("Starting"), min_size=(480, 520), text_select=True,
         width=min(1280, screen.width - 60), height=min(840, screen.height - 100),
-        zoomable=True, background_color="#FAF9F7",
+        zoomable=True, background_color="#FBFCFC",
     )
     # The automated test reads this line.
     window.events.loaded += lambda: window_log.warning("Showing %s", window.get_current_url())
@@ -175,7 +182,7 @@ def run_in_window(webview: Any, backend: Backend) -> None:
             window.load_url(backend.url)
         else:
             window.load_html(
-                SPLASH.format(f"{NAME} couldn't start. The reason is in {get_logs_dir()}.")
+                splash(f"{NAME} couldn't start. The reason is in {get_logs_dir()}.")
             )
 
     # Debug mode is what gives the window a right-click menu, for copy and paste.
