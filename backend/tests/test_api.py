@@ -229,7 +229,7 @@ def test_warns_before_loading_a_model_that_does_not_fit(
     file = get_models_dir() / "acme" / "big" / "big-8B-Q4_K_M.gguf"
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_bytes(b"GGUF")
-    monkeypatch.setattr("library.size_of", lambda _path: 10**15)
+    monkeypatch.setattr("library.size_of", lambda *_: 10**15)
     body = {"model": "acme/big/big-8B-Q4_K_M.gguf"}
     refused = client.post("/api/models/load", json=body)
     assert refused.status_code == 409 and "more than this PC" in refused.json()["detail"]
@@ -252,7 +252,7 @@ def test_each_model_keeps_its_own_settings(
     file = get_models_dir() / model
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_bytes(header(arch="llama", **LLAMA))
-    monkeypatch.setattr("library.size_of", lambda _path: int(4.9e9))
+    monkeypatch.setattr("library.size_of", lambda *_: int(4.9e9))
     monkeypatch.setattr("services.get_hardware_info", lambda: replace(laptop, ram_total=64 * 2**30))
     monkeypatch.setattr("api.routes.models.memory_available", lambda: 60 * 2**30)
     client.get("/api/system/hardware")
@@ -280,7 +280,7 @@ def test_each_model_keeps_its_own_settings(
     listed = {m["id"]: m for m in client.get("/api/models/").json()}
     assert listed[model]["gpu_share"] == round(10 / 32, 3)
     assert client.post("/api/models/load", json={"model": model}).is_success
-    assert engine.loaded_with == (4096, 10, False)
+    assert engine.loaded_with == (4096, 10, False, True)
     reply(client, new_chat(client), content="Hi")
     assert engine.sampling["temperature"] == 0.2
 
@@ -298,7 +298,7 @@ def test_estimates_follow_an_engine_that_cannot_use_the_card(
     file = get_models_dir() / model
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_bytes(header(arch="llama", **LLAMA))
-    monkeypatch.setattr("library.size_of", lambda _path: int(4.9e9))
+    monkeypatch.setattr("library.size_of", lambda *_: int(4.9e9))
     monkeypatch.setattr("services.get_hardware_info", lambda: laptop)
     monkeypatch.setattr("api.routes.models.memory_available", lambda: 2**30)
 

@@ -24,6 +24,7 @@ def test_a_picture_file_belongs_to_the_models_beside_it(
         (folder / name).write_bytes(b"x" * size)
     models = library.list_models(tmp_path, laptop)
     assert [(m["size"], m["pictures"]) for m in models] == [(107, True), (207, True)]
+    assert library.size_of(folder / "a-Q4_K_M.gguf", pictures=False) == 100
     library.delete(tmp_path, folder / "a-Q4_K_M.gguf")
     assert (folder / "mmproj-F16.gguf").exists()
     library.delete(tmp_path, folder / "b-Q8_0.gguf")

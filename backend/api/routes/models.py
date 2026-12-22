@@ -77,7 +77,7 @@ async def _estimate(
 ) -> tuple[fit.Estimate, Optional[str], Optional[gguf.Shape]]:
     """How a model would run with these settings, and a warning if that is a bad idea."""
     try:
-        size = await asyncio.to_thread(library.size_of, path)
+        size = await asyncio.to_thread(library.size_of, path, chosen.pictures is not False)
     except OSError as error:
         raise HTTPException(404, "Part of this model is missing. Download it again.") from error
     shape = await asyncio.to_thread(gguf.shape_of_file, path)
@@ -115,6 +115,7 @@ async def _describe(
         "warning": warning,
         # Without a graphics card, or for a file it can't read, there is nothing to split.
         "layers": shape.layers if shape and hardware.used_gpus else None,
+        "sees_pictures": library.projector_of(path) is not None,
         "max_context": shape.trained_context if shape else None,
     }
 
@@ -160,7 +161,7 @@ async def list_models(
     """List the models in the models folder."""
     settings = await load_settings(db)
     chosen = {
-        model: (own.context, own.gpu_layers, bool(own.small_cache))
+        model: (own.context, own.gpu_layers, bool(own.small_cache), own.pictures is not False)
         for model, own in (await all_model_settings(db)).items()
     }
     return await asyncio.to_thread(
@@ -187,7 +188,9 @@ async def load(
             if services.engine.gpu_unusable() != before:
                 # The model runs somewhere else than the first answer was about.
                 await _refuse_if_too_big(services, path, context, chosen)
-        await services.engine.load(model_id, path, await services.hardware(), *how)
+        await services.engine.load(
+            model_id, path, await services.hardware(), *how, chosen.pictures is not False
+        )
     except EngineError as error:
         raise HTTPException(502, str(error)) from error
 

@@ -215,10 +215,11 @@ class Engine:
         context: int,
         gpu_layers: Optional[int] = None,
         small_cache: bool = False,
+        pictures: bool = True,
     ) -> None:
         """Load a model, installing llama.cpp first if this is the first time."""
         async with self._lock:
-            projector = library.projector_of(path)
+            projector = library.projector_of(path) if pictures else None
             # The file for pictures may have been added since the model was loaded.
             same = projector == self._projector
             if same and self.has_loaded(model_id, context, gpu_layers, small_cache):

@@ -8,7 +8,8 @@ import { AdvancedSettings } from './AdvancedSettings';
 import { FitBadge } from './FitBadge';
 
 const UNTOUCHED: ModelChoices = {
-  context: null, gpu_layers: null, small_cache: null, temperature: null, thinking: null,
+  context: null, gpu_layers: null, small_cache: null, pictures: null, temperature: null,
+  thinking: null,
   max_tokens: null, top_p: null, top_k: null, min_p: null, repeat_penalty: null, seed: null,
   stop: null,
 };
@@ -65,6 +66,7 @@ export function ModelSettings({ id, onClose }: { id: string; onClose: () => void
   const context = draft?.context;
   const layers = draft?.gpu_layers;
   const smallCache = draft?.small_cache;
+  const pictures = draft?.pictures;
   useEffect(() => {
     if (context === undefined || layers === undefined || smallCache === undefined) return;
     const controller = new AbortController();
@@ -72,7 +74,7 @@ export function ModelSettings({ id, onClose }: { id: string; onClose: () => void
       api
         .post<ModelSettingsInfo>(
           `/models/settings/preview?${query}`,
-          { context, gpu_layers: layers, small_cache: smallCache },
+          { context, gpu_layers: layers, small_cache: smallCache, pictures },
           controller.signal,
         )
         .then((found) => {
@@ -85,14 +87,15 @@ export function ModelSettings({ id, onClose }: { id: string; onClose: () => void
       clearTimeout(timer);
       controller.abort();
     };
-  }, [context, layers, smallCache, query]);
+  }, [context, layers, smallCache, pictures, query]);
 
   const loaded = engine?.status === 'ready' && engine.model === id;
   const needsReload =
     loaded &&
     (saved?.context !== draft?.context ||
       saved?.gpu_layers !== draft?.gpu_layers ||
-      saved?.small_cache !== draft?.small_cache);
+      saved?.small_cache !== draft?.small_cache ||
+      saved?.pictures !== draft?.pictures);
 
   const save = async () => {
     setSaving(true);
@@ -164,6 +167,24 @@ export function ModelSettings({ id, onClose }: { id: string; onClose: () => void
                 onChange={(event) => change({ gpu_layers: Number(event.target.value) })}
               />
             )}
+          </Control>
+        )}
+
+        {settings.sees_pictures && (
+          <Control
+            title="Pictures"
+            value={choices.pictures === false ? 'Off' : 'On'}
+            hint="The part of the model that sees pictures takes memory, also when you don't use it. Without it, more of the model can fit on the graphics card."
+          >
+            <label className="flex items-center gap-2 text-sm">
+              <input
+                type="checkbox"
+                className="size-4 accent-accent"
+                checked={choices.pictures !== false}
+                onChange={(event) => change({ pictures: event.target.checked ? null : false })}
+              />
+              Let this model see pictures
+            </label>
           </Control>
         )}
 

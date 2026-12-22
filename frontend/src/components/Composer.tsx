@@ -114,8 +114,8 @@ export function Composer({ running, onSend, onStop }: Props) {
       )}
       {blind && (
         <p role="status" className="px-5 pt-2 text-xs text-warn">
-          The loaded model can't see pictures. In Find models, the ones that can say "pictures" in
-          their details.
+          The loaded model can't see pictures, or that is off in its settings. In Find models, the
+          ones that can say "pictures" in their details.
         </p>
       )}
       {tooLong && (

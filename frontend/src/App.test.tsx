@@ -92,7 +92,8 @@ it('previews memory, warns, and saves settings for one model', async () => {
   RESPONSES['/api/models/'] = [model];
   const estimate = { fit: 'gpu', gpu_memory: 6 * GIB, ram_memory: 0, gpu_share: 1 };
   const chosen = {
-    context: null, gpu_layers: null, small_cache: null, temperature: null, thinking: null,
+    context: null, gpu_layers: null, small_cache: null, pictures: null, temperature: null,
+  thinking: null,
     max_tokens: null, top_p: null, top_k: null, min_p: null, repeat_penalty: null, seed: null,
     stop: null,
   };

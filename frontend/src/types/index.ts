@@ -16,6 +16,8 @@ export interface ModelChoices {
   gpu_layers: number | null;
   /** Whether the conversation cache holds 8-bit numbers in place of 16-bit ones. */
   small_cache: boolean | null;
+  /** False leaves out the part of the model that sees pictures. */
+  pictures: boolean | null;
   temperature: number | null;
   thinking: 'off' | 'brief' | 'long' | null;
   max_tokens: number | null;
@@ -36,6 +38,7 @@ export interface ModelSettingsInfo {
   /** Null when there is no graphics card to put layers on. */
   layers: number | null;
   max_context: number | null;
+  sees_pictures?: boolean;
 }
 
 export interface Folder {

@@ -49,9 +49,9 @@ def projector_of(path: Path) -> Optional[Path]:
     return next(iter(sorted(path.parent.glob("*mmproj*.gguf"))), None)
 
 
-def size_of(path: Path) -> int:
+def size_of(path: Path, pictures: bool = True) -> int:
     """The size of a model with all its parts. Raises OSError if one is missing."""
-    projector = projector_of(path)
+    projector = projector_of(path) if pictures else None
     files = [*_parts(path), *([projector] if projector else [])]
     return sum(file.stat().st_size for file in files)
 
@@ -60,11 +60,11 @@ def list_models(
     root: Path,
     hardware: HardwareInfo,
     context: int = fit.DEFAULT_CONTEXT,
-    chosen: Optional[Dict[str, Tuple[Optional[int], Optional[int], bool]]] = None,
+    chosen: Optional[Dict[str, Tuple[Optional[int], Optional[int], bool, bool]]] = None,
 ) -> List[Dict[str, Any]]:
     """
     List every complete model in the models folder. `chosen` has the context length, the
-    graphics card layers and the cache that the person set for a model.
+    graphics card layers, the cache and the use of pictures that the person set for a model.
     """
     models = []
     for path in sorted(root.rglob("*.gguf")) if root.is_dir() else []:
@@ -76,9 +76,12 @@ def list_models(
         except OSError:
             continue  # A part is missing, so the model can't load
         model_id = path.relative_to(root).as_posix()
-        own_context, gpu_layers, small = (chosen or {}).get(model_id, (None, None, False))
+        own_context, gpu_layers, small, pictures = (chosen or {}).get(
+            model_id, (None, None, False, True)
+        )
+        needed = size if pictures else size_of(path, pictures=False)
         found = estimate(
-            path, size, hardware, own_context or context, gpu_layers, small_cache=small
+            path, needed, hardware, own_context or context, gpu_layers, small_cache=small
         )
         models.append(
             {

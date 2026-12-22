@@ -207,6 +207,12 @@ def check_pictures(client: httpx.Client) -> None:
                   json={"context": 4096, "temperature": 0, "max_tokens": 60}))
     state = ok(client.post("/api/models/load", json={"model": model})).json()
     assert state["sees_pictures"], state
+    ok(client.put("/api/models/settings", params={"model": model}, json={"pictures": False}))
+    state = ok(client.post("/api/models/load", json={"model": model})).json()
+    assert not state["sees_pictures"], state
+    ok(client.put("/api/models/settings", params={"model": model},
+                  json={"context": 4096, "temperature": 0, "max_tokens": 60}))
+    assert ok(client.post("/api/models/load", json={"model": model})).json()["sees_pictures"]
     chat = ok(client.post("/api/chat/", json={})).json()["id"]
     answers = {}
     for name, color in (("red", (230, 20, 20)), ("blue", (20, 40, 230))):
