@@ -14,11 +14,12 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from loguru import logger
+from sqlalchemy.exc import OperationalError
 from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from api.routes import chat, files, folders, hub, models, other_apps, system, system_prompts
-from database.db import close_db, init_db
+from database.db import close_db, init_db, why_not_saved
 from engine.server import stop_leftover_server
 from services import services
 from utils.config import settings
@@ -81,6 +82,12 @@ class OnlyLocal:
 
 
 app.add_middleware(OnlyLocal)
+
+
+@app.exception_handler(OperationalError)
+async def storage_error(_request: Request, error: OperationalError) -> JSONResponse:
+    logger.opt(exception=error).error("The database failed")
+    return JSONResponse({"detail": why_not_saved(error)}, status_code=507)
 
 
 @app.exception_handler(Exception)

@@ -1,12 +1,15 @@
 import asyncio
 import base64
 import json
+import sqlite3
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, AsyncGenerator, Iterator
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.routes.models import memory_warning
 from engine.runtime import EngineError
@@ -511,3 +514,22 @@ def test_a_failed_retry_keeps_the_reply(client: TestClient, engine: FakeEngine) 
     engine.max_messages = 0
     assert reply(client, chat)[-1]["type"] == "error"
     assert client.get(f"/api/chat/{chat}/messages").json()[-1]["content"] == first["content"]
+
+
+def test_says_when_the_disk_is_full(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    chat = new_chat(client)
+    real, left = AsyncSession.commit, 1  # Enough for the question
+
+    async def commit(session: AsyncSession) -> None:
+        nonlocal left
+        if left == 0 and (session.new or session.dirty):
+            full = sqlite3.OperationalError("database or disk is full")
+            raise OperationalError("INSERT", {}, full)
+        left = max(0, left - 1)
+        await real(session)
+
+    monkeypatch.setattr(AsyncSession, "commit", commit)
+    last = reply(client, chat, content="Hi")[-1]
+    assert last["type"] == "error" and "disk is full" in last["error"]
+    response = client.post("/api/chat/", json={})
+    assert response.status_code == 507 and "disk is full" in response.json()["detail"]
