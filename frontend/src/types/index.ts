@@ -72,6 +72,9 @@ export interface Message {
     /** Files attached to the person's message. */
     files?: { name: string; picture?: boolean }[];
     edited?: boolean;
+    /** How many versions of this reply there are, and which one this is, from 0. */
+    versions?: number;
+    version?: number;
     /** Names of files that were too long, so the model saw parts of them. */
     partly_read?: string[];
   } | null;

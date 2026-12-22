@@ -10,7 +10,7 @@ import { errorText } from '@/utils/api';
 
 export function ChatPage() {
   const chatId = Number(useParams().chatId) || null;
-  const { chats, messages, summaries, live, models, engine, openChat, createChat, reply, continueReply, editReply, copyChat, stop } = useApp();
+  const { chats, messages, summaries, live, models, engine, openChat, createChat, reply, continueReply, editReply, chooseVersion, copyChat, stop } = useApp();
   const [problem, setProblem] = useState<{ chatId: number | null; text: string } | null>(null);
   const navigate = useNavigate();
   const scroller = useRef<HTMLDivElement>(null);
@@ -118,6 +118,11 @@ export function ChatPage() {
                 chatId={chatId}
                 busy={running}
                 onEdit={(text) => void edit(message, text)}
+                onVersion={(version) =>
+                  void chooseVersion(chatId, message.id, version).catch((caught) =>
+                    setProblem({ chatId, text: errorText(caught) }),
+                  )
+                }
                 onBranch={() => void branch(message.id)}
                 onRegenerate={message === lastReply ? () => void reply(chatId) : undefined}
                 onContinue={message === shown.at(-1) ? () => void continueReply(chatId) : undefined}

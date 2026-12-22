@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { ReplyEvent } from '@/types';
 import { encodePath, readEvents } from './api';
 import { describeMemory, formatAgo, formatMemory, formatParams, formatSize, groupByAge, modelName } from './format';
+import { markMath } from './math';
 
 describe('formatting', () => {
   it('shows sizes the way people know them', () => {
@@ -66,4 +67,12 @@ it('says where a model goes in memory', () => {
   const gib = 1024 ** 3;
   expect(describeMemory(7 * gib, 5.24 * gib)).toBe('7 GB graphics + 5.2 GB system memory');
   expect(describeMemory(0, 0.02 * gib)).toBe('0.1 GB system memory');
+});
+
+it('finds formulas, but leaves money and code alone', () => {
+  expect(markMath('So \\(a+b\\) and $x^2$ and $n$.')).toBe('So $$a+b$$ and $$x^2$$ and $$n$$.');
+  expect(markMath('\\[\\frac{1}{2}\\]').trim()).toBe('$$\n\\frac{1}{2}\n$$');
+  for (const same of ['It costs $5, or $10 for two.', '`$x^2$`', '```sh\necho $a=$b\n```', '$$y$$']) {
+    expect(markMath(same)).toBe(same);
+  }
 });

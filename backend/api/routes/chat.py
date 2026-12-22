@@ -75,12 +75,21 @@ class AttachedFile(BaseModel):
         return self
 
 
-def _without_file_text(extra: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-    """The interface shows the names of files, and fetches pictures when it needs them."""
-    if not extra or "files" not in extra:
+def _without_long_parts(extra: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """
+    The interface shows the names of files, and fetches pictures when it needs them. Of a
+    reply's other versions it only needs to know how many there are.
+    """
+    if not extra:
         return extra
-    files = [{"name": f["name"], "picture": "picture" in f} for f in extra["files"]]
-    return {**extra, "files": files}
+    shown = {name: value for name, value in extra.items() if name != "others"}
+    if "files" in extra:
+        shown["files"] = [
+            {"name": f["name"], "picture": "picture" in f} for f in extra["files"]
+        ]
+    if extra.get("others"):
+        shown["versions"] = len(extra["others"]) + 1
+    return shown
 
 
 class MessageResponse(BaseModel):
@@ -91,7 +100,7 @@ class MessageResponse(BaseModel):
     content: str
     thinking_content: Optional[str]
     tokens: Optional[int]
-    extra: Annotated[Optional[Dict[str, Any]], AfterValidator(_without_file_text)]
+    extra: Annotated[Optional[Dict[str, Any]], AfterValidator(_without_long_parts)]
     created_at: UtcDatetime
 
 
@@ -127,7 +136,7 @@ class ChatUpdate(BaseModel):
 class ReplyRequest(BaseModel):
     """
     Ask for a reply. With `content` this sends a message, without it the last
-    reply is written again. `replace_from` first removes that message and every
+    reply gets another version. `replace_from` first removes that message and every
     later one, which is how an earlier message is edited. Its files stay attached
     unless `files` has others. `continue_reply` goes on with the last reply where it
     stopped.
@@ -141,6 +150,10 @@ class ReplyRequest(BaseModel):
 
 class ReplyEdit(BaseModel):
     content: str = Field(min_length=1, max_length=1_000_000)
+
+
+class VersionChoice(BaseModel):
+    version: int = Field(ge=0)
 
 
 class CopyRequest(BaseModel):
@@ -352,6 +365,43 @@ async def edit_reply(
         raise HTTPException(404, "Reply not found")
     message.content = request.content
     message.extra = {**(message.extra or {}), "edited": True}
+    await _forget_summaries(db, chat_id, message_id)
+    await db.commit()
+    return message
+
+
+def _versions(message: Message) -> List[Dict[str, Any]]:
+    """Everything the model wrote for this reply, oldest first, including what is shown."""
+    extra = dict(message.extra or {})
+    versions = list(extra.pop("others", []))
+    versions.insert(extra.pop("version", 0), {
+        "content": message.content, "thinking_content": message.thinking_content,
+        "tokens": message.tokens, "extra": extra,
+    })
+    return versions
+
+
+def _show_version(message: Message, versions: List[Dict[str, Any]], at: int) -> None:
+    shown = versions[at]
+    message.content = shown["content"]
+    message.thinking_content = shown["thinking_content"]
+    message.tokens = shown["tokens"]
+    others = versions[:at] + versions[at + 1 :]
+    message.extra = {**shown["extra"], **({"others": others, "version": at} if others else {})}
+
+
+@router.post("/{chat_id}/messages/{message_id}/version", response_model=MessageResponse)
+async def choose_version(
+    chat_id: int, message_id: int, request: VersionChoice, db: AsyncSession = Depends(get_db)
+) -> Message:
+    """Go back to another version of a reply, which the model then takes as its own."""
+    message = await db.get(Message, message_id)
+    if message is None or message.chat_id != chat_id:
+        raise HTTPException(404, "Reply not found")
+    versions = _versions(message)
+    if request.version >= len(versions):
+        raise HTTPException(404, "There is no such version.")
+    _show_version(message, versions, request.version)
     await _forget_summaries(db, chat_id, message_id)
     await db.commit()
     return message
@@ -615,6 +665,7 @@ async def reply(
         await _forget_summaries(db, chat_id, request.replace_from)
     user_message: Optional[Message] = None
     unfinished: Optional[Message] = None
+    replaced_ids: List[int] = []
     if request.continue_reply:
         existing = await _get_messages(db, chat_id)
         if not existing or existing[-1].role != "assistant":
@@ -630,8 +681,9 @@ async def reply(
             chat.title = _title_from(request.content)
     else:
         existing = await _get_messages(db, chat_id)
+        # Kept until there is a new one, and after that as another version.
         while existing and existing[-1].role == "assistant":
-            await db.delete(existing.pop())
+            replaced_ids.append(existing.pop().id)
         if not existing:
             raise HTTPException(400, "There is no message to reply to.")
     model = services.engine.model
@@ -642,6 +694,7 @@ async def reply(
     earlier, turns, partly_read = await _what_the_model_sees(
         db, chat_id, _limit(services, settings)
     )
+    turns = [turn for turn in turns if turn.id not in replaced_ids]
     started: List[Dict[str, Any]] = []  # llama.cpp goes on with a reply at the end
     if unfinished:
         turns = [turn for turn in turns if turn.id != unfinished.id]
@@ -665,12 +718,19 @@ async def reply(
             async with async_session_maker() as session:
                 if await session.get(Chat, chat_id) is None:
                     return None  # The chat was deleted while the reply was being written
+                existing_id = unfinished_id or (replaced_ids[-1] if replaced_ids else None)
                 message = (
-                    await session.get(Message, unfinished_id) if unfinished_id
+                    await session.get(Message, existing_id) if existing_id
                     else Message(chat_id=chat_id, role="assistant", content="")
                 )
                 if message is None:
                     return None
+                versions = _versions(message) if replaced_ids else []
+                if versions:
+                    empty = {"content": "", "thinking_content": None, "tokens": None, "extra": {}}
+                    versions.append(empty)
+                    _show_version(message, versions, len(versions) - 1)
+                    message.created_at = utcnow()
                 message.content += text
                 message.thinking_content = (message.thinking_content or "") + thinking or None
                 message.tokens = (message.tokens or 0) + stats.get("tokens", 0) or None

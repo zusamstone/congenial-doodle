@@ -240,6 +240,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [openChat],
   );
 
+  const chooseVersion = useCallback<AppState['chooseVersion']>(
+    async (chatId, messageId, version) => {
+      await api.post(`/chat/${chatId}/messages/${messageId}/version`, { version });
+      await openChat(chatId);
+    },
+    [openChat],
+  );
+
   const write = useCallback(
     async (
       chatId: number, content?: string, replaceFrom?: number, files?: AttachedFile[],
@@ -333,13 +341,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
       chats, models, hardware, engine, downloads, offline, messages, summaries, live,
       refreshChats, refreshModels, refreshHardware, refreshDownloads, loadModel, unloadModel, installEngine,
       openChat, createChat, updateChat, deleteChat, reply, continueReply,
-      editReply, copyChat, shorten, updateSummary, stop,
+      editReply, chooseVersion, copyChat, shorten, updateSummary, stop,
     }),
     [
       chats, models, hardware, engine, downloads, offline, messages, summaries, live,
       refreshChats, refreshModels, refreshHardware, refreshDownloads, loadModel, unloadModel, installEngine,
       openChat, createChat, updateChat, deleteChat, reply, continueReply,
-      editReply, copyChat, shorten, updateSummary, stop,
+      editReply, chooseVersion, copyChat, shorten, updateSummary, stop,
     ],
   );
   return (

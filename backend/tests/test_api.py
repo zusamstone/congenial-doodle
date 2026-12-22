@@ -478,3 +478,32 @@ def test_folders_hold_chats_and_give_them_back(client: TestClient) -> None:
     after = next(one for one in client.get("/api/chat/").json() if one["id"] == chat)
     assert after["folder_id"] is None and after["updated_at"] == before["updated_at"]
     assert client.get("/api/folders/").json() == []
+
+
+def test_keeps_every_version_of_a_reply(client: TestClient, engine: FakeEngine) -> None:
+    chat = new_chat(client)
+    first = reply(client, chat, content="Hi")[-1]["message"]
+    path = f"/api/chat/{chat}/messages/{first['id']}"
+    client.put(path, json={"content": "First"})
+    second = reply(client, chat)[-1]["message"]
+    assert second["id"] == first["id"] and second["content"] == first["content"]
+    assert (second["extra"]["versions"], second["extra"]["version"]) == (2, 1)
+    assert "others" not in second["extra"] and "edited" not in second["extra"]
+    assert engine.requests[-1][-1]["content"] == "Hi", "It must not see the old one"
+
+    old = client.post(f"{path}/version", json={"version": 0}).json()
+    assert (old["content"], old["extra"]["version"], old["extra"]["versions"]) == ("First", 0, 2)
+    assert reply(client, chat)[-1]["message"]["extra"]["version"] == 2
+    contents = [
+        client.post(f"{path}/version", json={"version": at}).json()["content"] for at in range(3)
+    ]
+    assert contents == ["First", first["content"], first["content"]]
+    assert client.post(f"{path}/version", json={"version": 3}).status_code == 404
+
+
+def test_a_failed_retry_keeps_the_reply(client: TestClient, engine: FakeEngine) -> None:
+    chat = new_chat(client)
+    first = reply(client, chat, content="Hi")[-1]["message"]
+    engine.max_messages = 0
+    assert reply(client, chat)[-1]["type"] == "error"
+    assert client.get(f"/api/chat/{chat}/messages").json()[-1]["content"] == first["content"]

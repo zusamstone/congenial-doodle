@@ -49,6 +49,8 @@ export interface AppState {
   continueReply: (chatId: number) => Promise<void>;
   /** Change what the model said. */
   editReply: (chatId: number, messageId: number, content: string) => Promise<void>;
+  /** Show another version of a reply, counted from 0. */
+  chooseVersion: (chatId: number, messageId: number, version: number) => Promise<void>;
   /** Copy a chat up to a message, or all of it. */
   copyChat: (chatId: number, until?: number) => Promise<Chat>;
   /** Sum up everything but the last question and its answer. */

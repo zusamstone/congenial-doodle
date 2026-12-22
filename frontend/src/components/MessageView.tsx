@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react';
-import { Check, ChevronRight, Copy, FileText, GitBranch, Pencil, RotateCcw, StepForward } from 'lucide-react';
+import { Check, ChevronLeft, ChevronRight, Copy, FileText, GitBranch, Pencil, RotateCcw, StepForward } from 'lucide-react';
 import type { Message } from '@/types';
 import { modelName } from '@/utils/format';
 import { Markdown } from './Markdown';
@@ -25,9 +25,10 @@ interface Props {
   onRegenerate?: () => void;
   onContinue?: () => void;
   onBranch: () => void;
+  onVersion: (version: number) => void;
 }
 
-export function MessageView({ message, chatId, busy, onEdit, onRegenerate, onContinue, onBranch }: Props) {
+export function MessageView({ message, chatId, busy, onEdit, onRegenerate, onContinue, onBranch, onVersion }: Props) {
   const [copied, setCopied] = useState(false);
   const [draft, setDraft] = useState<string | null>(null);
   const copy = async () => {
@@ -118,6 +119,8 @@ export function MessageView({ message, chatId, busy, onEdit, onRegenerate, onCon
       {icon}
     </button>
   );
+  const versions = message.extra?.versions ?? 1;
+  const version = message.extra?.version ?? 0;
   const leftOut = message.extra?.left_out;
   const speed = message.extra?.tokens_per_second;
   return (
@@ -125,6 +128,29 @@ export function MessageView({ message, chatId, busy, onEdit, onRegenerate, onCon
       {message.thinking_content && <Thinking text={message.thinking_content} active={false} />}
       <Markdown>{message.content}</Markdown>
       <div className="mt-1 -ml-2 flex items-center">
+        {versions > 1 && (
+          <span className="mr-1 flex items-center text-xs text-muted">
+            <button
+              className="btn-icon w-6"
+              aria-label="Previous version"
+              title="Previous version"
+              disabled={busy || version === 0}
+              onClick={() => onVersion(version - 1)}
+            >
+              <ChevronLeft className="size-4" />
+            </button>
+            {version + 1}/{versions}
+            <button
+              className="btn-icon w-6"
+              aria-label="Next version"
+              title="Next version"
+              disabled={busy || version === versions - 1}
+              onClick={() => onVersion(version + 1)}
+            >
+              <ChevronRight className="size-4" />
+            </button>
+          </span>
+        )}
         {copyButton}
         {onRegenerate && button('Try again', <RotateCcw className="size-4" />, onRegenerate)}
         {onContinue && button('Continue this reply', <StepForward className="size-4" />, onContinue)}

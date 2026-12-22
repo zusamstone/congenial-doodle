@@ -124,6 +124,9 @@
   .markdown pre code {
     @apply block overflow-x-auto p-4 font-mono text-[0.8125rem] leading-6;
   }
+  .markdown .katex-display {
+    @apply overflow-x-auto overflow-y-hidden py-1;
+  }
   .markdown table {
     @apply block w-full overflow-x-auto border-collapse text-sm;
   }
