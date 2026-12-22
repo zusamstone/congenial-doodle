@@ -175,6 +175,8 @@ def run_in_window(webview: Any, backend: Backend) -> None:
 
     # Debug mode is what gives the window a right-click menu, for copy and paste.
     webview.settings["OPEN_DEVTOOLS_IN_DEBUG"] = False
+    # Without this, saving a chat to a file does nothing.
+    webview.settings["ALLOW_DOWNLOADS"] = True
     # Private mode would forget the theme and the last model every time.
     webview.start(
         open_app, debug=True, private_mode=False, storage_path=str(get_data_dir() / "window")

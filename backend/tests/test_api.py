@@ -129,6 +129,8 @@ def test_drops_the_oldest_messages_when_a_chat_is_too_long(
     engine.max_messages = 1
     assert reply(client, chat, content="Two")[-1]["type"] == "done"
     assert engine.requests[-1] == [{"role": "user", "content": "Two"}]
+    last = client.get(f"/api/chat/{chat}/messages").json()[-1]
+    assert last["extra"]["left_out"] == 2
 
 
 def test_keeps_what_was_written_before_a_failure(client: TestClient, engine: FakeEngine) -> None:
@@ -293,3 +295,31 @@ def test_estimates_follow_an_engine_that_cannot_use_the_card(
     assert hardware["gpus"] and hardware["gpu_unusable"]
     assert hardware["guidance"]["gpu_params"] == 0
     file.unlink()
+
+
+def test_searches_what_was_written(client: TestClient) -> None:
+    chat = new_chat(client)
+    reply(client, chat, content="A plan for the garden\nwith 100% more ZUCCHINI and beans")
+    found = client.get("/api/chat/search", params={"q": "zucchini"}).json()
+    assert [one["chat_id"] for one in found] == [chat]
+    assert "100% more ZUCCHINI" in found[0]["snippet"]
+    # A percent sign is a wildcard in SQL, and mustn't be one here.
+    assert client.get("/api/chat/search", params={"q": "100%z"}).json() == []
+    assert client.get("/api/chat/search", params={"q": "z"}).status_code == 422
+
+
+def test_saves_a_chat_to_a_file(client: TestClient) -> None:
+    chat = new_chat(client)
+    reply(client, chat, content="What is 1/2: ½?")
+    saved = client.get(f"/api/chat/{chat}/export")
+    assert saved.headers["content-disposition"].endswith("What%20is%201%202%20%C2%BD.md")
+    assert saved.text == (
+        "# What is 1/2: ½?\n\n**You**\n\nWhat is 1/2: ½?\n\n**model**\n\nHello there\n"
+    )
+
+
+def test_a_chat_can_have_its_own_instructions(client: TestClient, engine: FakeEngine) -> None:
+    chat = new_chat(client)
+    client.patch(f"/api/chat/{chat}", json={"system_prompt": "Speak like a pirate"})
+    reply(client, chat, content="Hi")
+    assert engine.requests[-1][0] == {"role": "system", "content": "Speak like a pirate"}

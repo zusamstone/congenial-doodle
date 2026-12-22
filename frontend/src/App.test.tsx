@@ -114,3 +114,17 @@ it('previews memory, warns, and saves settings for one model', async () => {
   await waitFor(() => expect(screen.queryByText('Model settings')).toBeNull());
   expect(bodies.at(-1)).toEqual({ context: 40960, gpu_layers: 32, temperature: null });
 });
+
+it('searches inside chats, and opens the search with Ctrl+K', async () => {
+  const chat = { pinned: false, model: null, system_prompt: null, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z' };
+  RESPONSES['/api/chat/'] = [{ ...chat, id: 1, title: 'Garden' }, { ...chat, id: 2, title: 'Taxes' }];
+  RESPONSES['/api/chat/search'] = [{ chat_id: 1, snippet: '...more zucchini...' }];
+  window.history.pushState({}, '', '/');
+  render(<App />);
+  expect(await screen.findByText('Taxes')).toBeTruthy();
+  await userEvent.keyboard('{Control>}k{/Control}');
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('searchbox')));
+  await userEvent.keyboard('zucchini');
+  expect(await screen.findByText('...more zucchini...')).toBeTruthy();
+  expect(screen.queryByText('Taxes')).toBeNull();
+});

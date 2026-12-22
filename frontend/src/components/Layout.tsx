@@ -1,13 +1,36 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { PanelLeft } from 'lucide-react';
-import { Outlet } from 'react-router-dom';
+import { Outlet, useNavigate } from 'react-router-dom';
 import { useApp } from '@/state/app';
+import { ChatActions } from './ChatActions';
 import { ModelPicker } from './ModelPicker';
 import { Sidebar } from './Sidebar';
+import { SEARCH_ID } from './searchId';
 
 export function Layout() {
-  const { offline } = useApp();
+  const { offline, stop } = useApp();
   const [open, setOpen] = useState(() => window.innerWidth >= 768);
+  const navigate = useNavigate();
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      const control = event.ctrlKey || event.metaKey;
+      if (control && !event.shiftKey && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        setOpen(true);
+        // The sidebar may only just be opening.
+        setTimeout(() => document.getElementById(SEARCH_ID)?.focus());
+      } else if (control && event.shiftKey && event.key.toLowerCase() === 'o') {
+        event.preventDefault();
+        navigate('/');
+      } else if (event.key === 'Escape' && !document.querySelector('dialog[open]')) {
+        stop();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [navigate, stop]);
+
   return (
     <div className="flex h-dvh overflow-hidden">
       {open && <Sidebar onClose={() => setOpen(false)} />}
@@ -19,6 +42,7 @@ export function Layout() {
             </button>
           )}
           <ModelPicker />
+          <ChatActions />
         </header>
         {offline && (
           <p role="alert" className="bg-bad/15 px-4 py-2 text-sm text-bad">

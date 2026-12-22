@@ -1,16 +1,24 @@
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { HardDrive, PanelLeft, Pencil, Pin, Search, Settings, SquarePen, Trash2 } from 'lucide-react';
 import clsx from 'clsx';
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { useApp } from '@/state/app';
 import type { Chat } from '@/types';
 import { groupByAge } from '@/utils/format';
+import { api } from '@/utils/api';
 import { ConfirmDialog } from './ConfirmDialog';
+import { SEARCH_ID } from './searchId';
 
-function Item({ to, icon, children }: { to: string; icon: ReactNode; children: ReactNode }) {
+function Item({ to, icon, title, children }: {
+  to: string;
+  icon: ReactNode;
+  title?: string;
+  children: ReactNode;
+}) {
   return (
     <NavLink
       to={to}
+      title={title}
       end
       className={({ isActive }) =>
         clsx(
@@ -25,7 +33,7 @@ function Item({ to, icon, children }: { to: string; icon: ReactNode; children: R
   );
 }
 
-function ChatItem({ chat, onDelete }: { chat: Chat; onDelete: () => void }) {
+function ChatItem({ chat, snippet, onDelete }: { chat: Chat; snippet?: string; onDelete: () => void }) {
   const { updateChat } = useApp();
   const [editing, setEditing] = useState(false);
   if (editing) {
@@ -63,6 +71,7 @@ function ChatItem({ chat, onDelete }: { chat: Chat; onDelete: () => void }) {
         }
       >
         {chat.title}
+        {snippet && <span className="block truncate text-xs text-muted">{snippet}</span>}
       </NavLink>
       <div className="absolute inset-y-0 right-1 flex items-center opacity-0 group-focus-within:opacity-100 group-hover:opacity-100">
         <button
@@ -95,7 +104,33 @@ export function Sidebar({ onClose }: { onClose: () => void }) {
   const [deleting, setDeleting] = useState<Chat | null>(null);
   const navigate = useNavigate();
   const { pathname } = useLocation();
-  const matches = chats.filter((chat) => chat.title.toLowerCase().includes(query.toLowerCase()));
+  const [found, setFound] = useState<{ query: string; snippets: Map<number, string> } | null>(null);
+  const wanted = query.trim();
+  const snippets = found?.query === wanted ? found.snippets : undefined;
+  const matches = chats.filter(
+    (chat) => chat.title.toLowerCase().includes(wanted.toLowerCase()) || snippets?.has(chat.id),
+  );
+
+  // Titles match at once. What was written in the chats takes a moment.
+  useEffect(() => {
+    if (wanted.length < 2) return;
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      api
+        .get<{ chat_id: number; snippet: string }[]>(
+          `/chat/search?${new URLSearchParams({ q: wanted })}`,
+          controller.signal,
+        )
+        .then((results) =>
+          setFound({ query: wanted, snippets: new Map(results.map((r) => [r.chat_id, r.snippet])) }),
+        )
+        .catch(() => undefined);
+    }, 200);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [wanted]);
 
   const confirmDelete = async () => {
     if (!deleting) return;
@@ -113,7 +148,7 @@ export function Sidebar({ onClose }: { onClose: () => void }) {
         </button>
       </div>
       <nav className="space-y-0.5 px-2" aria-label="Main">
-        <Item to="/" icon={<SquarePen className="size-4" />}>
+        <Item to="/" title="Ctrl+Shift+O" icon={<SquarePen className="size-4" />}>
           New chat
         </Item>
         <Item to="/discover" icon={<Search className="size-4" />}>
@@ -123,12 +158,13 @@ export function Sidebar({ onClose }: { onClose: () => void }) {
           My models
         </Item>
       </nav>
-      {chats.length > 5 && (
+      {chats.length > 0 && (
         <div className="px-3 pt-3">
           <input
+            id={SEARCH_ID}
             className="field py-1.5"
             type="search"
-            placeholder="Search chats"
+            placeholder="Search chats (Ctrl+K)"
             aria-label="Search chats"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
@@ -140,11 +176,11 @@ export function Sidebar({ onClose }: { onClose: () => void }) {
           <section key={group.label}>
             <h2 className="px-3 pt-4 pb-1 text-xs font-medium text-muted">{group.label}</h2>
             {group.items.map((chat) => (
-              <ChatItem key={chat.id} chat={chat} onDelete={() => setDeleting(chat)} />
+              <ChatItem key={chat.id} chat={chat} snippet={snippets?.get(chat.id)} onDelete={() => setDeleting(chat)} />
             ))}
           </section>
         ))}
-        {query && matches.length === 0 && (
+        {wanted && matches.length === 0 && (
           <p className="px-3 pt-4 text-sm text-muted">No chats match.</p>
         )}
       </div>

@@ -44,7 +44,12 @@ export interface Message {
   content: string;
   thinking_content: string | null;
   tokens: number | null;
-  extra: { model?: string; tokens_per_second?: number | null } | null;
+  extra: {
+    model?: string;
+    tokens_per_second?: number | null;
+    /** How many older messages the model couldn't look back on. */
+    left_out?: number;
+  } | null;
   created_at: string;
 }
 

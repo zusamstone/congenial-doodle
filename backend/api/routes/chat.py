@@ -1,11 +1,14 @@
 """Conversation routes, including streamed replies."""
 import json
+import re
 from contextlib import aclosing
 from datetime import datetime, timezone
+from pathlib import PurePosixPath
 from typing import Annotated, Any, AsyncGenerator, Dict, List, Optional
+from urllib.parse import quote
 
 import anyio
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.responses import StreamingResponse
 from loguru import logger
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
@@ -61,6 +64,11 @@ class MessageResponse(BaseModel):
     created_at: UtcDatetime
 
 
+class SearchResult(BaseModel):
+    chat_id: int
+    snippet: str
+
+
 class ChatCreate(BaseModel):
     title: str = Field(DEFAULT_TITLE, min_length=1, max_length=255)
 
@@ -103,6 +111,33 @@ async def list_chats(db: AsyncSession = Depends(get_db)) -> List[Chat]:
     return list(result.scalars())
 
 
+def _snippet(content: str, query: str) -> str:
+    """The words around what was searched for."""
+    line = " ".join(content.split())
+    at = max(0, line.lower().find(query.lower()))
+    start = max(0, at - 30)
+    end = at + len(query) + 60
+    return ("..." if start else "") + line[start:end] + ("..." if end < len(line) else "")
+
+
+@router.get("/search", response_model=List[SearchResult])
+async def search_messages(
+    q: Annotated[str, Query(min_length=2, max_length=200)], db: AsyncSession = Depends(get_db)
+) -> List[SearchResult]:
+    """Find chats by what was written in them, with the newest match of each."""
+    result = await db.execute(
+        select(Message.chat_id, Message.content)
+        .where(Message.content.icontains(q.strip(), autoescape=True))
+        .order_by(desc(Message.id))
+        .limit(1000)
+    )
+    found: Dict[int, SearchResult] = {}
+    for chat_id, content in result:
+        if chat_id not in found:
+            found[chat_id] = SearchResult(chat_id=chat_id, snippet=_snippet(content, q.strip()))
+    return list(found.values())
+
+
 @router.post("/", response_model=ChatResponse, status_code=201)
 async def create_chat(request: ChatCreate, db: AsyncSession = Depends(get_db)) -> Chat:
     chat = Chat(title=request.title)
@@ -139,6 +174,26 @@ async def list_messages(chat_id: int, db: AsyncSession = Depends(get_db)) -> Lis
     return await _get_messages(db, chat_id)
 
 
+@router.get("/{chat_id}/export")
+async def export_chat(chat_id: int, db: AsyncSession = Depends(get_db)) -> Response:
+    """The chat as a Markdown file, which any text editor opens."""
+    chat = await _get_chat(db, chat_id)
+    parts = [f"# {chat.title}"]
+    for message in await _get_messages(db, chat_id):
+        name = "You"
+        if message.role == "assistant":
+            model = (message.extra or {}).get("model")
+            name = PurePosixPath(model).stem if model else "Model"
+        parts.append(f"**{name}**\n\n{message.content}")
+    # Windows doesn't allow these characters in file names, nor a name that ends in a dot.
+    name = re.sub(r'[ \\/:*?"<>|\x00-\x1f]+', " ", chat.title).strip(" .") or "Chat"
+    return Response(
+        "\n\n".join(parts) + "\n",
+        media_type="text/markdown; charset=utf-8",
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}.md"},
+    )
+
+
 class ClosingStream(StreamingResponse):
     """
     Closes its source as soon as the person disconnects. Otherwise Python does that
@@ -165,7 +220,11 @@ def _event(kind: str, **data: Any) -> str:
 async def _generate(
     services: Services, history: List[Dict[str, str]], system: str, settings: AppSettings
 ) -> AsyncGenerator[Dict[str, Any], None]:
-    """Stream a reply, dropping the oldest messages if the conversation is too long."""
+    """
+    Stream a reply, dropping the oldest messages if the conversation is too long. Then
+    {left_out} says how many.
+    """
+    total = len(history)
     sampling = {"temperature": settings.temperature, "top_p": settings.top_p}
     prefix = [{"role": "system", "content": system}] if system else []
     while True:
@@ -173,6 +232,8 @@ async def _generate(
             async with aclosing(services.engine.chat(prefix + history, sampling)) as pieces:
                 async for piece in pieces:
                     yield piece
+            if len(history) < total:
+                yield {"left_out": total - len(history)}
             return
         except ContextFullError:
             # Keep starting on a question, as many chat templates require it.
@@ -235,7 +296,7 @@ async def reply(
     sent = MessageResponse.model_validate(user_message) if user_message else None
 
     async def stream() -> AsyncGenerator[str, None]:
-        text, thinking, stats = "", "", {}
+        text, thinking, stats, left_out = "", "", {}, 0
         saved: Optional[MessageResponse] = None
 
         async def save() -> Optional[MessageResponse]:
@@ -247,7 +308,10 @@ async def reply(
                 message = Message(
                     chat_id=chat_id, role="assistant", content=text,
                     thinking_content=thinking or None, tokens=stats.get("tokens"),
-                    extra={"model": model, "tokens_per_second": stats.get("tokens_per_second")},
+                    extra={
+                        "model": model, "tokens_per_second": stats.get("tokens_per_second"),
+                        "left_out": left_out,
+                    },
                 )
                 session.add(message)
                 await session.commit()
@@ -264,6 +328,8 @@ async def reply(
                     elif "thinking" in piece:
                         thinking += piece["thinking"]
                         yield _event("thinking", text=piece["thinking"])
+                    elif "left_out" in piece:
+                        left_out = piece["left_out"]
                     else:
                         known = {k: v for k, v in piece["stats"].items() if v is not None}
                         stats = {**stats, **known}

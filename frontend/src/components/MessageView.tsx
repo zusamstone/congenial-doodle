@@ -90,6 +90,7 @@ export function MessageView({ message, busy, onEdit, onRegenerate }: Props) {
     );
   }
 
+  const leftOut = message.extra?.left_out;
   const speed = message.extra?.tokens_per_second;
   return (
     <div className="group">
@@ -102,11 +103,18 @@ export function MessageView({ message, busy, onEdit, onRegenerate }: Props) {
             <RotateCcw className="size-4" />
           </button>
         )}
-        <span className="ml-2 truncate text-xs text-muted opacity-0 group-hover:opacity-100">
+        <span className="ml-2 truncate text-xs text-muted">
           {message.extra?.model && modelName(message.extra.model)}
           {speed ? `, ${speed.toFixed(1)} tokens per second` : ''}
         </span>
       </div>
+      {!!leftOut && (
+        <p className="mt-1 text-xs text-muted">
+          This chat is longer than the model can look back on, so it didn't see the oldest{' '}
+          {leftOut === 1 ? 'message' : `${leftOut} messages`}. A longer conversation length in the
+          model's settings helps.
+        </p>
+      )}
     </div>
   );
 }
