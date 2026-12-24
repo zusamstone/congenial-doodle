@@ -40,7 +40,7 @@
 - **The installer** is built only from `backend/requirements-build.lock`, which fixes every version and checksum. After changing the requirements, make it again with the command at its top. CI scans every installer with Windows Defender (`scripts/scan_installer.ps1`). Never add Defender exclusions.
 - **Dependencies**: `backend/requirements.txt` holds only what the app uses. Everything in it must have Windows wheels.
 - **Checks**: `ruff check .` and `python -m pytest` in `backend`; `npm run lint`, `npm test` and `npm run build` in `frontend`. CI also builds the installer, installs it and uses the app on Windows (`scripts/smoke_test.py`).
-- **Claude's review** (`.github/workflows/claude-review.yml`) runs when a pull request is opened, reopened or marked ready, not on every push. It needs the repository secret `CLAUDE_CODE_OAUTH_TOKEN`.
+- **Claude's review** (`.github/workflows/claude-review.yml`) uses Anthropic's action. It runs when a pull request is opened or marked ready, not on every push, and when the owner writes `@claude` in a comment on one. It needs the repository secret `CLAUDE_CODE_OAUTH_TOKEN`.
 - **Not connected**: `electron/`, `backend/embeddings`, `backend/context`, `backend/models`, `api/routes/embeddings.py` and `api/routes/lora.py`.
 
 ---
