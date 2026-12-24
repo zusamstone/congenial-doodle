@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react';
-import { Check, ChevronLeft, ChevronRight, Copy, FileText, GitBranch, Pencil, RotateCcw, StepForward } from 'lucide-react';
+import { Brain, Check, ChevronLeft, ChevronRight, Copy, FileText, GitBranch, Pencil, RotateCcw, StepForward } from 'lucide-react';
 import type { Message } from '@/types';
 import { modelName } from '@/utils/format';
 import { Markdown } from './Markdown';
@@ -7,9 +7,10 @@ import { Markdown } from './Markdown';
 export function Thinking({ text, active }: { text: string; active: boolean }) {
   return (
     <details className="group mb-3 text-sm text-muted">
-      <summary className="flex cursor-pointer list-none items-center gap-1 select-none hover:text-text">
-        <ChevronRight className="size-4 transition-transform group-open:rotate-90" />
+      <summary className="flex cursor-pointer list-none items-center gap-1.5 select-none hover:text-text">
+        <Brain className="size-4" />
         {active ? <span className="animate-pulse">Thinking</span> : 'Thought process'}
+        <ChevronRight className="size-4 transition-transform group-open:rotate-90" />
       </summary>
       <div className="mt-2 ml-2 border-l-2 pl-4 leading-6 whitespace-pre-wrap">{text.trim()}</div>
     </details>
@@ -45,11 +46,11 @@ export function MessageView({ message, chatId, busy, onEdit, onRegenerate, onCon
   const reply = message.role === 'assistant';
   if (draft !== null) {
     return (
-      <div className="rounded-3xl border bg-raised p-4">
+      <div className="card p-4 focus-within:border-accent">
         <textarea
           autoFocus
           aria-label="Edit message"
-          className="w-full resize-none bg-transparent outline-none"
+          className="reading w-full resize-none bg-transparent outline-none"
           rows={Math.min(reply ? 24 : 12, Math.max(reply ? 6 : 0, draft.split('\n').length + 1))}
           value={draft}
           onChange={(event) => setDraft(event.target.value)}
@@ -95,7 +96,7 @@ export function MessageView({ message, chatId, busy, onEdit, onRegenerate, onCon
             ))}
           </ul>
         )}
-        <div className="max-w-[80%] rounded-3xl bg-panel px-5 py-2.5 leading-7 break-words whitespace-pre-wrap">
+        <div className="max-w-[80%] bubble reading rounded-3xl rounded-br-lg bg-bubble px-5 py-2.5 break-words whitespace-pre-wrap">
           {message.content}
         </div>
         <div className="mt-1 -mb-4 flex opacity-0 group-focus-within:opacity-100 group-hover:opacity-100">
@@ -127,7 +128,7 @@ export function MessageView({ message, chatId, busy, onEdit, onRegenerate, onCon
     <div className="group">
       {message.thinking_content && <Thinking text={message.thinking_content} active={false} />}
       <Markdown>{message.content}</Markdown>
-      <div className="mt-1 -ml-2 flex items-center">
+      <div className="mt-2 -ml-2 flex items-center">
         {versions > 1 && (
           <span className="mr-1 flex items-center text-xs text-muted">
             <button

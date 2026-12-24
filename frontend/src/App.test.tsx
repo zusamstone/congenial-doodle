@@ -216,3 +216,38 @@ it('shows chats in their folders, and closes a folder', async () => {
   RESPONSES['/api/folders/'] = [];
   localStorage.clear();
 });
+
+it('changes the look at once, and remembers it', async () => {
+  RESPONSES['/api/system/settings'] = {
+    context: 8192, temperature: 0.7, system_prompt: '', models_dir: null, models_path: '',
+    unload_after: 30, other_apps: false, compact: false, compact_share: 0.8, compact_tokens: null,
+    compact_prompt: '', default_compact_prompt: '',
+  };
+  window.history.pushState({}, '', '/settings');
+  render(<App />);
+  const root = document.documentElement;
+  await userEvent.click(screen.getByRole('radio', { name: 'Sepia' }));
+  await userEvent.click(screen.getByRole('radio', { name: 'Dark' }));
+  await userEvent.click(screen.getByRole('radio', { name: 'Large' }));
+  expect(root.dataset.scheme).toBe('sepia');
+  expect(root.classList.contains('dark')).toBe(true);
+  expect(root.style.getPropertyValue('--reading-size')).toBe('1.125rem');
+
+  cleanup();
+  render(<App />);
+  expect(screen.getByRole('radio', { name: 'Sepia' })).toHaveProperty('checked', true);
+  expect(screen.getByRole('radio', { name: 'Large' })).toHaveProperty('checked', true);
+  localStorage.clear();
+});
+
+it('starts a message for someone who has no question yet', async () => {
+  RESPONSES['/api/models/'] = [
+    { id: 'a/b/m.gguf', name: 'm', quant: null, size: 4e9, params: null, fit: 'gpu', gpu_share: 1 },
+  ];
+  window.history.pushState({}, '', '/');
+  render(<App />);
+  await userEvent.click(await screen.findByRole('button', { name: 'Ideas' }));
+  await userEvent.type(screen.getByRole('textbox', { name: 'Message' }), 'a party');
+  expect(screen.getByDisplayValue('Give me ten ideas for a party')).toBeTruthy();
+  RESPONSES['/api/models/'] = [];
+});

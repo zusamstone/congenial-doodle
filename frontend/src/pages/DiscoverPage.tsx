@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
-import { Download, Heart, Search } from 'lucide-react';
+import { Brain, Clock, Download, Eye, Heart, Search, Wrench, type LucideIcon } from 'lucide-react';
 import clsx from 'clsx';
 import { useSearchParams } from 'react-router-dom';
 import { Downloads } from '@/components/Downloads';
+import { EmptyState } from '@/components/EmptyState';
 import { FitBadge } from '@/components/FitBadge';
 import { HardwareSummary } from '@/components/HardwareSummary';
 import { ModelDetails } from '@/components/ModelDetails';
@@ -18,10 +19,10 @@ const SORTS: { value: HubSort; label: string }[] = [
   { value: 'created', label: 'Newest' },
 ];
 
-const ABILITIES: { value: Ability; label: string; short: string }[] = [
-  { value: 'pictures', label: 'Sees pictures', short: 'Pictures' },
-  { value: 'reasoning', label: 'Thinks first', short: 'Thinking' },
-  { value: 'tools', label: 'Uses tools', short: 'Tools' },
+const ABILITIES: { value: Ability; label: string; short: string; icon: LucideIcon }[] = [
+  { value: 'pictures', label: 'Sees pictures', short: 'Pictures', icon: Eye },
+  { value: 'reasoning', label: 'Thinks first', short: 'Thinking', icon: Brain },
+  { value: 'tools', label: 'Uses tools', short: 'Tools', icon: Wrench },
 ];
 
 interface Page {
@@ -95,7 +96,9 @@ function Row({ model, sort, selected, onSelect }: {
         </span>
         {ABILITIES.filter((ability) => ability.value !== 'tools' && model.abilities.includes(ability.value)).map(
           (ability) => (
-            <span key={ability.value}>{ability.short}</span>
+            <span key={ability.value} className="flex items-center gap-1">
+              <ability.icon className="size-3.5" aria-hidden="true" /> {ability.short}
+            </span>
           ),
         )}
         {model.qat && (
@@ -103,9 +106,25 @@ function Row({ model, sort, selected, onSelect }: {
             QAT
           </span>
         )}
-        {date && <span>{`${sort === 'created' ? 'Added' : 'Updated'} ${formatAgo(date)}`}</span>}
+        {date && <span className="flex items-center gap-1"><Clock className="size-3.5" aria-hidden="true" /> {`${sort === 'created' ? 'Added' : 'Updated'} ${formatAgo(date)}`}</span>}
       </span>
     </button>
+  );
+}
+
+/** The shape of the results, so the page doesn't jump when they arrive. */
+function RowsLoading() {
+  return (
+    <div role="status" className="-mx-2 animate-pulse">
+      <span className="sr-only">Searching</span>
+      {[52, 68, 44, 60, 48].map((width) => (
+        <div key={width} className="space-y-2.5 px-4 py-3.5">
+          <div className="h-4 rounded bg-hover" style={{ width: `${width}%` }} />
+          <div className="h-3 w-1/4 rounded bg-hover" />
+          <div className="h-3 w-3/5 rounded bg-hover" />
+        </div>
+      ))}
+    </div>
   );
 }
 
@@ -212,7 +231,7 @@ export function DiscoverPage() {
             <label className="flex items-center gap-2">
               Sort by
               <select
-                className="rounded-lg border bg-raised px-2 py-1.5"
+                className="field w-auto py-1.5"
                 value={sort}
                 onChange={(event) => update({ sort: event.target.value })}
               >
@@ -226,7 +245,7 @@ export function DiscoverPage() {
             <label className="flex items-center gap-2">
               Show
               <select
-                className="rounded-lg border bg-raised px-2 py-1.5"
+                className="field w-auto py-1.5"
                 value={ability ?? ''}
                 onChange={(event) => update({ can: event.target.value || null })}
               >
@@ -249,7 +268,7 @@ export function DiscoverPage() {
             </label>
           </div>
           {loading ? (
-            <p className="py-8 text-center text-sm text-muted">Searching</p>
+            <RowsLoading />
           ) : (
             <div className="-mx-2 space-y-0.5">
               {visible.map((model) => (
@@ -262,9 +281,12 @@ export function DiscoverPage() {
                 />
               ))}
               {visible.length === 0 && !results.error && (
-                <p className="py-8 text-center text-sm text-muted">
-                  {hidden ? 'The models found so far are too big for this PC.' : 'No models match.'}
-                </p>
+                <EmptyState
+                  mood="thinking"
+                  title={hidden ? 'The models found so far are too big for this PC.' : 'No models match.'}
+                >
+                  Try another name, or fewer words.
+                </EmptyState>
               )}
               {hidden > 0 && (
                 <p className="px-4 pt-2 text-xs text-muted">

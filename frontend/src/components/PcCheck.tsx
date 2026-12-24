@@ -23,8 +23,8 @@ export function PcCheck() {
   };
 
   return (
-    <section className="space-y-2">
-      <h2 className="text-sm font-medium">Check this PC</h2>
+    <section className="space-y-2 border-t pt-5">
+      <h3 className="text-sm font-medium">Check this PC</h3>
       <p className="text-xs text-muted">
         Shows your hardware, what the engine uses and how fast the loaded model writes, in case
         something is slow. Nothing from your chats is in it, and it stays on this PC until you copy
@@ -46,7 +46,7 @@ export function PcCheck() {
         </p>
       )}
       {report && (
-        <pre className="max-h-96 overflow-auto rounded-xl border bg-raised p-3 text-xs leading-5" tabIndex={0}>
+        <pre className="max-h-96 overflow-auto rounded-xl border bg-panel p-3 text-xs leading-5" tabIndex={0}>
           {report}
         </pre>
       )}

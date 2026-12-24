@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import {
-  FolderClosed, FolderInput, FolderMinus, FolderOpen, HardDrive, PanelLeft, Pencil, Pin, Search,
-  Settings, SquarePen, Trash2,
+  FolderClosed, FolderInput, FolderMinus, FolderOpen, Library, PackageSearch, PanelLeft, Pencil, Pin,
+  Search, Settings, SquarePen, Trash2,
 } from 'lucide-react';
 import clsx from 'clsx';
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
@@ -10,6 +10,7 @@ import type { Chat, Folder } from '@/types';
 import { groupByAge } from '@/utils/format';
 import { api } from '@/utils/api';
 import { ConfirmDialog } from './ConfirmDialog';
+import { Doodle } from './Doodle';
 import { MoveDialog } from './MoveDialog';
 import { SEARCH_ID } from './searchId';
 
@@ -27,7 +28,7 @@ function Item({ to, icon, title, children }: {
       className={({ isActive }) =>
         clsx(
           'flex items-center gap-3 rounded-lg px-3 py-2 text-sm hover:bg-hover',
-          isActive && to !== '/' && 'bg-hover',
+          isActive && to !== '/' && 'bg-hover font-medium',
         )
       }
     >
@@ -157,7 +158,7 @@ function ChatItem({ chat, snippet, onDelete, onMove }: {
           clsx(
             'block truncate rounded-lg px-3 py-1.5 text-sm hover:bg-hover',
             'group-focus-within:pr-31 group-hover:pr-31',
-            isActive && 'bg-hover',
+            isActive && 'bg-hover font-medium',
           )
         }
       >
@@ -260,9 +261,12 @@ export function Sidebar({ onClose }: { onClose: () => void }) {
   const loose = matches.filter((chat) => chat.folder_id === null || !known.has(chat.folder_id));
 
   return (
-    <aside className="flex w-64 shrink-0 flex-col border-r bg-panel">
-      <div className="flex h-12 items-center justify-between pr-2 pl-4">
-        <span className="font-semibold">Congenial Doodle</span>
+    <aside className="flex w-64 shrink-0 flex-col border-r bg-panel max-md:absolute max-md:inset-y-0 max-md:left-0 max-md:z-30 max-md:shadow-xl">
+      <div className="flex h-12 items-center justify-between pr-2 pl-3">
+        <span className="flex items-center gap-2 font-semibold">
+          <Doodle className="size-7" />
+          Congenial Doodle
+        </span>
         <button className="btn-icon" onClick={onClose} aria-label="Hide sidebar">
           <PanelLeft className="size-4" />
         </button>
@@ -271,18 +275,19 @@ export function Sidebar({ onClose }: { onClose: () => void }) {
         <Item to="/" title="Ctrl+Shift+O" icon={<SquarePen className="size-4" />}>
           New chat
         </Item>
-        <Item to="/discover" icon={<Search className="size-4" />}>
+        <Item to="/discover" icon={<PackageSearch className="size-4" />}>
           Find models
         </Item>
-        <Item to="/library" icon={<HardDrive className="size-4" />}>
+        <Item to="/library" icon={<Library className="size-4" />}>
           My models
         </Item>
       </nav>
       {chats.length > 0 && (
-        <div className="px-3 pt-3">
+        <div className="relative px-3 pt-3">
+          <Search className="pointer-events-none absolute top-[calc(50%+0.375rem)] left-5.5 size-3.5 -translate-y-1/2 text-muted" />
           <input
             id={SEARCH_ID}
-            className="field py-1.5"
+            className="field py-1.5 pl-8"
             type="search"
             placeholder="Search chats (Ctrl+K)"
             aria-label="Search chats"

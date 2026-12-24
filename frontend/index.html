@@ -1,15 +1,16 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-scheme="mint">
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/icon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Congenial Doodle</title>
     <script>
-      // Set the theme before the first paint, to prevent a flash.
-      const theme = localStorage.getItem('theme');
-      const dark = theme === 'dark' || (theme !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches);
+      // Set the colors before the first paint, to prevent a flash. See utils/appearance.ts.
+      const mode = localStorage.getItem('theme');
+      const dark = mode === 'dark' || (mode !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches);
       document.documentElement.classList.toggle('dark', dark);
+      document.documentElement.dataset.scheme = localStorage.getItem('scheme') ?? 'mint';
     </script>
   </head>
   <body>

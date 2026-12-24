@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Check, ChevronDown, LoaderCircle, Power, SlidersHorizontal } from 'lucide-react';
+import { Check, ChevronDown, LoaderCircle, PackageSearch, Power, SlidersHorizontal } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { useApp } from '@/state/app';
 import type { EngineState } from '@/types';
@@ -52,11 +52,12 @@ export function ModelPicker() {
         onClick={() => setOpen(!open)}
       >
         {busy && <LoaderCircle className="size-4 shrink-0 animate-spin" />}
+        {engine?.status === 'ready' && <span className="size-2 shrink-0 rounded-full bg-good" />}
         <span className="truncate">{label(engine)}</span>
         <ChevronDown className="size-4 shrink-0 text-muted" />
       </button>
       {open && (
-        <div className="absolute left-0 z-20 mt-1 w-96 max-w-[90vw] rounded-xl border bg-raised p-1.5 shadow-lg">
+        <div className="menu absolute left-0 z-20 mt-1 w-96 max-w-[90vw]">
           <div className="max-h-80 overflow-y-auto">
             {models.length === 0 && (
               <p className="px-3 py-2 text-sm text-muted">You haven't downloaded a model yet.</p>
@@ -99,7 +100,7 @@ export function ModelPicker() {
           )}
           <div className="mt-1 flex items-center justify-between border-t px-1 pt-1.5">
             <Link className="btn text-accent hover:bg-hover" to="/discover" onClick={() => setOpen(false)}>
-              Find models
+              <PackageSearch className="size-4" /> Find models
             </Link>
             {engine?.status === 'ready' && (
               <button

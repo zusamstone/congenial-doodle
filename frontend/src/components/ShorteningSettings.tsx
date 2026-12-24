@@ -20,14 +20,14 @@ export function ShorteningSettings({ settings, save }: Props) {
   return (
     <section className="space-y-3">
       <div className="space-y-1.5">
-        <label className="flex items-center gap-2.5 text-sm font-medium">
+        <label className="flex items-center justify-between gap-6 text-sm font-medium">
+          Shorten long chats automatically
           <input
             type="checkbox"
-            className="size-4 accent-accent"
+            className="switch"
             checked={settings.compact}
             onChange={(event) => void save({ compact: event.target.checked })}
           />
-          Shorten long chats automatically
         </label>
         <p className="text-xs text-muted">
           When a chat gets long, the model writes a summary of the older messages and works from

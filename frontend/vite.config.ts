@@ -14,9 +14,13 @@ export default defineConfig({
   build: {
     // The files load from this PC, so splitting them wouldn't make it faster.
     chunkSizeWarningLimit: 1000,
+    // Everything the interface is made of asks to have its license go along with it.
+    license: { fileName: 'licenses.txt' },
   },
   test: {
     environment: 'jsdom',
+    // The test of the color schemes reads them from their file.
+    css: true,
     restoreMocks: true,
     unstubGlobals: true,
   },
