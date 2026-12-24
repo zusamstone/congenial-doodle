@@ -6,12 +6,51 @@ export interface Estimate {
   gpu_memory: number;
   ram_memory: number;
   gpu_share: number;
+  /** Whether a split chosen by hand asks too much of the graphics card. */
+  over_gpu?: boolean;
+}
+
+/** What the person chose for one model. Null is decided for them. */
+export interface ModelChoices {
+  context: number | null;
+  gpu_layers: number | null;
+  /** Whether the conversation cache holds 8-bit numbers in place of 16-bit ones. */
+  small_cache: boolean | null;
+  /** False leaves out the part of the model that sees pictures. */
+  pictures: boolean | null;
+  temperature: number | null;
+  thinking: 'off' | 'brief' | 'long' | null;
+  max_tokens: number | null;
+  top_p: number | null;
+  top_k: number | null;
+  min_p: number | null;
+  repeat_penalty: number | null;
+  seed: number | null;
+  stop: string[] | null;
+}
+
+/** A model's settings, and the memory it needs with them. */
+export interface ModelSettingsInfo {
+  chosen: ModelChoices;
+  defaults: { context: number; temperature: number; top_p: number };
+  estimate: Estimate;
+  warning: string | null;
+  /** Null when there is no graphics card to put layers on. */
+  layers: number | null;
+  max_context: number | null;
+  sees_pictures?: boolean;
+}
+
+export interface Folder {
+  id: number;
+  name: string;
 }
 
 export interface Chat {
   id: number;
   title: string;
   pinned: boolean;
+  folder_id: number | null;
   model: string | null;
   system_prompt: string | null;
   created_at: string;
@@ -24,13 +63,49 @@ export interface Message {
   content: string;
   thinking_content: string | null;
   tokens: number | null;
-  extra: { model?: string; tokens_per_second?: number | null } | null;
+  extra: {
+    model?: string;
+    tokens_per_second?: number | null;
+    /** How many older messages the model couldn't look back on. */
+    left_out?: number;
+    /** Whether the reply ended because it reached the length limit. */
+    cut?: boolean;
+    /** How many tokens the conversation took, with this reply. */
+    context_used?: number | null;
+    /** Files attached to the person's message. */
+    files?: { name: string; picture?: boolean }[];
+    edited?: boolean;
+    /** How many versions of this reply there are, and which one this is, from 0. */
+    versions?: number;
+    version?: number;
+    /** Names of files that were too long, so the model saw parts of them. */
+    partly_read?: string[];
+  } | null;
   created_at: string;
+}
+
+/** What the model sees in place of every message up to and including `until`. */
+export interface ChatSummary {
+  id: number;
+  until: number;
+  text: string;
+  created_at: string;
+}
+
+/** A file that goes along with a message: its text, or a picture as a data URL. */
+export interface AttachedFile {
+  name: string;
+  text?: string;
+  picture?: string;
+  /** Roughly how much of the conversation length it takes. */
+  tokens: number;
 }
 
 export type ReplyEvent =
   | { type: 'user'; title: string; message: Message | null }
   | { type: 'text' | 'thinking'; text: string }
+  | { type: 'shortening'; progress: number }
+  | { type: 'shortened'; summary: ChatSummary }
   | { type: 'done'; message: Message | null }
   | { type: 'error'; error: string };
 
@@ -46,6 +121,12 @@ export interface EngineState {
   installed: boolean;
   version: string | null;
   backend: string | null;
+  /** Whether the model runs on the processor although this PC has a graphics card. */
+  unused_gpu?: boolean;
+  /** Whether the loaded model can look at pictures. */
+  sees_pictures?: boolean;
+  /** Why the best engine for this PC can't use its graphics card. */
+  problem?: string | null;
 }
 
 export interface Gpu {
@@ -62,6 +143,8 @@ export interface Hardware {
   unified_memory: boolean;
   vram_total: number;
   gpus: Gpu[];
+  /** Whether the installed engine turned out not to work with the graphics card. */
+  gpu_unusable?: boolean;
   guidance: { gpu_params: number; gpu_size: number; max_params: number; max_size: number };
 }
 
@@ -71,7 +154,10 @@ export interface LocalModel extends Estimate {
   quant: string | null;
   size: number;
   params: number | null;
+  pictures?: boolean;
 }
+
+export type Ability = 'reasoning' | 'tools' | 'pictures';
 
 export type HubSort = 'trending' | 'downloads' | 'likes' | 'updated' | 'created';
 
@@ -84,7 +170,9 @@ export interface HubModel extends Estimate {
   updated_at: string | null;
   created_at: string | null;
   gated: boolean;
-  abilities: ('reasoning' | 'tools')[];
+  abilities: Ability[];
+  /** Trained to lose less quality when it is compressed. */
+  qat?: boolean;
   architecture: string | null;
   context_length: number | null;
   params: number | null;
@@ -109,7 +197,7 @@ export interface Download {
   id: string;
   repo_id: string;
   variant: string;
-  status: 'queued' | 'downloading' | 'verifying' | 'done' | 'error' | 'cancelled';
+  status: 'queued' | 'downloading' | 'verifying' | 'done' | 'error' | 'paused';
   error: string | null;
   received: number;
   total: number;
@@ -123,4 +211,13 @@ export interface Settings {
   system_prompt: string;
   temperature: number;
   top_p: number;
+  /** Minutes, or null to keep models loaded. */
+  unload_after: number | null;
+  other_apps: boolean;
+  compact: boolean;
+  compact_share: number;
+  /** Null when the share decides. */
+  compact_tokens: number | null;
+  compact_prompt: string;
+  default_compact_prompt: string;
 }

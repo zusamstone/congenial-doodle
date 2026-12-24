@@ -1,14 +1,16 @@
-import { useEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { Composer } from '@/components/Composer';
 import { Markdown } from '@/components/Markdown';
+import { ContextUse, SummaryNote } from '@/components/ContextUse';
 import { MessageView, Thinking } from '@/components/MessageView';
 import { useApp } from '@/state/app';
+import type { AttachedFile, Message } from '@/types';
 import { errorText } from '@/utils/api';
 
 export function ChatPage() {
   const chatId = Number(useParams().chatId) || null;
-  const { chats, messages, live, models, engine, openChat, createChat, reply, stop } = useApp();
+  const { chats, messages, summaries, live, unsent, models, engine, openChat, createChat, reply, continueReply, editReply, chooseVersion, copyChat, stop } = useApp();
   const [problem, setProblem] = useState<{ chatId: number | null; text: string } | null>(null);
   const navigate = useNavigate();
   const scroller = useRef<HTMLDivElement>(null);
@@ -35,19 +37,26 @@ export function ChatPage() {
     document.title = title ? `${title} - Congenial Doodle` : 'Congenial Doodle';
   }, [chats, chatId]);
 
-  const send = async (text: string) => {
+  const send = async (text: string, files: AttachedFile[]) => {
     following.current = true;
     setProblem(null);
     try {
       const id = chatId ?? (await createChat()).id;
       if (!chatId) navigate(`/chat/${id}`);
-      await reply(id, text);
+      await reply(id, text, undefined, files.length ? files : undefined);
     } catch (caught) {
       setProblem({ chatId, text: errorText(caught) });
     }
   };
 
-  const composer = <Composer running={running} onSend={(text) => void send(text)} onStop={stop} />;
+  const composer = (
+    <Composer
+      running={running}
+      unsent={unsent?.chatId === chatId ? unsent : null}
+      onSend={(text, files) => void send(text, files)}
+      onStop={stop}
+    />
+  );
 
   if (!chatId) {
     return (
@@ -75,9 +84,26 @@ export function ChatPage() {
     );
   }
 
+  const edit = async (message: Message, text: string) => {
+    if (message.role === 'user') return reply(chatId, text, message.id);
+    await editReply(chatId, message.id, text).catch((caught) =>
+      setProblem({ chatId, text: errorText(caught) }),
+    );
+  };
+  const branch = async (until: number) => {
+    try {
+      navigate(`/chat/${(await copyChat(chatId, until)).id}`);
+    } catch (caught) {
+      setProblem({ chatId, text: errorText(caught) });
+    }
+  };
+
   const lastReply = shown?.findLast((message) => message.role === 'assistant');
+  const newestSummary = summaries[chatId]?.at(-1);
   const waiting =
-    engine?.status === 'installing'
+    typeof current?.shortening === 'number'
+      ? `Shortening the chat, so that it keeps fitting the model (${Math.round(current.shortening * 100)}%)`
+      : engine?.status === 'installing'
       ? 'Setting up the engine. This happens once.'
       : engine?.status === 'loading'
         ? 'Loading the model'
@@ -93,13 +119,25 @@ export function ChatPage() {
       >
         <div className="mx-auto max-w-3xl space-y-6 px-4 py-6">
           {shown?.map((message) => (
-            <MessageView
-              key={message.id}
-              message={message}
-              busy={running}
-              onEdit={(text) => void reply(chatId, text, message.id)}
-              onRegenerate={message === lastReply ? () => void reply(chatId) : undefined}
-            />
+            <Fragment key={message.id}>
+              <MessageView
+                message={message}
+                chatId={chatId}
+                busy={running}
+                onEdit={(text) => void edit(message, text)}
+                onVersion={(version) =>
+                  void chooseVersion(chatId, message.id, version).catch((caught) =>
+                    setProblem({ chatId, text: errorText(caught) }),
+                  )
+                }
+                onBranch={() => void branch(message.id)}
+                onRegenerate={message === lastReply ? () => void reply(chatId) : undefined}
+                onContinue={message === shown.at(-1) ? () => void continueReply(chatId) : undefined}
+              />
+              {newestSummary?.until === message.id && (
+                <SummaryNote key={newestSummary.id} chatId={chatId} summary={newestSummary} busy={running} />
+              )}
+            </Fragment>
           ))}
           {current?.running && (
             <div aria-live="polite" aria-busy="true">
@@ -130,9 +168,10 @@ export function ChatPage() {
       </div>
       <div className="mx-auto w-full max-w-3xl px-4 pb-4">
         {composer}
-        <p className="mt-2 text-center text-xs text-muted">
-          Runs on this PC. Models can make mistakes, so check important facts.
-        </p>
+        <div className="mt-2 flex flex-wrap items-center justify-center gap-x-3 text-xs text-muted">
+          <span>Runs on this PC. Models can make mistakes, so check important facts.</span>
+          <ContextUse chatId={chatId} busy={running} />
+        </div>
       </div>
     </div>
   );

@@ -1,4 +1,4 @@
-from engine.server import measured_memory
+from engine.server import _load_error, measured_memory
 
 LOG = """
 load_tensors: loading model tensors, this can take a while... (load_mode = mmap)
@@ -26,3 +26,8 @@ def test_reads_the_memory_the_engine_took() -> None:
 def test_a_build_without_graphics_support_moves_no_layers() -> None:
     log = "offloaded 31/31 layers to GPU\n   CPU_Mapped model buffer size =  100.00 MiB"
     assert measured_memory(log)["gpu_layers"] == 0
+
+
+def test_explains_a_model_that_cannot_use_a_small_cache() -> None:
+    log = "K cache type q8_0 with block size 32 does not divide n_embd_head_k=16"
+    assert "Advanced" in _load_error(log)

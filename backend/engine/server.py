@@ -1,20 +1,23 @@
 """Starts llama.cpp's server with a model and streams chat replies from it."""
 import asyncio
 import json
-import os
 import re
 import secrets
 import socket
 import subprocess
+import time
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, AsyncGenerator, Dict, List, Optional
+from typing import Any, AsyncGenerator, Dict, Iterator, List, Optional, Tuple
 
 import httpx
 import psutil
 from loguru import logger
 
+import library
 from engine import runtime
 from engine.runtime import EngineError
+from hub import gguf
 from utils.hardware_detection import HardwareInfo
 from utils.portable_paths import get_engine_dir, get_logs_dir
 
@@ -53,6 +56,11 @@ def _load_error(log: str) -> str:
     lowered = log.lower()
     if "unknown model architecture" in lowered:
         return "This model is too new for the installed engine. Update the engine in Settings."
+    if "cache type q8_0" in lowered or "quantization requires flash_attn" in lowered:
+        return (
+            "This model can't use half the memory for the conversation. Turn that off under "
+            "Advanced in the model's settings."
+        )
     if any(text in lowered for text in ("out of memory", "failed to allocate", "bad_alloc")):
         return "There isn't enough memory for this model. Try a smaller version or context."
     if "invalid magic" in lowered or "failed to read" in lowered:
@@ -67,14 +75,22 @@ class Engine:
         self.status = "idle"  # idle, installing, loading, ready or error
         self.model: Optional[str] = None
         self.context: Optional[int] = None
+        self.gpu_layers: Optional[int] = None  # None when llama.cpp decides
+        self.small_cache = False
+        self.last_model: Optional[str] = None  # Still known after it was unloaded
         self.error: Optional[str] = None
         self.memory: Optional[Dict[str, int]] = None
+        self.unused_gpu = False  # Whether the model runs beside a card it should be on
+        self.sees_pictures = False
+        self._projector: Optional[Path] = None  # What the model was loaded with, or tried to be
         self.received = 0
         self.total = 0
         self._process: Optional["subprocess.Popen[bytes]"] = None
         self._port = 0
         self._key = ""
         self._lock = asyncio.Lock()
+        self._replies = 0  # How many are being written
+        self._last_used = 0.0
 
     def state(self) -> Dict[str, Any]:
         if self.status == "ready" and not self._running():
@@ -84,6 +100,7 @@ class Engine:
             "status": self.status,
             "model": self.model,
             "context": self.context,
+            "gpu_layers": self.gpu_layers,
             "memory": self.memory,
             "error": self.error,
             "received": self.received,
@@ -91,7 +108,36 @@ class Engine:
             "installed": bool(installed),
             "version": installed["version"] if installed else None,
             "backend": installed["backend"] if installed else None,
+            "unused_gpu": self.unused_gpu,
+            "sees_pictures": self.status == "ready" and self.sees_pictures,
+            "problem": installed.get("problem") if installed else None,
         }
+
+    @contextmanager
+    def _in_use(self) -> Iterator[None]:
+        self._replies += 1
+        try:
+            yield
+        finally:
+            self._replies -= 1
+            self._last_used = time.monotonic()
+
+    def is_replying(self) -> bool:
+        return self._replies > 0
+
+    def idle_seconds(self) -> float:
+        """How long the loaded model has had nothing to do. 0 when there is none."""
+        if self.status != "ready" or self.is_replying():
+            return 0
+        return time.monotonic() - self._last_used
+
+    def has_loaded(
+        self, model_id: str, context: int, gpu_layers: Optional[int], small_cache: bool = False
+    ) -> bool:
+        """Whether this model is ready with these settings, so loading it changes nothing."""
+        wanted = (model_id, context, gpu_layers, small_cache)
+        current = (self.model, self.context, self.gpu_layers, self.small_cache)
+        return self.status == "ready" and self._running() and current == wanted
 
     def ram_in_use(self) -> int:
         """System memory the loaded model holds, which unloading it frees."""
@@ -105,7 +151,8 @@ class Engine:
 
     def _fail(self, message: str) -> None:
         self.status, self.error, self.model, self.context = "error", message, None, None
-        self.memory = None
+        self.memory = self.gpu_layers = None
+        self.unused_gpu = False
 
     def _on_progress(self, received: int, total: int) -> None:
         self.received, self.total = received, total
@@ -116,6 +163,38 @@ class Engine:
             await self._stop()
             await self._install(hardware)
             self.status = "idle"
+
+    def gpu_unusable(self) -> bool:
+        """Whether the installed engine turned out not to work with the graphics card."""
+        installed = runtime.installed()
+        return installed is not None and installed.get("devices") == []
+
+    async def prepare(self, hardware: HardwareInfo) -> None:
+        """
+        Make sure there is an engine, and that it can use the graphics card if there is
+        one. Models then run where the app says they do.
+        """
+        async with self._lock:
+            await self._prepare(hardware)
+
+    async def _prepare(self, hardware: HardwareInfo) -> None:
+        installed = runtime.installed()
+        if installed is None:
+            await self._stop()
+            await self._install(hardware)
+            self.status = "idle"
+        elif hardware.gpus and "devices" not in installed:
+            await self._stop()
+            self.status = "loading"
+            if not await asyncio.to_thread(runtime.check, hardware):
+                logger.warning("The {} engine can't use the graphics card", installed["backend"])
+                try:
+                    # Again from the start, because the download itself may be at fault.
+                    await self._install(hardware)
+                except EngineError as error:
+                    # The old one still works, on the processor.
+                    logger.warning("Kept the old engine: {}", error)
+            self.status, self.error = "idle", None
 
     async def _install(self, hardware: HardwareInfo) -> None:
         self.status, self.error, self.received, self.total = "installing", None, 0, 0
@@ -129,20 +208,40 @@ class Engine:
             raise EngineError(self.error or "") from error
 
     async def load(
-        self, model_id: str, path: Path, hardware: HardwareInfo, context: int
+        self,
+        model_id: str,
+        path: Path,
+        hardware: HardwareInfo,
+        context: int,
+        gpu_layers: Optional[int] = None,
+        small_cache: bool = False,
+        pictures: bool = True,
     ) -> None:
         """Load a model, installing llama.cpp first if this is the first time."""
         async with self._lock:
-            if self.status == "ready" and self._running():
-                if (self.model, self.context) == (model_id, context):
-                    return
+            projector = library.projector_of(path) if pictures else None
+            # The file for pictures may have been added since the model was loaded.
+            same = projector == self._projector
+            if same and self.has_loaded(model_id, context, gpu_layers, small_cache):
+                return
             await self._stop()
-            if runtime.installed() is None:
-                await self._install(hardware)
+            await self._prepare(hardware)
             self.status, self.error = "loading", None
-            self.model, self.context = model_id, context
+            self.model, self.context, self.gpu_layers = model_id, context, gpu_layers
+            self.small_cache = small_cache
             try:
-                await self._start(path, context)
+                self._projector = projector
+                try:
+                    await self._start(path, context, gpu_layers, small_cache, projector)
+                except EngineError:
+                    if projector is None:
+                        raise
+                    # It may belong to another model, and the model works without it.
+                    logger.warning("Trying again without {}", projector.name)
+                    await self._stop_process()
+                    projector = None
+                    await self._start(path, context, gpu_layers, small_cache, None)
+                self.sees_pictures = projector is not None
             except EngineError as error:
                 await self._stop()
                 self._fail(str(error))
@@ -150,37 +249,54 @@ class Engine:
             except BaseException:
                 await self._stop()
                 raise
-            self.status = "ready"
+            self.status, self.last_model = "ready", model_id
+            self._last_used = time.monotonic()
+            on_gpu = self.memory is not None and self.memory["gpu"] > 0
+            self.unused_gpu = bool(hardware.gpus) and gpu_layers != 0 and not on_gpu
             logger.info("Loaded {}", model_id)
 
     async def unload(self) -> None:
         async with self._lock:
             await self._stop()
 
-    async def _start(self, path: Path, context: int) -> None:
+    async def _start(
+        self, path: Path, context: int, gpu_layers: Optional[int], small_cache: bool,
+        projector: Optional[Path],
+    ) -> None:
         installed = runtime.installed()
         if installed is None:
             raise EngineError("The engine isn't installed.")
         self._port = _free_port()
-        # The number of GPU layers is left out on purpose: llama.cpp then measures
-        # free graphics memory and puts as many layers there as fit, leaving 1 GiB, so
+        # The number of GPU layers is left out unless the person chose it. llama.cpp then
+        # measures free graphics memory and puts as many layers there as fit, leaving 1 GiB, so
         # the driver never spills into slow shared memory. It doesn't check system
         # memory, which is why the load route does.
         command = [
             installed["server"], "--model", str(path), "--host", "127.0.0.1",
             "--port", str(self._port), "--ctx-size", str(context), "--parallel", "1",
             "--jinja", "--offline", "--no-webui",
+            # Answers name the model. Without this they would hold the folder's full path.
+            "--alias", path.stem,
             # Old conversations kept for quick switching. The default is 8 GB of memory.
             "--cache-ram", "1024",
             # Detailed enough to say how much memory the model took.
             "--verbosity", "4",
         ]
+        if projector:
+            command += ["--mmproj", str(projector)]
+        if small_cache:
+            command += ["--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]
+        if gpu_layers is not None:
+            # llama.cpp counts the output as one more layer.
+            shape = gguf.shape_of_file(path)
+            everything = shape is not None and gpu_layers >= shape.layers
+            command += ["--gpu-layers", "all" if everything else str(gpu_layers)]
         # Keeps websites, which can reach local ports too, from using the model.
         self._key = secrets.token_urlsafe(32)
         log_path = get_logs_dir() / "llama-server.log"
         log_path.parent.mkdir(parents=True, exist_ok=True)
         try:
-            with log_path.open("wb") as log:
+            with log_path.open("wb") as log, runtime.outside_the_app() as environment:
                 # Not asyncio's version: on Windows that needs a specific event loop.
                 self._process = subprocess.Popen(  # noqa: ASYNC220
                     command,
@@ -188,7 +304,7 @@ class Engine:
                     stdout=log,
                     stderr=subprocess.STDOUT,
                     cwd=Path(installed["server"]).parent,
-                    env={**os.environ, "LLAMA_API_KEY": self._key},
+                    env={**environment, "LLAMA_API_KEY": self._key},
                     # Without this, a console window opens next to the app on Windows.
                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 )
@@ -213,7 +329,7 @@ class Engine:
                 await asyncio.sleep(0.25)
         raise EngineError("The model took too long to load.")
 
-    async def _stop(self) -> None:
+    async def _stop_process(self) -> None:
         process, self._process = self._process, None
         if process is not None and process.poll() is None:
             process.terminate()
@@ -223,11 +339,69 @@ class Engine:
                 process.kill()
                 await asyncio.to_thread(process.wait)
         (get_engine_dir() / "server.pid").unlink(missing_ok=True)
+
+    async def _stop(self) -> None:
+        await self._stop_process()
+        self.sees_pictures = False
         self.status, self.model, self.context, self.error = "idle", None, None, None
-        self.memory = None
+        self.memory = self.gpu_layers = None
+        self.unused_gpu = False
+
+    async def count_tokens(self, messages: List[Dict[str, str]]) -> int:
+        """How much of the context these messages take, with the model's own formatting."""
+        try:
+            async with httpx.AsyncClient(
+                trust_env=False, timeout=60, base_url=f"http://127.0.0.1:{self._port}",
+                headers={"Authorization": f"Bearer {self._key}"},
+            ) as client:
+                formatted = await client.post("/apply-template", json={"messages": messages})
+                formatted.raise_for_status()
+                found = await client.post(
+                    "/tokenize",
+                    json={"content": formatted.json()["prompt"], "parse_special": True},
+                )
+                found.raise_for_status()
+                return len(found.json()["tokens"])
+        except (httpx.HTTPError, KeyError, ValueError) as error:
+            logger.warning("Couldn't count tokens: {}", error)
+            return sum(len(message["content"]) for message in messages) // 3
+
+    async def forward(self, body: bytes) -> Tuple[int, Optional[str], AsyncGenerator[bytes, None]]:
+        """
+        Pass another program's chat request to llama.cpp as it is, and return the answer's
+        status, content type and content. Closing the content stops the model.
+        """
+        if self.status != "ready" or not self._running():
+            raise EngineError("No model is loaded. Choose one in Congenial Doodle first.")
+        client = httpx.AsyncClient(trust_env=False, timeout=httpx.Timeout(None, connect=10))
+        request = client.build_request(
+            "POST", f"http://127.0.0.1:{self._port}/v1/chat/completions", content=body,
+            headers={
+                "Authorization": f"Bearer {self._key}", "Content-Type": "application/json",
+                "Accept-Encoding": "identity",
+            },
+        )
+        try:
+            # Without streaming, this waits for the whole answer.
+            with self._in_use():
+                response = await client.send(request, stream=True)
+        except httpx.HTTPError as error:
+            await client.aclose()
+            raise EngineError("The engine stopped. Load the model again.") from error
+
+        async def content() -> AsyncGenerator[bytes, None]:
+            with self._in_use():
+                try:
+                    async for piece in response.aiter_raw():
+                        yield piece
+                finally:
+                    await response.aclose()
+                    await client.aclose()
+
+        return response.status_code, response.headers.get("content-type"), content()
 
     async def chat(
-        self, messages: List[Dict[str, str]], sampling: Dict[str, Any]
+        self, messages: List[Dict[str, Any]], sampling: Dict[str, Any]
     ) -> AsyncGenerator[Dict[str, Any], None]:
         """Stream a reply as {thinking}, {text} and {stats} pieces."""
         if self.status != "ready" or not self._running():
@@ -242,33 +416,37 @@ class Engine:
         headers = {"Authorization": f"Bearer {self._key}"}
         timeout = httpx.Timeout(None, connect=10)
         try:
-            async with (
-                httpx.AsyncClient(trust_env=False, timeout=timeout) as client,
-                client.stream("POST", url, json=body, headers=headers) as response,
-            ):
-                if response.status_code != 200:
-                    self._raise_chat_error(await response.aread())
-                async for line in response.aiter_lines():
-                    if not line.startswith("data: ") or line == "data: [DONE]":
-                        continue
-                    chunk = json.loads(line[6:])
-                    if "error" in chunk:
-                        self._raise_chat_error(line[6:].encode())
-                    for choice in chunk.get("choices") or []:
-                        delta = choice.get("delta") or {}
-                        if delta.get("reasoning_content"):
-                            yield {"thinking": delta["reasoning_content"]}
-                        if delta.get("content"):
-                            yield {"text": delta["content"]}
-                    if chunk.get("usage") or chunk.get("timings"):
-                        yield {
-                            "stats": {
-                                "tokens": (chunk.get("usage") or {}).get("completion_tokens"),
-                                "tokens_per_second": (chunk.get("timings") or {}).get(
-                                    "predicted_per_second"
-                                ),
+            with self._in_use():
+                async with (
+                    httpx.AsyncClient(trust_env=False, timeout=timeout) as client,
+                    client.stream("POST", url, json=body, headers=headers) as response,
+                ):
+                    if response.status_code != 200:
+                        self._raise_chat_error(await response.aread())
+                    async for line in response.aiter_lines():
+                        if not line.startswith("data: ") or line == "data: [DONE]":
+                            continue
+                        chunk = json.loads(line[6:])
+                        if "error" in chunk:
+                            self._raise_chat_error(line[6:].encode())
+                        for choice in chunk.get("choices") or []:
+                            delta = choice.get("delta") or {}
+                            if choice.get("finish_reason") == "length":
+                                yield {"stats": {"cut": True}}
+                            if delta.get("reasoning_content"):
+                                yield {"thinking": delta["reasoning_content"]}
+                            if delta.get("content"):
+                                yield {"text": delta["content"]}
+                        if chunk.get("usage") or chunk.get("timings"):
+                            yield {
+                                "stats": {
+                                    "tokens": (chunk.get("usage") or {}).get("completion_tokens"),
+                                    "context_used": (chunk.get("usage") or {}).get("total_tokens"),
+                                    "tokens_per_second": (chunk.get("timings") or {}).get(
+                                        "predicted_per_second"
+                                    ),
+                                }
                             }
-                        }
         except httpx.HTTPError as error:
             raise EngineError("The engine stopped while replying. Load the model again.") from error
 
@@ -279,7 +457,10 @@ class Engine:
         except ValueError:
             error = {}
         if error.get("type") == "exceed_context_size_error":
-            raise ContextFullError("This conversation is too long for the model's context.")
+            raise ContextFullError(
+                "This message is longer than the model can look back on. Send less text at once, "
+                "or choose a longer conversation length in the model's settings."
+            )
         logger.error("llama-server error: {}", body[:2000])
         raise EngineError(error.get("message") or "The model couldn't reply.")
 

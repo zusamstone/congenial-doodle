@@ -2,11 +2,17 @@
 Starts the installed app and uses it for real: searches Hugging Face, sets up
 llama.cpp, downloads a small model and chats with it. Needs an internet connection.
 """
+import asyncio
+import base64
 import json
 import os
+import re
+import struct
 import subprocess
 import sys
+import tempfile
 import time
+import zlib
 from pathlib import Path
 
 import httpx
@@ -16,6 +22,7 @@ ROOT = Path(__file__).resolve().parent.parent
 NAME = "Congenial Doodle"
 URL = "http://127.0.0.1:8000"
 MODEL = "bartowski/SmolLM2-135M-Instruct-GGUF"
+SEEING_MODEL = "ggml-org/SmolVLM-256M-Instruct-GGUF"
 
 
 def start() -> subprocess.Popen[bytes]:
@@ -49,6 +56,7 @@ def check_window(app: subprocess.Popen[bytes]) -> None:
     assert app.poll() is None
     # The interface must really load, not only a frame with a title.
     log = Path(os.environ["LOCALAPPDATA"]) / NAME / "data" / "logs" / "window.log"
+    assert log.is_file(), "The app fell back to a browser's window"
     started = time.monotonic()
     while f"Showing {URL}" not in log.read_text(encoding="utf-8"):
         assert time.monotonic() - started < 90, "The window stayed blank"
@@ -122,9 +130,17 @@ def check(client: httpx.Client) -> None:
     models = ok(client.get("/api/models/")).json()
     print("Downloaded:", models)
 
-    state = ok(client.post("/api/models/load", json={"model": models[0]["id"]})).json()
+    which = {"model": models[0]["id"]}
+    chosen = {
+        "context": 4096, "gpu_layers": 0, "temperature": 0.1, "small_cache": True,
+        "thinking": "off", "top_k": 20, "repeat_penalty": 1.1, "max_tokens": 100,
+    }
+    saved = ok(client.put("/api/models/settings", params=which, json=chosen)).json()
+    print("Settings:", saved)
+    assert saved["max_context"] >= 4096 and saved["estimate"]["ram_memory"] > 0
+    state = ok(client.post("/api/models/load", json=which)).json()
     print("Engine:", state)
-    assert state["status"] == "ready"
+    assert state["status"] == "ready" and state["context"] == 4096
     assert state["memory"]["ram"] > 50e6, "The engine's memory report wasn't understood"
 
     chat = ok(client.post("/api/chat/", json={})).json()
@@ -140,6 +156,124 @@ def check(client: httpx.Client) -> None:
     assert text.strip()
     assert len(ok(client.get(f"/api/chat/{chat['id']}/messages")).json()) == 2
 
+    # Another program names the model. Off until it is turned on.
+    ask = {"model": Path(which["model"]).stem, "max_tokens": 8,
+           "messages": [{"role": "user", "content": "Hi"}]}
+    assert client.post("/v1/chat/completions", json=ask).status_code == 403
+    ok(client.patch("/api/system/settings", json={"other_apps": True}))
+    ok(client.post("/api/models/unload"))
+    answer = ok(client.post("/v1/chat/completions", json=ask)).json()
+    print("For another app:", answer["choices"][0]["message"]["content"])
+    ok(client.patch("/api/system/settings", json={"other_apps": False}))
+
+    # Shortening a chat, with a first message that is far longer than any summary.
+    story = "The garden has beans, peas and twelve tomato plants. Anna waters it daily. " * 80
+    for content in (story, "Thanks!"):
+        ok(client.post(f"/api/chat/{chat['id']}/reply", json={"content": content}))
+    # Going on with a reply that was cut must not repeat what is there already.
+    edited = "The garden has beans, peas and"
+    path = f"/api/chat/{chat['id']}"
+    last = ok(client.get(f"{path}/messages")).json()[-1]["id"]
+    ok(client.put(f"{path}/messages/{last}", json={"content": edited}))
+    longer = ok(client.post(f"{path}/reply", json={"continue_reply": True})).text.splitlines()
+    content = json.loads(longer[-1])["message"]["content"]
+    print("Continued:", content)
+    assert content.startswith(edited) and len(content) > len(edited)
+    # Further on it may well repeat itself. The story does, and the model is tiny.
+    assert not content[len(edited):].lstrip().startswith(edited), content
+    shortened = ok(client.post(f"/api/chat/{chat['id']}/compact")).text.splitlines()
+    print("Shortened:", shortened[-1])
+    assert json.loads(shortened[-1])["type"] == "shortened"
+    assert len(ok(client.get(f"/api/chat/{chat['id']}/summaries")).json()) == 1
+
+
+def check_pictures(client: httpx.Client) -> None:
+    """A model that sees pictures comes with the file for that, and can use it."""
+    details = ok(client.get(f"/api/hub/models/{SEEING_MODEL}")).json()
+    assert "pictures" in details["abilities"], details
+    variant = next(v for v in details["variants"] if v["quant"] == "Q8_0")
+    assert len(variant["files"]) == 2, variant
+    wanted = {"repo_id": SEEING_MODEL, "variant": variant["name"]}
+    ok(client.post("/api/hub/downloads", json=wanted))
+    for _ in range(300):
+        downloads = ok(client.get("/api/hub/downloads")).json()
+        download = next(d for d in downloads if d["repo_id"] == SEEING_MODEL)
+        assert download["status"] != "error", download
+        if download["status"] == "done":
+            break
+        time.sleep(1)
+    model = f"{SEEING_MODEL}/{variant['files'][0]['path']}"
+    ok(client.put("/api/models/settings", params={"model": model},
+                  json={"context": 4096, "temperature": 0, "max_tokens": 60}))
+    state = ok(client.post("/api/models/load", json={"model": model})).json()
+    assert state["sees_pictures"], state
+    ok(client.put("/api/models/settings", params={"model": model}, json={"pictures": False}))
+    state = ok(client.post("/api/models/load", json={"model": model})).json()
+    assert not state["sees_pictures"], state
+    ok(client.put("/api/models/settings", params={"model": model},
+                  json={"context": 4096, "temperature": 0, "max_tokens": 60}))
+    assert ok(client.post("/api/models/load", json={"model": model})).json()["sees_pictures"]
+    chat = ok(client.post("/api/chat/", json={})).json()["id"]
+    answers = {}
+    for name, color in (("red", (230, 20, 20)), ("blue", (20, 40, 230))):
+        body = {
+            "content": "What color is this picture? Answer with one word.",
+            "files": [{"name": "square.png", "picture": plain_picture(color)}],
+        }
+        events = ok(client.post(f"/api/chat/{chat}/reply", json=body)).text.splitlines()
+        answers[name] = json.loads(events[-1])["message"]["content"]
+    print("Pictures:", answers)
+    assert all(name in answer.lower() for name, answer in answers.items()), answers
+
+
+def plain_picture(color: tuple[int, int, int], size: int = 128) -> str:
+    """A PNG of one color, as a data URL."""
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        checksum = struct.pack(">I", zlib.crc32(kind + data))
+        return struct.pack(">I", len(data)) + kind + data + checksum
+
+    rows = (b"\0" + bytes(color) * size) * size
+    header = struct.pack(">IIBBBBB", size, size, 8, 2, 0, 0, 0)
+    png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(rows))
+    return "data:image/png;base64," + base64.b64encode(png + chunk(b"IEND", b"")).decode()
+
+
+def check_long_file(client: httpx.Client) -> None:
+    """The model gets the right part of a file that is far longer than it can look back on."""
+    filler = "The weather was mild and the walls were painted again. " * 900
+    text = f"{filler}\n\nThe secret password of the castle is BLUEBIRD.\n\n{filler}"
+    chat = ok(client.post("/api/chat/", json={})).json()["id"]
+    body = {
+        "content": "What is the secret password of the castle?",
+        "files": [{"name": "castle.txt", "text": text}],
+    }
+    events = ok(client.post(f"/api/chat/{chat}/reply", json=body)).text.splitlines()
+    message = json.loads(events[-1])["message"]
+    print("From a long file:", message["content"])
+    assert message["extra"]["partly_read"] == ["castle.txt"], message
+    assert "bluebird" in message["content"].lower(), message
+
+
+def check_cuda_engine() -> None:
+    """
+    Download the engine that a PC with an NVIDIA card gets from today's release, and check
+    that Windows can load its CUDA libraries. This works without such a card.
+    """
+    sys.path.insert(0, str(ROOT / "backend"))
+    os.environ["DATA_DIR"] = tempfile.mkdtemp()
+    from engine import runtime
+    from utils.hardware_detection import GPUInfo, HardwareInfo
+
+    card = GPUInfo("RTX 4050", "NVIDIA", 6 * 2**30, compute_capability=8.9)
+    pc = HardwareInfo("Windows", "x64", "", 8, 16, 16 * 2**30, 8 * 2**30, False, (13, 5), [card])
+    info = asyncio.run(runtime._install_build(pc, lambda *_: None, ()))
+    assert info["backend"] == "CUDA", info
+    report = runtime._library_errors(Path(info["server"]).parent)
+    print("CUDA engine:", info, report)
+    libraries = re.findall(r"(cudart64|cublas64|cublasLt64)\w*\.dll: (.+)", report)
+    assert {name for name, _ in libraries} == {"cudart64", "cublas64", "cublasLt64"}, report
+    assert all(result == "loads" for _, result in libraries), report
+
 
 def main() -> None:
     app = start()
@@ -149,6 +283,11 @@ def main() -> None:
             if sys.platform == "win32":
                 check_window(app)
             check(client)
+            check_pictures(client)
+            check_long_file(client)
+            report = ok(client.post("/api/system/report")).json()["text"]
+            print(report)
+            assert "tokens per second" in report and str(Path.home()) not in report
         if sys.platform == "win32":
             check_closing(app)
         print("The app works.")
@@ -158,6 +297,8 @@ def main() -> None:
                 process.kill()
         except psutil.NoSuchProcess:
             pass  # It already quit, as it should
+    if sys.platform == "win32":
+        check_cuda_engine()
 
 
 if __name__ == "__main__":

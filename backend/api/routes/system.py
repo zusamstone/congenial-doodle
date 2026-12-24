@@ -6,10 +6,12 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+import compaction
+import report
 from database.db import get_db
 from engine.runtime import EngineError
 from hub import fit
-from services import Services, get_services, load_settings, save_settings
+from services import AppSettings, Services, get_services, load_settings, save_settings
 
 router = APIRouter()
 
@@ -21,7 +23,12 @@ async def hardware(
     """The PC's hardware, and the model sizes that suit it."""
     info = await services.hardware(refresh=True)
     context = (await load_settings(db)).context
-    return {**info.to_dict(), "guidance": fit.guidance(info, context)}
+    usable = await services.usable_hardware()
+    return {
+        **info.to_dict(),
+        "gpu_unusable": services.engine.gpu_unusable(),
+        "guidance": fit.guidance(usable, context),
+    }
 
 
 @router.get("/engine")
@@ -40,10 +47,23 @@ async def install_engine(services: Services = Depends(get_services)) -> Dict[str
     return services.engine.state()
 
 
+@router.post("/report")
+async def write_report(services: Services = Depends(get_services)) -> Dict[str, str]:
+    """How models run on this PC, as text. Measures the speed of the loaded model."""
+    return {"text": await report.write(services)}
+
+
+def _describe(settings: AppSettings) -> Dict[str, Any]:
+    return {
+        **settings.model_dump(),
+        "models_path": str(settings.models_path()),
+        "default_compact_prompt": compaction.DEFAULT_PROMPT,
+    }
+
+
 @router.get("/settings")
 async def get_settings(db: AsyncSession = Depends(get_db)) -> Dict[str, Any]:
-    settings = await load_settings(db)
-    return {**settings.model_dump(), "models_path": str(settings.models_path())}
+    return _describe(await load_settings(db))
 
 
 @router.patch("/settings")
@@ -59,4 +79,4 @@ async def update_settings(
     except OSError as error:
         await save_settings(db, {"models_dir": None})
         raise HTTPException(422, f"That folder can't be used: {error.strerror}") from error
-    return {**settings.model_dump(), "models_path": str(settings.models_path())}
+    return _describe(settings)

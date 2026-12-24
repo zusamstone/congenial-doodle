@@ -13,6 +13,12 @@ export function describeMemory(gpu: number, ram: number): string {
   return `${parts.filter(Boolean).join(' + ')} memory`;
 }
 
+/** Put a context length in everyday terms: a token is about 3/4 of a word, a page 500 words. */
+export function describeContext(tokens: number): string {
+  const pages = Math.round((tokens * 0.75) / 500);
+  return pages <= 1 ? 'about 1 page' : `about ${pages.toLocaleString('en')} pages`;
+}
+
 export function formatParams(count: number): string {
   if (count >= 1e12) return `${(count / 1e12).toFixed(1)}T`;
   if (count >= 1e9) return `${(count / 1e9).toFixed(count < 1e10 ? 1 : 0).replace('.0', '')}B`;

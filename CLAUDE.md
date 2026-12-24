@@ -16,10 +16,25 @@
 - **Running**: `backend/launch.py` serves the API and the built interface on `127.0.0.1:8000` and shows them in a WebView2 window (pywebview). `packaging/build.py` turns that into `Congenial Doodle.exe` with PyInstaller, and into a per-user installer with Inno Setup. Electron isn't used.
 - **Data** of the installed app is in `%LOCALAPPDATA%\Congenial Doodle`, never next to the program, because updates replace that folder.
 - **Models** run in llama.cpp's official prebuilt `llama-server`, which `backend/engine/runtime.py` downloads and `backend/engine/server.py` runs. Don't bring back `llama-cpp-python`: it has no Windows wheels on PyPI, so installing it needs a C++ compiler.
+- **An engine that can't use the graphics card says nothing** and runs on the processor. So `runtime.find_devices` asks each engine once, `install` tries CUDA, then Vulkan, then the processor, and estimates use `Services.usable_hardware()`. The answer is in `engine/current.json` and `logs/devices-*.log`. Its "offloaded 43/43 layers to GPU" line is no proof.
+- **Other programs** must be started inside `runtime.outside_the_app()`, or on Windows they look for libraries in the app's folder.
 - **What fits a PC** is decided only in `backend/hub/fit.py`. The search filter, labels, advice and recommended version must all use it, so they never contradict each other. It splits a model between graphics and system memory, and `hub/gguf.py` reads the model's shape for the cache size.
+- **Settings of one model** are rows in the settings table with the key `model:<id>` (`ModelSettings` in `backend/services.py`). A field that is missing is decided by the app. The settings panel previews memory with `POST /api/models/settings/preview`, which uses `fit.py` too.
 - **The models folder is the list of models** (`backend/library.py`). There is no models table.
+- **Downloads** (`backend/hub/downloads.py`): unfinished ones are in `downloads.json`, so they can be continued after a restart. Removing one deletes its `.part` files.
+- **Paths from requests** go through `inside` in `backend/utils/safe_paths.py` before anything touches the disk. On Windows, only looking at `//server/share` sends the person's login to that server.
+- **Versions of a reply** are in `Message.extra["others"]`, and the message itself holds the one that is shown.
+- **Dialogs** use `useDialog`, and anything else that Escape closes calls `preventDefault`, because Escape also stops a reply.
 - **Replies** stream as one JSON object per line from `POST /api/chat/{id}/reply`. There is no WebSocket.
+- **Long chats** (`backend/compaction.py`): before a reply, a chat that has reached the trigger gets a summary of its older messages, stored in `summaries` with the last message it covers. The newest summary goes into the system message, and the messages stay. If that fails, `_generate` leaves out the oldest messages. Every round adds lines below the earlier summary and never shows it to the model, because small models then copy it and forget what is new. Only a summary that has grown too long is rewritten. Judge a change to the prompts with a real model of about 1.7B, and check which facts survive.
+- **Attached files** (`backend/attachments.py`): `POST /api/files/read` returns a file's text, which is kept with the message in `Message.extra["files"]` and goes to the model in front of the question.
+- **Files that are too long** (`backend/passages.py`): the newest question gets the parts that share its words. That also finds files that a summary covers. There is no embedding model.
+- **Pictures**: a repository's `mmproj` file is downloaded with every version and counts in its size. `Engine.sees_pictures` says whether the loaded model has one that works. Pictures are data URLs in `Message.extra["files"]`.
+- **Unloading**: `Services.unload_when_idle` frees the model after the time in the `unload_after` setting.
+- **Settings > Check this PC** (`backend/report.py`) writes the hardware, engine and measured speed as text. It must never contain anything from chats.
+- **Other apps** can use the models at `/v1/chat/completions` (`api/routes/other_apps.py`). It is off by default, and only this PC can reach it. Keep it that way.
 - **Interface**: shared state is in `frontend/src/state`, and colors are CSS variables in `globals.css`.
+- **The installer** is built only from `backend/requirements-build.lock`, which fixes every version and checksum. After changing the requirements, make it again with the command at its top. CI scans every installer with Windows Defender (`scripts/scan_installer.ps1`). Never add Defender exclusions.
 - **Dependencies**: `backend/requirements.txt` holds only what the app uses. Everything in it must have Windows wheels.
 - **Checks**: `ruff check .` and `python -m pytest` in `backend`; `npm run lint`, `npm test` and `npm run build` in `frontend`. CI also builds the installer, installs it and uses the app on Windows (`scripts/smoke_test.py`).
 - **Not connected**: `electron/`, `backend/embeddings`, `backend/context`, `backend/models`, `api/routes/embeddings.py` and `api/routes/lora.py`.

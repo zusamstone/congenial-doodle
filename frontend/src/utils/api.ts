@@ -1,4 +1,5 @@
-import type { ReplyEvent } from '@/types';
+import type { AttachedFile, ReplyEvent } from '@/types';
+import { isPicture, readPicture } from './picture';
 
 export class ApiError extends Error {
   readonly status: number;
@@ -42,10 +43,49 @@ async function json<T>(method: string, path: string, body?: unknown, signal?: Ab
 
 export const api = {
   get: <T>(path: string, signal?: AbortSignal) => json<T>('GET', path, undefined, signal),
-  post: <T>(path: string, body: unknown = {}) => json<T>('POST', path, body),
+  post: <T>(path: string, body: unknown = {}, signal?: AbortSignal) =>
+    json<T>('POST', path, body, signal),
+  put: <T>(path: string, body: unknown) => json<T>('PUT', path, body),
   patch: <T>(path: string, body: unknown) => json<T>('PATCH', path, body),
   delete: (path: string) => json<void>('DELETE', path),
 };
+
+export async function readFile(file: File): Promise<AttachedFile> {
+  if (isPicture(file)) return readPicture(file);
+  const query = new URLSearchParams({ name: file.name });
+  let response: Response;
+  try {
+    response = await fetch(`/api/files/read?${query}`, { method: 'POST', body: file });
+  } catch {
+    // Browsers also fail this way for a folder that was dropped on the page.
+    throw new Error("It couldn't be read. Folders can't be attached.");
+  }
+  if (!response.ok) throw await failure(response);
+  return (await response.json()) as AttachedFile;
+}
+
+/** Copy a model file into the models folder. `model` is the model it is part of. */
+export function addModelFile(
+  file: File,
+  model: string,
+  onProgress: (sent: number) => void,
+  signal: AbortSignal,
+): Promise<void> {
+  // Unlike fetch, this says how far it is, which matters for a file of many gigabytes.
+  return new Promise((resolve, reject) => {
+    const request = new XMLHttpRequest();
+    request.open('POST', `/api/models/add?${new URLSearchParams({ name: file.name, model })}`);
+    request.upload.onprogress = (event) => onProgress(event.loaded);
+    request.onload = () => {
+      if (request.status < 300) return resolve();
+      void failure(new Response(request.responseText, { status: request.status })).then(reject);
+    };
+    request.onerror = () => reject(new Error(`${file.name} couldn't be added.`));
+    request.onabort = () => resolve();
+    signal.addEventListener('abort', () => request.abort());
+    request.send(file);
+  });
+}
 
 /** Split a stream of bytes into one parsed event per line. */
 export async function* readEvents(body: ReadableStream<Uint8Array>): AsyncGenerator<ReplyEvent> {
@@ -64,10 +104,23 @@ export async function* readEvents(body: ReadableStream<Uint8Array>): AsyncGenera
 
 export async function* streamReply(
   chatId: number,
-  request: { content?: string; replace_from?: number },
+  request: {
+    content?: string;
+    replace_from?: number;
+    files?: Omit<AttachedFile, 'tokens'>[];
+    continue_reply?: boolean;
+  },
   signal: AbortSignal,
 ): AsyncGenerator<ReplyEvent> {
   const response = await send('POST', `/chat/${chatId}/reply`, request, signal);
+  if (response.body) yield* readEvents(response.body);
+}
+
+export async function* streamShortening(
+  chatId: number,
+  signal: AbortSignal,
+): AsyncGenerator<ReplyEvent> {
+  const response = await send('POST', `/chat/${chatId}/compact`, {}, signal);
   if (response.body) yield* readEvents(response.body);
 }
 

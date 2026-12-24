@@ -2,7 +2,7 @@
 Builds the Windows program and its installer: dist/Congenial-Doodle-Setup.exe.
 
 Needs Windows, Python 3.11+, Node.js 22.12+ and Inno Setup 6. Run it with the Python
-that has backend/requirements-build.txt installed.
+that has backend/requirements-build.lock installed.
 """
 import os
 import shutil

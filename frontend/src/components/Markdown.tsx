@@ -2,7 +2,11 @@ import { memo, useRef, useState, type ComponentProps } from 'react';
 import { Check, Copy } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import rehypeHighlight from 'rehype-highlight';
+import rehypeKatex from 'rehype-katex';
 import remarkGfm from 'remark-gfm';
+import remarkMath from 'remark-math';
+import 'katex/dist/katex.min.css';
+import { markMath } from '@/utils/math';
 
 function CodeBlock({ children }: ComponentProps<'pre'>) {
   const pre = useRef<HTMLPreElement>(null);
@@ -31,8 +35,8 @@ export const Markdown = memo(function Markdown({ children }: { children: string 
   return (
     <div className="markdown">
       <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
-        rehypePlugins={[rehypeHighlight]}
+        remarkPlugins={[remarkGfm, [remarkMath, { singleDollarTextMath: false }]]}
+        rehypePlugins={[rehypeHighlight, rehypeKatex]}
         components={{
           pre: CodeBlock,
           a: ({ children: text, href }) => (
@@ -48,7 +52,7 @@ export const Markdown = memo(function Markdown({ children }: { children: string 
           ),
         }}
       >
-        {children}
+        {markMath(children)}
       </ReactMarkdown>
     </div>
   );

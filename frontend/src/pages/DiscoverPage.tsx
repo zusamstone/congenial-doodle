@@ -6,7 +6,7 @@ import { Downloads } from '@/components/Downloads';
 import { FitBadge } from '@/components/FitBadge';
 import { HardwareSummary } from '@/components/HardwareSummary';
 import { ModelDetails } from '@/components/ModelDetails';
-import type { HubModel, HubSort } from '@/types';
+import type { Ability, HubModel, HubSort } from '@/types';
 import { api, errorText } from '@/utils/api';
 import { formatAgo, formatCount, formatParams, formatSize } from '@/utils/format';
 
@@ -16,6 +16,12 @@ const SORTS: { value: HubSort; label: string }[] = [
   { value: 'likes', label: 'Most likes' },
   { value: 'updated', label: 'Recently updated' },
   { value: 'created', label: 'Newest' },
+];
+
+const ABILITIES: { value: Ability; label: string; short: string }[] = [
+  { value: 'pictures', label: 'Sees pictures', short: 'Pictures' },
+  { value: 'reasoning', label: 'Thinks first', short: 'Thinking' },
+  { value: 'tools', label: 'Uses tools', short: 'Tools' },
 ];
 
 interface Page {
@@ -31,6 +37,7 @@ const EMPTY: Results = { key: '', models: [], next_cursor: null, error: null };
 const MIN_VISIBLE = 12;
 const MAX_PAGES = 4;
 const fits = (model: HubModel) => model.fit !== 'too_big';
+const can = (model: HubModel, ability: Ability | null) => !ability || model.abilities.includes(ability);
 
 /**
  * Read on from a page until there are enough models to show. Popular models are often
@@ -86,6 +93,16 @@ function Row({ model, sort, selected, onSelect }: {
         <span className="flex items-center gap-1" title="Likes">
           <Heart className="size-3.5" /> {formatCount(model.likes)}
         </span>
+        {ABILITIES.filter((ability) => ability.value !== 'tools' && model.abilities.includes(ability.value)).map(
+          (ability) => (
+            <span key={ability.value}>{ability.short}</span>
+          ),
+        )}
+        {model.qat && (
+          <span title="Trained with compression in mind, so small versions of it lose less quality than usual">
+            QAT
+          </span>
+        )}
         {date && <span>{`${sort === 'created' ? 'Added' : 'Updated'} ${formatAgo(date)}`}</span>}
       </span>
     </button>
@@ -97,12 +114,14 @@ export function DiscoverPage() {
   const query = params.get('q') ?? '';
   const sort = SORTS.find((s) => s.value === params.get('sort'))?.value ?? 'trending';
   const onlyFitting = params.get('fits') !== 'all';
+  const ability = ABILITIES.find((a) => a.value === params.get('can'))?.value ?? null;
   const selected = params.get('model');
 
   const [text, setText] = useState(query);
   const [results, setResults] = useState<Results>(EMPTY);
   const [loadingMore, setLoadingMore] = useState(false);
-  const key = `${sort}:${query}`;
+  const [attempt, setAttempt] = useState(0);
+  const key = `${sort}:${ability}:${query}:${attempt}`;
 
   const update = (changes: Record<string, string | null>, replace = false) =>
     setParams(
@@ -140,23 +159,26 @@ export function DiscoverPage() {
     api
       .get<Page>(`/hub/search?${new URLSearchParams({ q: query, sort })}`, controller.signal)
       .then((page) =>
-        readPages({ q: query, sort }, page, (m) => m.filter(fits).length >= MIN_VISIBLE, controller.signal),
+        readPages({ q: query, sort }, page, (models) =>
+          models.filter((m) => fits(m) && can(m, ability)).length >= MIN_VISIBLE, controller.signal),
       )
       .then((page) => setResults({ ...page, key, error: null }))
       .catch((caught) => {
         if (!controller.signal.aborted) setResults({ ...EMPTY, key, error: errorText(caught) });
       });
     return () => controller.abort();
-  }, [query, sort, key]);
+  }, [query, sort, ability, key]);
 
   const loading = results.key !== key;
-  const visible = onlyFitting ? results.models.filter(fits) : results.models;
-  const hidden = results.models.length - visible.length;
+  const able = results.models.filter((model) => can(model, ability));
+  const visible = onlyFitting ? able.filter(fits) : able;
+  const hidden = able.length - visible.length;
 
   const loadMore = async () => {
     setLoadingMore(true);
     try {
-      const count = (models: HubModel[]) => (onlyFitting ? models.filter(fits) : models).length;
+      const count = (models: HubModel[]) =>
+        models.filter((m) => can(m, ability) && (!onlyFitting || fits(m))).length;
       const target = visible.length + MIN_VISIBLE;
       const more = await readPages({ q: query, sort }, results, (m) => count(m) >= target);
       const page = { ...more, key, error: null };
@@ -202,20 +224,30 @@ export function DiscoverPage() {
               </select>
             </label>
             <label className="flex items-center gap-2">
+              Show
+              <select
+                className="rounded-lg border bg-raised px-2 py-1.5"
+                value={ability ?? ''}
+                onChange={(event) => update({ can: event.target.value || null })}
+              >
+                <option value="">All</option>
+                {ABILITIES.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="flex items-center gap-2">
               <input
                 type="checkbox"
                 className="size-4 accent-accent"
                 checked={onlyFitting}
                 onChange={(event) => update({ fits: event.target.checked ? null : 'all' })}
               />
-              Only show models that fit this PC
+              Only models that fit this PC
             </label>
           </div>
-          {results.error && !loading && (
-            <p role="alert" className="text-sm text-bad">
-              {results.error}
-            </p>
-          )}
           {loading ? (
             <p className="py-8 text-center text-sm text-muted">Searching</p>
           ) : (
@@ -238,6 +270,16 @@ export function DiscoverPage() {
                 <p className="px-4 pt-2 text-xs text-muted">
                   {hidden} hidden because {hidden === 1 ? "it's" : "they're"} too big.
                 </p>
+              )}
+            </div>
+          )}
+          {results.error && !loading && (
+            <div role="alert" className="space-y-3 text-sm">
+              <p className="text-bad">{results.error}</p>
+              {!results.next_cursor && (
+                <button className="btn-plain" onClick={() => setAttempt(attempt + 1)}>
+                  Try again
+                </button>
               )}
             </div>
           )}

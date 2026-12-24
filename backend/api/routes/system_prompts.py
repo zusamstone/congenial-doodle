@@ -8,7 +8,7 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException
 from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import desc, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from database.db import get_db
@@ -58,7 +58,7 @@ class SystemPromptUpdate(BaseModel):
 async def get_system_prompts(
     tag: Optional[str] = None,
     search: Optional[str] = None,
-    limit: int = 50,
+    limit: int = 1000,
     offset: int = 0,
     db: AsyncSession = Depends(get_db)
 ):
@@ -71,7 +71,7 @@ async def get_system_prompts(
     # TODO: Implement tag filtering (requires JSON query)
     # TODO: Implement search (name or description)
     
-    query = query.order_by(desc(SystemPrompt.usage_count)).limit(limit).offset(offset)
+    query = query.order_by(SystemPrompt.name).limit(limit).offset(offset)
     
     result = await db.execute(query)
     prompts = result.scalars().all()
@@ -115,7 +115,7 @@ async def create_system_prompt(
     if existing:
         raise HTTPException(
             status_code=400,
-            detail=f"System prompt with name '{prompt_data.name}' already exists"
+            detail=f'There are saved instructions named "{prompt_data.name}" already.'
         )
     
     prompt = SystemPrompt(**prompt_data.model_dump())

@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import type { Chat, Download, EngineState, Hardware, LocalModel, Message } from '@/types';
+import type { AttachedFile, Chat, ChatSummary, Download, EngineState, Hardware, LocalModel, Message } from '@/types';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
-import { ApiError, api, errorText, streamReply } from '@/utils/api';
-import { AppContext, type AppState, type LiveReply } from './app';
+import { ApiError, api, errorText, streamReply, streamShortening } from '@/utils/api';
+import { AppContext, type AppState, type LiveReply, type Unsent } from './app';
 
 const LAST_MODEL = 'last-model';
 const isActive = (download: Download) =>
@@ -16,9 +16,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [downloads, setDownloads] = useState<Download[]>([]);
   const [offline, setOffline] = useState(false);
   const [messages, setMessages] = useState<Record<number, Message[]>>({});
+  const [summaries, setSummaries] = useState<Record<number, ChatSummary[]>>({});
   const [live, setLive] = useState<LiveReply | null>(null);
+  const [unsent, setUnsent] = useState<Unsent | null>(null);
   const [warning, setWarning] = useState<{ text: string; answer: (load: boolean) => void } | null>(null);
   const abort = useRef<AbortController | null>(null);
+  /** The chat whose messages a reply is changing right now. */
+  const writing = useRef<number | null>(null);
+  const engineKind = useRef<string | null>(null);
 
   const refreshModels = useCallback(
     async () => setModels(await api.get<LocalModel[]>('/models/')),
@@ -63,6 +68,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
         if (cancelled) return;
         setEngine(state);
         setOffline(false);
+        // An engine that uses the graphics card differently changes which models fit.
+        const kind = `${state.backend} ${state.problem}`;
+        if (engineKind.current !== null && engineKind.current !== kind) {
+          refreshModels().catch(() => undefined);
+          refreshHardware().catch(() => undefined);
+        }
+        engineKind.current = kind;
       } catch {
         if (!cancelled) setOffline(true);
       }
@@ -73,7 +85,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [busy]);
+  }, [busy, refreshModels, refreshHardware]);
 
   const downloading = downloads.some(isActive);
   useEffect(() => {
@@ -127,8 +139,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const openChat = useCallback(async (id: number) => {
-    const loaded = await api.get<Message[]>(`/chat/${id}/messages`);
+    const [loaded, shortened] = await Promise.all([
+      api.get<Message[]>(`/chat/${id}/messages`),
+      api.get<ChatSummary[]>(`/chat/${id}/summaries`),
+    ]);
+    // What was loaded may be older or newer than what the reply has added since.
+    if (writing.current === id) return;
     setMessages((all) => ({ ...all, [id]: loaded }));
+    setSummaries((all) => ({ ...all, [id]: shortened }));
   }, []);
 
   const createChat = useCallback(async () => {
@@ -157,26 +175,108 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [live?.chatId, stop],
   );
 
-  const reply = useCallback<AppState['reply']>(
-    async (chatId, content, replaceFrom) => {
+  const ensureModel = useCallback(async () => {
+    // Bring back the model from last time, so reopening the app just works.
+    if (engine?.status === 'ready') return;
+    const last = localStorage.getItem(LAST_MODEL);
+    const model = models.find((m) => m.id === last) ?? models[0];
+    if (!model) throw new Error('Download a model first. Open Find models to choose one.');
+    await loadModel(model.id);
+  }, [engine?.status, loadModel, models]);
+
+  const addSummary = useCallback(
+    (chatId: number, summary: ChatSummary) =>
+      setSummaries((all) => ({ ...all, [chatId]: [...(all[chatId] ?? []), summary] })),
+    [],
+  );
+
+  const updateSummary = useCallback<AppState['updateSummary']>(
+    async (chatId, id, text) => {
+      const path = `/chat/${chatId}/summaries/${id}`;
+      await (text === null ? api.delete(path) : api.put(path, { text }));
+      await openChat(chatId);
+    },
+    [openChat],
+  );
+
+  const shorten = useCallback<AppState['shorten']>(
+    async (chatId) => {
       if (abort.current) return;
       const controller = new AbortController();
       abort.current = controller;
+      const start = { chatId, text: '', thinking: '', error: null, running: true };
+      setLive({ ...start, shortening: 0 });
+      let error: string | null = null;
+      try {
+        await ensureModel();
+        for await (const event of streamShortening(chatId, controller.signal)) {
+          if (event.type === 'shortening') setLive({ ...start, shortening: event.progress });
+          else if (event.type === 'shortened') addSummary(chatId, event.summary);
+          else if (event.type === 'error') error = event.error;
+        }
+      } catch (caught) {
+        if (!controller.signal.aborted) error = errorText(caught);
+      } finally {
+        abort.current = null;
+        setLive(error ? { ...start, error, running: false } : null);
+      }
+    },
+    [addSummary, ensureModel],
+  );
+
+  const copyChat = useCallback<AppState['copyChat']>(
+    async (chatId, until) => {
+      const chat = await api.post<Chat>(`/chat/${chatId}/copy`, { until });
+      await refreshChats();
+      return chat;
+    },
+    [refreshChats],
+  );
+
+  const editReply = useCallback<AppState['editReply']>(
+    async (chatId, messageId, content) => {
+      await api.put(`/chat/${chatId}/messages/${messageId}`, { content });
+      await openChat(chatId);
+    },
+    [openChat],
+  );
+
+  const chooseVersion = useCallback<AppState['chooseVersion']>(
+    async (chatId, messageId, version) => {
+      await api.post(`/chat/${chatId}/messages/${messageId}/version`, { version });
+      await openChat(chatId);
+    },
+    [openChat],
+  );
+
+  const write = useCallback(
+    async (
+      chatId: number, content?: string, replaceFrom?: number, files?: AttachedFile[],
+      continuing = false,
+    ) => {
+      if (abort.current) return;
+      const controller = new AbortController();
+      abort.current = controller;
+      writing.current = chatId;
       const append = (message: Message) =>
         setMessages((all) => ({ ...all, [chatId]: [...(all[chatId] ?? []), message] }));
       setLive({ chatId, text: '', thinking: '', error: null, running: true });
       let error: string | null = null;
+      let reload = false;
+      let arrived = false;
+      const unfinished = continuing ? messages[chatId]?.at(-1) : undefined;
       try {
-        // Bring back the model from last time, so reopening the app just works.
-        if (engine?.status !== 'ready') {
-          const last = localStorage.getItem(LAST_MODEL);
-          const model = models.find((m) => m.id === last) ?? models[0];
-          if (!model) throw new Error('Download a model first. Open Find models to choose one.');
-          await loadModel(model.id);
-        }
-        const request = { content, replace_from: replaceFrom };
+        await ensureModel();
+        const request = {
+          content,
+          continue_reply: continuing,
+          replace_from: replaceFrom,
+          files: files?.map(({ name, text, picture }) => ({ name, text, picture })),
+        };
         for await (const event of streamReply(chatId, request, controller.signal)) {
           if (event.type === 'user') {
+            arrived = true;
+            setUnsent((message) => (message?.chatId === chatId ? null : message));
             setMessages((all) => {
               let kept = all[chatId] ?? [];
               if (replaceFrom !== undefined) kept = kept.filter((m) => m.id < replaceFrom);
@@ -185,20 +285,45 @@ export function AppProvider({ children }: { children: ReactNode }) {
               }
               return { ...all, [chatId]: event.message ? [...kept, event.message] : kept };
             });
+            if (replaceFrom !== undefined) {
+              setSummaries((all) => ({
+                ...all,
+                [chatId]: (all[chatId] ?? []).filter((summary) => summary.until < replaceFrom),
+              }));
+            }
+            if (unfinished) {
+              // What there is of the reply moves to the live one, and grows there.
+              setLive((state) => state && {
+                ...state, text: unfinished.content, thinking: unfinished.thinking_content ?? '',
+              });
+            }
             refreshChats().catch(() => undefined);
+          } else if (event.type === 'shortening') {
+            setLive((state) => state && { ...state, shortening: event.progress });
+          } else if (event.type === 'shortened') {
+            addSummary(chatId, event.summary);
+            setLive((state) => state && { ...state, shortening: null });
           } else if (event.type === 'done') {
             if (event.message) append(event.message);
+            else reload = true;
           } else if (event.type === 'error') {
             error = event.error;
           } else {
             const key = event.type;
-            setLive((state) => state && { ...state, [key]: state[key] + event.text });
+            setLive(
+              (state) => state && { ...state, shortening: null, [key]: state[key] + event.text },
+            );
           }
         }
       } catch (caught) {
         if (!controller.signal.aborted) error = errorText(caught);
       } finally {
         abort.current = null;
+        writing.current = null;
+        if (content && replaceFrom === undefined && !arrived) {
+          setUnsent({ chatId, text: content, files: files ?? [] });
+        }
+        if (reload) await openChat(chatId).catch(() => undefined);
         if (controller.signal.aborted || error) {
           // The backend keeps what was written. Give it a moment to save that.
           await new Promise((resolve) => setTimeout(resolve, 250));
@@ -207,19 +332,29 @@ export function AppProvider({ children }: { children: ReactNode }) {
         setLive(error ? { chatId, text: '', thinking: '', error, running: false } : null);
       }
     },
-    [engine?.status, loadModel, models, openChat, refreshChats],
+    [addSummary, ensureModel, messages, openChat, refreshChats],
+  );
+  const reply = useCallback<AppState['reply']>(
+    (chatId, content, replaceFrom, files) => write(chatId, content, replaceFrom, files),
+    [write],
+  );
+  const continueReply = useCallback<AppState['continueReply']>(
+    (chatId) => write(chatId, undefined, undefined, undefined, true),
+    [write],
   );
 
   const value = useMemo<AppState>(
     () => ({
-      chats, models, hardware, engine, downloads, offline, messages, live,
-      refreshModels, refreshHardware, refreshDownloads, loadModel, unloadModel, installEngine,
-      openChat, createChat, updateChat, deleteChat, reply, stop,
+      chats, models, hardware, engine, downloads, offline, messages, summaries, live, unsent,
+      refreshChats, refreshModels, refreshHardware, refreshDownloads, loadModel, unloadModel, installEngine,
+      openChat, createChat, updateChat, deleteChat, reply, continueReply,
+      editReply, chooseVersion, copyChat, shorten, updateSummary, stop,
     }),
     [
-      chats, models, hardware, engine, downloads, offline, messages, live,
-      refreshModels, refreshHardware, refreshDownloads, loadModel, unloadModel, installEngine,
-      openChat, createChat, updateChat, deleteChat, reply, stop,
+      chats, models, hardware, engine, downloads, offline, messages, summaries, live, unsent,
+      refreshChats, refreshModels, refreshHardware, refreshDownloads, loadModel, unloadModel, installEngine,
+      openChat, createChat, updateChat, deleteChat, reply, continueReply,
+      editReply, chooseVersion, copyChat, shorten, updateSummary, stop,
     ],
   );
   return (

@@ -66,6 +66,9 @@ def choose_port() -> int:
     """Use the usual port, or any free one if another program has it."""
     for port in (PREFERRED_PORT, 0):
         with socket.socket() as probe:
+            if sys.platform != "win32":
+                # Else a port counts as taken for a minute after the app was closed.
+                probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             try:
                 probe.bind((HOST, port))
                 return probe.getsockname()[1]
@@ -145,7 +148,12 @@ def load_webview() -> Any:
         # Without WebView2 it would fall back to Internet Explorer, which can't show the app.
         return webview if winforms.renderer == "edgechromium" else None
     except Exception:
-        logger.exception("The window component didn't load")
+        # The app's own log isn't open yet at this point.
+        get_logs_dir().mkdir(parents=True, exist_ok=True)
+        with (get_logs_dir() / "window-error.log").open("w", encoding="utf-8") as log:
+            sink = logger.add(log)
+            logger.exception("The window component didn't load")
+            logger.remove(sink)
         return None
 
 
@@ -175,6 +183,8 @@ def run_in_window(webview: Any, backend: Backend) -> None:
 
     # Debug mode is what gives the window a right-click menu, for copy and paste.
     webview.settings["OPEN_DEVTOOLS_IN_DEBUG"] = False
+    # Without this, saving a chat to a file does nothing.
+    webview.settings["ALLOW_DOWNLOADS"] = True
     # Private mode would forget the theme and the last model every time.
     webview.start(
         open_app, debug=True, private_mode=False, storage_path=str(get_data_dir() / "window")

@@ -7,6 +7,7 @@ AppId={{6F0B7C1E-3A57-4D0C-9E0B-8D2C64F1A9D3}
 AppName={#Name}
 AppVersion={#Version}
 AppVerName={#Name} {#Version}
+AppPublisher=zusamstone
 AppPublisherURL=https://github.com/zusamstone/congenial-doodle
 ; Installs for this person only, so Windows doesn't ask for an administrator.
 PrivilegesRequired=lowest
@@ -17,6 +18,9 @@ AppMutex=CongenialDoodleIsRunning
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
+VersionInfoVersion={#Version}
+VersionInfoDescription={#Name} Setup
+VersionInfoProductName={#Name}
 SetupIconFile=icon.ico
 UninstallDisplayIcon={app}\{#Name}.exe
 WizardStyle=modern

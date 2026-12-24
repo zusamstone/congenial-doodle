@@ -1,8 +1,14 @@
+import asyncio
+import sys
 from dataclasses import replace
+from pathlib import Path
+from typing import Any
 
 import pytest
 
-from engine.runtime import pick_assets, pick_build
+from engine import runtime
+from engine.runtime import EngineError, pick_assets, pick_build
+from engine.server import Engine
 from utils.hardware_detection import GPUInfo, HardwareInfo
 
 # From the llama.cpp release b12939
@@ -12,6 +18,8 @@ NAMES = [
     "llama-b12939-bin-ubuntu-vulkan-x64.tar.gz",
     "llama-b12939-bin-ubuntu-cuda-12.8-x64.tar.gz",
     "cudart-llama-b12939-bin-ubuntu-cuda-12.8-x64.tar.gz",
+    "llama-b12939-bin-ubuntu-cuda-13.5-x64.tar.gz",
+    "cudart-llama-b12939-bin-ubuntu-cuda-13.5-x64.tar.gz",
     "llama-b12939-bin-win-cpu-x64.zip",
     "llama-b12939-bin-win-cpu-arm64.zip",
     "llama-b12939-bin-win-cuda-12.4-x64.zip",
@@ -44,7 +52,13 @@ def test_picks_the_cuda_build_for_the_card(
     backend, assets = choice
     assert expected in assets[0]
     if backend == "CUDA":
+        # Linux has a runtime for the same CUDA version, which Windows can't load.
         assert assets[1].startswith("cudart") and expected in assets[1]
+
+
+def test_picks_the_linux_runtime_on_linux(laptop: HardwareInfo) -> None:
+    choice = pick_assets(NAMES, replace(laptop, os="Linux", cuda_version=(13, 0)))
+    assert choice and all("ubuntu-cuda-13.5" in name for name in choice[1])
 
 
 def test_picks_builds_for_other_pcs(laptop: HardwareInfo) -> None:
@@ -65,3 +79,114 @@ def test_skips_a_release_that_is_still_uploading(laptop: HardwareInfo) -> None:
     ]
     build = pick_build(releases, laptop)
     assert build is not None and build.tag == "old"
+
+
+CUDA_REFUSED = """ggml_cuda_init: failed to initialize CUDA: forward compatibility was attempted
+Available devices:
+  (none)
+"""
+VULKAN_WORKS = """Available devices:
+  Vulkan0: NVIDIA GeForce RTX 4050 Laptop GPU (5921 MiB, 5180 MiB free)
+"""
+
+
+def test_skips_builds_that_do_not_work(laptop: HardwareInfo) -> None:
+    vulkan = pick_assets(NAMES, laptop, {"CUDA"})
+    assert vulkan and vulkan[0] == "Vulkan"
+    cpu = pick_assets(NAMES, laptop, {"CUDA", "Vulkan"})
+    assert cpu and cpu[0] == "CPU"
+
+
+@pytest.fixture
+def answers(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
+    """What each build says when it is asked for its devices. Nothing is downloaded."""
+    says = {"CUDA": CUDA_REFUSED, "Vulkan": VULKAN_WORKS, "CPU": "Available devices:\n  (none)"}
+
+    async def unpack(hardware: HardwareInfo, _progress: Any, skip: Any) -> dict[str, Any]:
+        choice = pick_assets(NAMES, hardware, skip)
+        assert choice
+        return _engine(choice[0])
+
+    def ask(server: Path) -> tuple[list[str], str]:
+        output = says[server.parent.name]
+        return runtime._DEVICE.findall(output), output
+
+    monkeypatch.setattr(runtime, "_install_build", unpack)
+    monkeypatch.setattr(runtime, "find_devices", ask)
+    return says
+
+
+def _engine(backend: str) -> dict[str, Any]:
+    server = runtime.get_engine_dir() / backend / runtime.SERVER_NAME
+    server.parent.mkdir(parents=True, exist_ok=True)
+    server.touch()
+    return {"version": "b1", "backend": backend, "server": str(server)}
+
+
+def test_replaces_an_engine_that_cannot_use_the_card(
+    laptop: HardwareInfo, answers: dict[str, str]
+) -> None:
+    runtime._remember(_engine("CUDA"))
+    engine = Engine()
+    asyncio.run(engine.prepare(laptop))
+    info = runtime.installed()
+    assert info and (info["backend"], info["devices"]) == ("Vulkan", ["Vulkan0"])
+    assert engine.status == "idle" and not engine.gpu_unusable()
+    assert not (runtime.get_engine_dir() / "CUDA").exists()
+
+
+def test_says_when_no_engine_can_use_the_card(
+    laptop: HardwareInfo, answers: dict[str, str]
+) -> None:
+    answers["Vulkan"] = answers["CPU"]
+    info = asyncio.run(runtime.install(laptop, lambda *_: None))
+    assert info["backend"] == "CPU" and "Updating the driver" in info["problem"]
+    assert Engine().gpu_unusable()
+
+
+def test_repairs_a_cuda_engine_that_was_installed_wrongly(
+    laptop: HardwareInfo, answers: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    replies = iter([answers["CPU"], VULKAN_WORKS.replace("Vulkan0", "CUDA0")])
+
+    def ask(_server: Path) -> tuple[list[str], str]:
+        output = next(replies)
+        return runtime._DEVICE.findall(output), output
+
+    monkeypatch.setattr(runtime, "find_devices", ask)
+    runtime._remember(_engine("CUDA"))
+    asyncio.run(Engine().prepare(laptop))
+    info = runtime.installed()
+    assert info and (info["backend"], info["devices"]) == ("CUDA", ["CUDA0"])
+
+
+def test_keeps_a_working_engine(laptop: HardwareInfo, answers: dict[str, str]) -> None:
+    answers["CUDA"] = VULKAN_WORKS.replace("Vulkan0", "CUDA0")
+    runtime._remember(_engine("CUDA"))
+    asyncio.run(Engine().prepare(laptop))
+    info = runtime.installed()
+    assert info and (info["backend"], info["problem"]) == ("CUDA", None)
+
+
+def test_offline_the_old_engine_stays(
+    laptop: HardwareInfo, answers: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def offline(*_: Any) -> None:
+        raise EngineError("No internet")
+
+    monkeypatch.setattr(runtime, "_install_build", offline)
+    runtime._remember(_engine("CUDA"))
+    engine = Engine()
+    asyncio.run(engine.prepare(laptop))
+    info = runtime.installed()
+    assert info and info["backend"] == "CUDA" and engine.gpu_unusable()
+    assert (engine.status, engine.error) == ("idle", None)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the stand-in engine is a shell script")
+def test_asks_an_engine_for_its_devices(tmp_path: Path) -> None:
+    server = tmp_path / "llama-server"
+    server.write_text(f"#!/bin/sh\ncat <<'END'\n{VULKAN_WORKS}END\n")
+    server.chmod(0o755)
+    assert runtime.find_devices(server)[0] == ["Vulkan0"]
+    assert runtime.find_devices(tmp_path / "missing")[0] == []

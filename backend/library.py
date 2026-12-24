@@ -6,13 +6,16 @@ author/repository/file.gguf, is the one LM Studio uses, so pointing the app at a
 LM Studio models folder works.
 """
 import re
-from pathlib import Path
-from typing import Any, Dict, List, Optional
+from pathlib import Path, PureWindowsPath
+from typing import Any, Dict, List, Optional, Tuple
 
 from hub import fit, gguf
 from utils.hardware_detection import HardwareInfo
+from utils.safe_paths import inside
 
 _PART = re.compile(r"-(\d{5})-of-(\d{5})\.gguf$", re.IGNORECASE)
+_FORBIDDEN = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+_PROJECTOR = re.compile("mmproj", re.IGNORECASE)
 _NOT_A_MODEL = re.compile(r"mmproj|imatrix|^mtp-|-draft", re.IGNORECASE)
 
 
@@ -28,21 +31,50 @@ def _parts(path: Path) -> List[Path]:
     ]
 
 
-def estimate(path: Path, size: int, hardware: HardwareInfo, context: int) -> fit.Estimate:
+def estimate(
+    path: Path,
+    size: int,
+    hardware: HardwareInfo,
+    context: int,
+    gpu_layers: Optional[int] = None,
+    shape: Optional[gguf.Shape] = None,
+    small_cache: bool = False,
+) -> fit.Estimate:
     """Say how a downloaded model would run on this PC."""
     params = fit.params_from_name(path.stem)
-    return fit.estimate(size, hardware, params, context, gguf.shape_of_file(path))
+    shape = shape or gguf.shape_of_file(path)
+    return fit.estimate(size, hardware, params, context, shape, gpu_layers, small_cache)
 
 
-def size_of(path: Path) -> int:
+def projector_of(path: Path) -> Optional[Path]:
+    """
+    The file that lets a model see pictures, if there is one. It is beside the model, or one
+    folder up when a repository has a folder for each version.
+    """
+    for folder in (path.parent, path.parent.parent):
+        for file in sorted(folder.glob("*.gguf")):
+            if _PROJECTOR.search(file.name):
+                return file
+    return None
+
+
+def size_of(path: Path, pictures: bool = True) -> int:
     """The size of a model with all its parts. Raises OSError if one is missing."""
-    return sum(part.stat().st_size for part in _parts(path))
+    projector = projector_of(path) if pictures else None
+    files = [*_parts(path), *([projector] if projector else [])]
+    return sum(file.stat().st_size for file in files)
 
 
 def list_models(
-    root: Path, hardware: HardwareInfo, context: int = fit.DEFAULT_CONTEXT
+    root: Path,
+    hardware: HardwareInfo,
+    context: int = fit.DEFAULT_CONTEXT,
+    chosen: Optional[Dict[str, Tuple[Optional[int], Optional[int], bool, bool]]] = None,
 ) -> List[Dict[str, Any]]:
-    """List every complete model in the models folder."""
+    """
+    List every complete model in the models folder. `chosen` has the context length, the
+    graphics card layers, the cache and the use of pictures that the person set for a model.
+    """
     models = []
     for path in sorted(root.rglob("*.gguf")) if root.is_dir() else []:
         split = _PART.search(path.name)
@@ -52,14 +84,23 @@ def list_models(
             size = size_of(path)
         except OSError:
             continue  # A part is missing, so the model can't load
+        model_id = path.relative_to(root).as_posix()
+        own_context, gpu_layers, small, pictures = (chosen or {}).get(
+            model_id, (None, None, False, True)
+        )
+        needed = size if pictures else size_of(path, pictures=False)
+        found = estimate(
+            path, needed, hardware, own_context or context, gpu_layers, small_cache=small
+        )
         models.append(
             {
-                "id": path.relative_to(root).as_posix(),
+                "id": model_id,
                 "name": _PART.sub("", path.name).removesuffix(".gguf"),
                 "quant": fit.quant_of(_PART.sub("", path.name)),
                 "size": size,
                 "params": fit.params_from_name(path.stem),
-                **estimate(path, size, hardware, context).to_dict(),
+                "pictures": projector_of(path) is not None,
+                **found.to_dict(),
             }
         )
     return models
@@ -67,17 +108,57 @@ def list_models(
 
 def resolve(root: Path, model_id: str) -> Optional[Path]:
     """Turn a model id into its file, or None if it isn't a model in the folder."""
-    path = (root / model_id).resolve()
-    if path.suffix.lower() != ".gguf" or not path.is_relative_to(root.resolve()):
-        return None
-    return path if path.is_file() else None
+    path = inside(root, model_id)
+    return path if path and path.suffix.lower() == ".gguf" and path.is_file() else None
+
+
+def place_for(root: Path, name: str, model: str) -> Path:
+    """
+    Where to put a file that the person adds. `model` is the name of the model it is part
+    of, because the parts of one model share a folder. Raises ValueError for a bad name.
+    """
+    folder = _PART.sub("", PureWindowsPath(model).name).removesuffix(".gguf")
+    name = PureWindowsPath(name).name
+    if not name.lower().endswith(".gguf") or _FORBIDDEN.search(name + folder):
+        raise ValueError("Only .gguf files can be added.")
+    if not folder.strip(". "):
+        raise ValueError("This file needs a name.")
+    return root / "added" / folder.strip(". ") / name
+
+
+def delete_incomplete(root: Path, path: Path) -> None:
+    """
+    Tidy up where a download was given up: parts of a model that isn't complete, and
+    folders that are empty. A complete model stays.
+    """
+    parts = _parts(path)
+    if not all(part.is_file() for part in parts):
+        for part in parts:
+            part.unlink(missing_ok=True)
+    _delete_unused_projector(root, projector_of(path))
+    _remove_empty(root, path.parent)
+
+
+def _delete_unused_projector(root: Path, projector: Optional[Path]) -> None:
+    """What lets a model see pictures is no use without a model."""
+    if projector and projector.is_relative_to(root.resolve()):
+        others = projector.parent.rglob("*.gguf")
+        if all(_NOT_A_MODEL.search(file.name) for file in others):
+            projector.unlink(missing_ok=True)
+            _remove_empty(root, projector.parent)
+
+
+def _remove_empty(root: Path, start: Path) -> None:
+    for folder in (start, *start.parents):
+        if folder == root.resolve() or not folder.is_dir() or any(folder.iterdir()):
+            break
+        folder.rmdir()
 
 
 def delete(root: Path, path: Path) -> None:
     """Delete a model's files, and the folders that leaves empty."""
+    projector = projector_of(path)
     for part in _parts(path):
         part.unlink(missing_ok=True)
-    for folder in path.parents:
-        if folder == root.resolve() or any(folder.iterdir()):
-            break
-        folder.rmdir()
+    _delete_unused_projector(root, projector)
+    _remove_empty(root, path.parent)

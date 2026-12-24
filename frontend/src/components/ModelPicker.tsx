@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
-import { Check, ChevronDown, LoaderCircle, Power } from 'lucide-react';
+import { Check, ChevronDown, LoaderCircle, Power, SlidersHorizontal } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { useApp } from '@/state/app';
 import type { EngineState } from '@/types';
 import { describeMemory, formatSize, modelName } from '@/utils/format';
 import { FitBadge } from './FitBadge';
+import { ModelSettings } from './ModelSettings';
 
 function label(engine: EngineState | null): string {
   if (engine?.status === 'installing') {
@@ -21,15 +22,19 @@ function label(engine: EngineState | null): string {
 export function ModelPicker() {
   const { engine, models, loadModel, unloadModel } = useApp();
   const [open, setOpen] = useState(false);
+  const [adjusting, setAdjusting] = useState<string | null>(null);
   const root = useRef<HTMLDivElement>(null);
   const busy = engine?.status === 'installing' || engine?.status === 'loading';
 
   useEffect(() => {
     if (!open) return;
     const close = (event: Event) => {
-      if (event instanceof KeyboardEvent ? event.key === 'Escape' : !root.current?.contains(event.target as Node)) {
-        setOpen(false);
-      }
+      if (event instanceof KeyboardEvent) {
+        if (event.key !== 'Escape') return;
+        event.preventDefault(); // Else it also stops the reply
+        root.current?.querySelector('button')?.focus();
+      } else if (root.current?.contains(event.target as Node)) return;
+      setOpen(false);
     };
     document.addEventListener('mousedown', close);
     document.addEventListener('keydown', close);
@@ -86,10 +91,27 @@ export function ModelPicker() {
                 `, with ${engine.memory.gpu_layers} of ${engine.memory.layers} layers on the graphics card`}
             </p>
           )}
+          {engine?.status === 'ready' && engine.unused_gpu && (
+            <p className="px-3 pt-1 text-xs text-warn">
+              This model runs on your processor, not on your graphics card, so replies are slower.{' '}
+              {engine.problem}
+            </p>
+          )}
           <div className="mt-1 flex items-center justify-between border-t px-1 pt-1.5">
             <Link className="btn text-accent hover:bg-hover" to="/discover" onClick={() => setOpen(false)}>
               Find models
             </Link>
+            {engine?.status === 'ready' && (
+              <button
+                className="btn ml-auto text-muted hover:bg-hover"
+                onClick={() => {
+                  setOpen(false);
+                  setAdjusting(engine.model);
+                }}
+              >
+                <SlidersHorizontal className="size-4" /> Settings
+              </button>
+            )}
             {engine?.status === 'ready' && (
               <button
                 className="btn text-muted hover:bg-hover"
@@ -104,6 +126,7 @@ export function ModelPicker() {
           </div>
         </div>
       )}
+      {adjusting && <ModelSettings id={adjusting} onClose={() => setAdjusting(null)} />}
       {!open && engine?.status === 'error' && engine.error && (
         <p role="alert" className="absolute left-3 z-10 mt-1 w-96 max-w-[80vw] rounded-lg border bg-raised p-3 text-sm text-bad shadow">
           {engine.error}

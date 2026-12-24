@@ -1,16 +1,28 @@
-import { useState, type ReactNode } from 'react';
-import { HardDrive, PanelLeft, Pencil, Pin, Search, Settings, SquarePen, Trash2 } from 'lucide-react';
+import { useEffect, useState, type ReactNode } from 'react';
+import {
+  FolderClosed, FolderInput, FolderMinus, FolderOpen, HardDrive, PanelLeft, Pencil, Pin, Search,
+  Settings, SquarePen, Trash2,
+} from 'lucide-react';
 import clsx from 'clsx';
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { useApp } from '@/state/app';
-import type { Chat } from '@/types';
+import type { Chat, Folder } from '@/types';
 import { groupByAge } from '@/utils/format';
+import { api } from '@/utils/api';
 import { ConfirmDialog } from './ConfirmDialog';
+import { MoveDialog } from './MoveDialog';
+import { SEARCH_ID } from './searchId';
 
-function Item({ to, icon, children }: { to: string; icon: ReactNode; children: ReactNode }) {
+function Item({ to, icon, title, children }: {
+  to: string;
+  icon: ReactNode;
+  title?: string;
+  children: ReactNode;
+}) {
   return (
     <NavLink
       to={to}
+      title={title}
       end
       className={({ isActive }) =>
         clsx(
@@ -25,27 +37,114 @@ function Item({ to, icon, children }: { to: string; icon: ReactNode; children: R
   );
 }
 
-function ChatItem({ chat, onDelete }: { chat: Chat; onDelete: () => void }) {
+/** A name being changed in place. Enter or clicking elsewhere keeps it, Escape doesn't. */
+function NameField({ label, name, onDone }: {
+  label: string;
+  name: string;
+  onDone: (name: string | null) => void;
+}) {
+  const save = (value: string) => {
+    const wanted = value.trim();
+    onDone(wanted && wanted !== name ? wanted : null);
+  };
+  return (
+    <input
+      autoFocus
+      aria-label={label}
+      className="field py-1.5"
+      defaultValue={name}
+      maxLength={255}
+      onBlur={(event) => save(event.target.value)}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter') save(event.currentTarget.value);
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          onDone(null);
+        }
+      }}
+    />
+  );
+}
+
+function FolderItem({ folder, count, onChanged, children }: {
+  folder: Folder;
+  count: number;
+  onChanged: () => Promise<void>;
+  children: ReactNode;
+}) {
+  const key = `folder-${folder.id}`;
+  const [open, setOpen] = useState(() => localStorage.getItem(key) !== 'closed');
+  const [editing, setEditing] = useState(false);
+  const change = (request: Promise<unknown>) => {
+    request.then(onChanged).catch(() => undefined);
+  };
+  if (editing) {
+    return (
+      <NameField
+        label="Folder name"
+        name={folder.name}
+        onDone={(name) => {
+          setEditing(false);
+          if (name) change(api.put(`/folders/${folder.id}`, { name }));
+        }}
+      />
+    );
+  }
+  return (
+    <section aria-label={folder.name}>
+      <div className="group relative">
+        <button
+          className="flex w-full items-center gap-2 rounded-lg px-3 py-1.5 text-left text-sm hover:bg-hover"
+          aria-expanded={open}
+          onClick={() => {
+            localStorage.setItem(key, open ? 'closed' : 'open');
+            setOpen(!open);
+          }}
+        >
+          {open ? <FolderOpen className="size-4 shrink-0" /> : <FolderClosed className="size-4 shrink-0" />}
+          <span className="truncate font-medium">{folder.name}</span>
+          <span className="text-xs text-muted group-focus-within:invisible group-hover:invisible">{count}</span>
+        </button>
+        <div className="absolute inset-y-0 right-1 flex items-center bg-hover opacity-0 group-focus-within:opacity-100 group-hover:opacity-100">
+          <button
+            className="btn-icon size-7"
+            aria-label={`Rename folder ${folder.name}`}
+            title="Rename"
+            onClick={() => setEditing(true)}
+          >
+            <Pencil className="size-3.5" />
+          </button>
+          <button
+            className="btn-icon size-7"
+            aria-label={`Remove folder ${folder.name}`}
+            title="Remove the folder and keep its chats"
+            onClick={() => change(api.delete(`/folders/${folder.id}`))}
+          >
+            <FolderMinus className="size-3.5" />
+          </button>
+        </div>
+      </div>
+      {open && <div className="ml-3 border-l pl-1">{children}</div>}
+    </section>
+  );
+}
+
+function ChatItem({ chat, snippet, onDelete, onMove }: {
+  chat: Chat;
+  snippet?: string;
+  onDelete: () => void;
+  onMove: () => void;
+}) {
   const { updateChat } = useApp();
   const [editing, setEditing] = useState(false);
   if (editing) {
-    const save = (title: string) => {
-      setEditing(false);
-      if (title.trim() && title.trim() !== chat.title) {
-        updateChat(chat.id, { title: title.trim() }).catch(() => undefined);
-      }
-    };
     return (
-      <input
-        autoFocus
-        aria-label="Chat name"
-        className="field py-1.5"
-        defaultValue={chat.title}
-        maxLength={255}
-        onBlur={(event) => save(event.target.value)}
-        onKeyDown={(event) => {
-          if (event.key === 'Enter') save(event.currentTarget.value);
-          if (event.key === 'Escape') setEditing(false);
+      <NameField
+        label="Chat name"
+        name={chat.title}
+        onDone={(title) => {
+          setEditing(false);
+          if (title) updateChat(chat.id, { title }).catch(() => undefined);
         }}
       />
     );
@@ -57,12 +156,13 @@ function ChatItem({ chat, onDelete }: { chat: Chat; onDelete: () => void }) {
         className={({ isActive }) =>
           clsx(
             'block truncate rounded-lg px-3 py-1.5 text-sm hover:bg-hover',
-            'group-focus-within:pr-24 group-hover:pr-24',
+            'group-focus-within:pr-31 group-hover:pr-31',
             isActive && 'bg-hover',
           )
         }
       >
         {chat.title}
+        {snippet && <span className="block truncate text-xs text-muted">{snippet}</span>}
       </NavLink>
       <div className="absolute inset-y-0 right-1 flex items-center opacity-0 group-focus-within:opacity-100 group-hover:opacity-100">
         <button
@@ -81,6 +181,14 @@ function ChatItem({ chat, onDelete }: { chat: Chat; onDelete: () => void }) {
         >
           <Pencil className="size-3.5" />
         </button>
+        <button
+          className="btn-icon size-7"
+          aria-label="Move to a folder"
+          title="Move to a folder"
+          onClick={onMove}
+        >
+          <FolderInput className="size-3.5" />
+        </button>
         <button className="btn-icon size-7" aria-label="Delete chat" title="Delete" onClick={onDelete}>
           <Trash2 className="size-3.5" />
         </button>
@@ -90,12 +198,46 @@ function ChatItem({ chat, onDelete }: { chat: Chat; onDelete: () => void }) {
 }
 
 export function Sidebar({ onClose }: { onClose: () => void }) {
-  const { chats, deleteChat } = useApp();
+  const { chats, deleteChat, refreshChats } = useApp();
+  const [folders, setFolders] = useState<Folder[]>([]);
+  const [moving, setMoving] = useState<Chat | null>(null);
   const [query, setQuery] = useState('');
   const [deleting, setDeleting] = useState<Chat | null>(null);
   const navigate = useNavigate();
   const { pathname } = useLocation();
-  const matches = chats.filter((chat) => chat.title.toLowerCase().includes(query.toLowerCase()));
+  const [found, setFound] = useState<{ query: string; snippets: Map<number, string> } | null>(null);
+  const wanted = query.trim();
+  const snippets = found?.query === wanted ? found.snippets : undefined;
+  const matches = chats.filter(
+    (chat) => chat.title.toLowerCase().includes(wanted.toLowerCase()) || snippets?.has(chat.id),
+  );
+
+  const inFolders = chats.map((chat) => chat.folder_id).join();
+  useEffect(() => {
+    // Also after a chat has moved, since that can make a new folder.
+    api.get<Folder[]>('/folders/').then(setFolders).catch(() => undefined);
+  }, [inFolders]);
+
+  // Titles match at once. What was written in the chats takes a moment.
+  useEffect(() => {
+    if (wanted.length < 2) return;
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      api
+        .get<{ chat_id: number; snippet: string }[]>(
+          `/chat/search?${new URLSearchParams({ q: wanted })}`,
+          controller.signal,
+        )
+        .then((results) =>
+          setFound({ query: wanted, snippets: new Map(results.map((r) => [r.chat_id, r.snippet])) }),
+        )
+        .catch(() => undefined);
+    }, 200);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [wanted]);
 
   const confirmDelete = async () => {
     if (!deleting) return;
@@ -103,6 +245,19 @@ export function Sidebar({ onClose }: { onClose: () => void }) {
     await deleteChat(deleting.id).catch(() => undefined);
     if (pathname === `/chat/${deleting.id}`) navigate('/');
   };
+
+  const item = (chat: Chat) => (
+    <ChatItem
+      key={chat.id}
+      chat={chat}
+      snippet={snippets?.get(chat.id)}
+      onDelete={() => setDeleting(chat)}
+      onMove={() => setMoving(chat)}
+    />
+  );
+  // Searching looks everywhere, so its results are one list.
+  const known = new Set(wanted ? [] : folders.map((folder) => folder.id));
+  const loose = matches.filter((chat) => chat.folder_id === null || !known.has(chat.folder_id));
 
   return (
     <aside className="flex w-64 shrink-0 flex-col border-r bg-panel">
@@ -113,7 +268,7 @@ export function Sidebar({ onClose }: { onClose: () => void }) {
         </button>
       </div>
       <nav className="space-y-0.5 px-2" aria-label="Main">
-        <Item to="/" icon={<SquarePen className="size-4" />}>
+        <Item to="/" title="Ctrl+Shift+O" icon={<SquarePen className="size-4" />}>
           New chat
         </Item>
         <Item to="/discover" icon={<Search className="size-4" />}>
@@ -123,12 +278,13 @@ export function Sidebar({ onClose }: { onClose: () => void }) {
           My models
         </Item>
       </nav>
-      {chats.length > 5 && (
+      {chats.length > 0 && (
         <div className="px-3 pt-3">
           <input
+            id={SEARCH_ID}
             className="field py-1.5"
             type="search"
-            placeholder="Search chats"
+            placeholder="Search chats (Ctrl+K)"
             aria-label="Search chats"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
@@ -136,15 +292,33 @@ export function Sidebar({ onClose }: { onClose: () => void }) {
         </div>
       )}
       <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-4">
-        {groupByAge(matches).map((group) => (
+        {!wanted && folders.length > 0 && (
+          <div className="pt-3">
+            {folders.map((folder) => {
+              const inside = chats.filter((chat) => chat.folder_id === folder.id);
+              return (
+                <FolderItem
+                  key={folder.id}
+                  folder={folder}
+                  count={inside.length}
+                  onChanged={async () => {
+                    setFolders(await api.get<Folder[]>('/folders/'));
+                    await refreshChats();
+                  }}
+                >
+                  {inside.map(item)}
+                </FolderItem>
+              );
+            })}
+          </div>
+        )}
+        {groupByAge(loose).map((group) => (
           <section key={group.label}>
             <h2 className="px-3 pt-4 pb-1 text-xs font-medium text-muted">{group.label}</h2>
-            {group.items.map((chat) => (
-              <ChatItem key={chat.id} chat={chat} onDelete={() => setDeleting(chat)} />
-            ))}
+            {group.items.map(item)}
           </section>
         ))}
-        {query && matches.length === 0 && (
+        {wanted && matches.length === 0 && (
           <p className="px-3 pt-4 text-sm text-muted">No chats match.</p>
         )}
       </div>
@@ -153,6 +327,7 @@ export function Sidebar({ onClose }: { onClose: () => void }) {
           Settings
         </Item>
       </div>
+      {moving && <MoveDialog chat={moving} folders={folders} onClose={() => setMoving(null)} />}
       {deleting && (
         <ConfirmDialog
           title="Delete chat?"

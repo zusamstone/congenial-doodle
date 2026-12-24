@@ -14,15 +14,17 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from loguru import logger
+from sqlalchemy.exc import OperationalError
 from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from api.routes import chat, hub, models, system, system_prompts
-from database.db import close_db, init_db
+from api.routes import chat, files, folders, hub, models, other_apps, system, system_prompts
+from database.db import close_db, init_db, why_not_saved
 from engine.server import stop_leftover_server
 from services import services
 from utils.config import settings
 from utils.portable_paths import ensure_data_directories, get_interface_dir, get_logs_dir
+from utils.safe_paths import inside
 
 FRONTEND = get_interface_dir()
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
@@ -40,7 +42,9 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     await asyncio.to_thread(stop_leftover_server)
     detection = asyncio.create_task(services.hardware())
     logger.info("Congenial Doodle {} is ready", settings.VERSION)
+    idle = asyncio.create_task(services.unload_when_idle())
     yield
+    idle.cancel()
     detection.cancel()
     await services.shutdown()
     await close_db()
@@ -63,7 +67,12 @@ class OnlyLocal:
             headers = Headers(scope=scope)
             host = urlparse(f"//{headers.get('host', '')}").hostname or ""
             origin = headers.get("origin")
-            if host not in LOCAL_HOSTS or (
+            # A page can also ask for a picture, which browsers do without naming the origin.
+            from_a_website = (
+                origin is None and headers.get("sec-fetch-site") == "cross-site"
+                and scope["path"].startswith(("/api/", "/v1/"))
+            )
+            if host not in LOCAL_HOSTS or from_a_website or (
                 origin is not None and (urlparse(origin).hostname or "") not in LOCAL_HOSTS
             ):
                 refusal = JSONResponse({"detail": "Only this PC can use Congenial Doodle."}, 403)
@@ -73,6 +82,12 @@ class OnlyLocal:
 
 
 app.add_middleware(OnlyLocal)
+
+
+@app.exception_handler(OperationalError)
+async def storage_error(_request: Request, error: OperationalError) -> JSONResponse:
+    logger.opt(exception=error).error("The database failed")
+    return JSONResponse({"detail": why_not_saved(error)}, status_code=507)
 
 
 @app.exception_handler(Exception)
@@ -93,7 +108,10 @@ async def health() -> dict[str, str]:
 app.include_router(chat.router, prefix="/api/chat", tags=["chat"])
 app.include_router(models.router, prefix="/api/models", tags=["models"])
 app.include_router(hub.router, prefix="/api/hub", tags=["hub"])
+app.include_router(files.router, prefix="/api/files", tags=["files"])
 app.include_router(system.router, prefix="/api/system", tags=["system"])
+app.include_router(other_apps.router, prefix="/v1", tags=["other apps"])
+app.include_router(folders.router, prefix="/api/folders", tags=["folders"])
 app.include_router(system_prompts.router, prefix="/api/system-prompts", tags=["system-prompts"])
 
 if (FRONTEND / "assets").is_dir():
@@ -103,10 +121,10 @@ if (FRONTEND / "assets").is_dir():
 @app.get("/{path:path}", include_in_schema=False)
 async def interface(path: str) -> FileResponse:
     """Serve the interface. Unknown paths get its start page, which does the routing."""
-    if path.startswith("api/"):
+    if path.startswith(("api/", "v1/")):
         raise HTTPException(404, "Not found")
-    file = (FRONTEND / path).resolve()
-    if path and file.is_relative_to(FRONTEND) and file.is_file():
+    file = inside(FRONTEND, path)
+    if file and file.is_file():
         return FileResponse(file)
     index = FRONTEND / "index.html"
     if not index.is_file():

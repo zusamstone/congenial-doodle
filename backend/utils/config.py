@@ -27,16 +27,19 @@ def get_user_dir() -> Path:
     return (Path(base) if base else Path.home() / "AppData" / "Local") / APP_FOLDER
 
 
+def settings_file() -> Path:
+    """Where the person can add settings that the app has no field for."""
+    folder = get_user_dir() if is_packaged() else Path(__file__).resolve().parent.parent
+    return folder / ".env"
+
+
 class Settings(BaseSettings):
     """
     Application settings
     Loads from environment variables and .env file
     """
     model_config = SettingsConfigDict(
-        env_file=(
-            get_user_dir() / ".env" if is_packaged()
-            else Path(__file__).resolve().parent.parent / ".env"
-        ),
+        env_file=settings_file(),
         env_file_encoding="utf-8",
         case_sensitive=False,
         extra="ignore",
@@ -44,7 +47,7 @@ class Settings(BaseSettings):
     
     # Application
     APP_NAME: str = "Congenial Doodle"
-    VERSION: str = "0.3.0"
+    VERSION: str = "0.4.1"
     DEBUG: bool = False
     
     # Server

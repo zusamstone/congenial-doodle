@@ -8,25 +8,31 @@ checksum and unpacks it into the data folder.
 import asyncio
 import hashlib
 import json
+import os
 import re
 import shutil
+import subprocess
 import sys
 import tarfile
 import zipfile
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Collection, Dict, Iterator, List, Optional, Tuple
 
 import httpx
 from loguru import logger
 
 from utils.config import settings
 from utils.hardware_detection import HardwareInfo
-from utils.portable_paths import get_engine_dir
+from utils.portable_paths import get_engine_dir, get_logs_dir
 
 RELEASES_URL = "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=10"
 SERVER_NAME = "llama-server.exe" if sys.platform == "win32" else "llama-server"
 Progress = Callable[[int, int], None]
+CHECK_TIMEOUT = 120  # A virus scanner may read hundreds of megabytes on the first start
+_DEVICE = re.compile(r"^\s+(\w+\d*): .+\(\d+ MiB", re.MULTILINE)
+_CUDA_ERROR = re.compile(r"failed to initialize CUDA: (.+)")
 
 
 class EngineError(Exception):
@@ -70,8 +76,13 @@ def _cuda_asset(names: List[str], prefix: str, hardware: HardwareInfo) -> Option
     return max(options)[1] if options else None
 
 
-def pick_assets(names: List[str], hardware: HardwareInfo) -> Optional[tuple[str, List[str]]]:
-    """Choose a backend and its archives from a release's file names."""
+def pick_assets(
+    names: List[str], hardware: HardwareInfo, skip: Collection[str] = ()
+) -> Optional[tuple[str, List[str]]]:
+    """
+    Choose a backend and its archives from a release's file names. `skip` has the
+    backends that turned out not to work on this PC.
+    """
 
     def find(pattern: str) -> Optional[str]:
         return next((name for name in names if re.search(pattern, name)), None)
@@ -82,15 +93,16 @@ def pick_assets(names: List[str], hardware: HardwareInfo) -> Optional[tuple[str,
         return ("Metal" if arch == "arm64" else "CPU", [name]) if name else None
 
     prefix = "win" if hardware.os == "Windows" else "ubuntu"
-    if any(gpu.vendor == "NVIDIA" for gpu in hardware.gpus):
+    if "CUDA" not in skip and any(gpu.vendor == "NVIDIA" for gpu in hardware.gpus):
         cuda = _cuda_asset(names, prefix, hardware)
         if cuda:
-            version = re.search(r"cuda-[\d.]+-\w+?\.", cuda)
-            runtime = find(rf"^cudart-.*{re.escape(version.group())}") if version else None
+            # Every system has its own runtime, so the system's name must match too.
+            build = cuda[cuda.index(f"bin-{prefix}-cuda-") :]
+            runtime = find(rf"^cudart-.*{re.escape(build)}$")
             # Without the runtime the build can't start, so fall through to Vulkan.
             if runtime:
                 return "CUDA", [cuda, runtime]
-    if hardware.gpus:
+    if "Vulkan" not in skip and hardware.gpus:
         vulkan = find(rf"^llama-.*-bin-{prefix}-vulkan-{arch}\.")
         if vulkan:
             return "Vulkan", [vulkan]
@@ -98,19 +110,132 @@ def pick_assets(names: List[str], hardware: HardwareInfo) -> Optional[tuple[str,
     return ("CPU", [cpu]) if cpu else None
 
 
-def pick_build(releases: List[Dict[str, Any]], hardware: HardwareInfo) -> Optional[Build]:
+def pick_build(
+    releases: List[Dict[str, Any]], hardware: HardwareInfo, skip: Collection[str] = ()
+) -> Optional[Build]:
     """Choose from the newest release that has a build for this PC."""
     for release in releases:
         assets = {asset["name"]: asset for asset in release.get("assets", [])}
-        choice = pick_assets(list(assets), hardware)
+        choice = pick_assets(list(assets), hardware, skip)
         if choice:
             backend, names = choice
             return Build(release["tag_name"], backend, [assets[name] for name in names])
     return None
 
 
-def installed() -> Optional[Dict[str, str]]:
-    """The installed engine's version, backend and server path, if it is usable."""
+@contextmanager
+def outside_the_app() -> Iterator[Dict[str, str]]:
+    """
+    Start other programs as if the app didn't start them, with this environment.
+
+    The packaged app tells Windows to look for libraries in its own folder first, and
+    programs that it starts inherit that. They would find the app's libraries, not theirs.
+    """
+    environment = dict(os.environ)
+    bundle = getattr(sys, "_MEIPASS", None)
+    if sys.platform != "win32" or bundle is None:
+        yield environment
+        return
+    import ctypes
+
+    environment["PATH"] = os.pathsep.join(
+        folder for folder in environment.get("PATH", "").split(os.pathsep)
+        if not folder.lower().startswith(bundle.lower())
+    )
+    ctypes.windll.kernel32.SetDllDirectoryW(None)
+    try:
+        yield environment
+    finally:
+        ctypes.windll.kernel32.SetDllDirectoryW(bundle)
+
+
+def find_devices(server: Path) -> Tuple[List[str], str]:
+    """
+    Ask an engine which graphics cards it can use. An engine that can't use any still
+    runs, on the processor and without an error, so this is the only way to know.
+    """
+    try:
+        with outside_the_app() as environment:
+            result = subprocess.run(
+                [str(server), "--list-devices"], stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=CHECK_TIMEOUT,
+                cwd=server.parent, env=environment,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        output = result.stdout.decode("utf-8", errors="replace")
+    except (OSError, subprocess.SubprocessError) as error:
+        output = str(error)
+    devices = _DEVICE.findall(output)
+    if not devices:
+        output += _library_errors(server.parent)
+    # Files are named after the engine's folder, so that each version keeps its answer.
+    log = get_logs_dir() / f"devices-{server.parent.name}.log"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    log.write_text(output, encoding="utf-8")
+    logger.info("{} can use: {}", server.parent.name, ", ".join(devices) or "no graphics card")
+    return devices, output
+
+
+def _library_errors(folder: Path) -> str:
+    """
+    Which of the engine's graphics libraries Windows can't load. The engine itself
+    skips those without a word.
+    """
+    if sys.platform != "win32":
+        return ""
+    import ctypes
+    from _ctypes import FreeLibrary
+
+    names = ["nvcuda.dll", "vulkan-1.dll", "vcruntime140.dll", "vcruntime140_1.dll",
+             "msvcp140.dll"]
+    names += [str(path) for pattern in ("cudart*.dll", "cublas*.dll", "ggml-cuda*.dll",
+              "ggml-vulkan*.dll") for path in sorted(folder.glob(pattern))]
+    lines = ["", "Libraries:"]
+    with outside_the_app():
+        for name in names:
+            try:
+                # 8 makes Windows look for what a library needs in that library's folder.
+                library = ctypes.WinDLL(name, winmode=8 if "\\" in name else 0)
+                FreeLibrary(library._handle)
+                lines.append(f"  {name}: loads")
+            except OSError as error:
+                lines.append(f"  {name}: {error}")
+    return "\n".join(lines) + "\n"
+
+
+def explain_no_devices(output: str) -> str:
+    """Say why an engine can't use the graphics card, from what it printed."""
+    if match := _CUDA_ERROR.search(output):
+        return (
+            f"NVIDIA's driver refused to start CUDA ({match.group(1).strip()}). "
+            "Updating the driver often fixes this."
+        )
+    if "ggml-cuda" in output:
+        return "The engine's CUDA part didn't start. Updating NVIDIA's driver may fix this."
+    return "The engine didn't find a graphics card it can use."
+
+
+def check(hardware: HardwareInfo) -> bool:
+    """
+    Whether the installed engine can use the graphics card. The answer is kept, so an
+    engine is only asked once.
+    """
+    info = installed()
+    if info is None or not hardware.gpus:
+        return info is not None
+    if "devices" not in info:
+        info["devices"], output = find_devices(Path(info["server"]))
+        info["problem"] = None if info["devices"] else explain_no_devices(output)
+        _remember(info)
+    return bool(info["devices"])
+
+
+def _remember(info: Dict[str, Any]) -> None:
+    (get_engine_dir() / "current.json").write_text(json.dumps(info), encoding="utf-8")
+
+
+def installed() -> Optional[Dict[str, Any]]:
+    """The installed engine's version, backend, server path and devices, if it is usable."""
     try:
         info = json.loads((get_engine_dir() / "current.json").read_text(encoding="utf-8"))
         return info if Path(info["server"]).is_file() else None
@@ -158,8 +283,38 @@ async def _download(
         raise EngineError("The llama.cpp download was damaged. Try again.")
 
 
-async def install(hardware: HardwareInfo, progress: Progress) -> Dict[str, str]:
-    """Download the newest llama.cpp build for this PC and make it the current one."""
+async def install(
+    hardware: HardwareInfo, progress: Progress, skip: Collection[str] = ()
+) -> Dict[str, Any]:
+    """
+    Download the newest llama.cpp build for this PC and make it the current one. If a
+    build can't use the graphics card after all, the next best one takes its place.
+    """
+    problem: Optional[str] = None
+    while True:
+        info = await _install_build(hardware, progress, skip)
+        if not hardware.gpus:
+            break
+        server = Path(info["server"])
+        info["devices"], output = await asyncio.to_thread(find_devices, server)
+        if not info["devices"]:
+            problem = problem or explain_no_devices(output)
+        info["problem"] = problem
+        if info["devices"] or info["backend"] not in ("CUDA", "Vulkan"):
+            break
+        skip = {*skip, info["backend"]}
+    _remember(info)
+    current = Path(info["server"])
+    for old in get_engine_dir().iterdir():
+        if old.is_dir() and old not in current.parents:
+            shutil.rmtree(old, ignore_errors=True)
+    return info
+
+
+async def _install_build(
+    hardware: HardwareInfo, progress: Progress, skip: Collection[str]
+) -> Dict[str, Any]:
+    """Download and unpack the best build that isn't skipped."""
     engine_dir = get_engine_dir()
     engine_dir.mkdir(parents=True, exist_ok=True)
     received = 0
@@ -170,7 +325,7 @@ async def install(hardware: HardwareInfo, progress: Progress) -> Dict[str, str]:
                 headers["Authorization"] = f"Bearer {settings.GITHUB_TOKEN}"
             response = await client.get(RELEASES_URL, headers=headers)
             response.raise_for_status()
-            build = pick_build(response.json(), hardware)
+            build = pick_build(response.json(), hardware, skip)
             if build is None:
                 raise EngineError("llama.cpp has no ready-made build for this PC.")
             total = sum(asset["size"] for asset in build.assets)
@@ -195,9 +350,4 @@ async def install(hardware: HardwareInfo, progress: Progress) -> Dict[str, str]:
         ) from error
 
     server = await asyncio.to_thread(_unpack, archives, folder)
-    info = {"version": build.tag, "backend": build.backend, "server": str(server)}
-    (engine_dir / "current.json").write_text(json.dumps(info), encoding="utf-8")
-    for old in engine_dir.iterdir():
-        if old.is_dir() and old != folder:
-            shutil.rmtree(old, ignore_errors=True)
-    return info
+    return {"version": build.tag, "backend": build.backend, "server": str(server)}
