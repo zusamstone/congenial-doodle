@@ -15,7 +15,7 @@
   "author": "zusamstone",
   "license": "MIT",
   "devDependencies": {
-    "electron": "^40.0.0",
+    "electron": "^45.8.2",
     "electron-builder": "^24.9.1"
   },
   "dependencies": {
