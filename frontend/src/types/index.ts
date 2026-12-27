@@ -220,4 +220,10 @@ export interface Settings {
   compact_tokens: number | null;
   compact_prompt: string;
   default_compact_prompt: string;
+  /** Whether a Hugging Face token is configured (in settings or .env). */
+  has_hf_token?: boolean;
+  /** Whether the active Hugging Face token comes from .env rather than app settings. */
+  hf_token_from_env?: boolean;
+  /** Write-only when updating via PATCH /api/system/settings. Never returned by GET. */
+  hf_token?: string;
 }
