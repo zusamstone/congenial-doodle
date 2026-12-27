@@ -61,10 +61,6 @@ To build the installer, use Windows with [Inno Setup 6](https://jrsoftware.org/i
 | `packaging` | The Windows program, its installer and the icon |
 | `scripts/smoke_test.py` | Uses the installed app for real, on Windows, for every pull request |
 
-## Not connected yet
-
-`electron/`, `backend/embeddings`, `backend/context` and `backend/models` hold earlier work that the app doesn't use. `FEATURES.md`, `ROADMAP.md`, `ARCHITECTURE.md`, `PROJECT_STATUS.md`, `BACKEND_SETUP_STATUS.md` and `docs/` describe the original plan, not what exists.
-
 ## License
 
 MIT

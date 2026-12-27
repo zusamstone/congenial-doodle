@@ -12,21 +12,40 @@ jobs:
   windows:
     runs-on: windows-2025
     timeout-minutes: 30
+    env:
+      GITHUB_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.13'
+          cache: pip
+          cache-dependency-path: backend/requirements-build.lock
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
       - run: pip install --require-hashes -r backend/requirements-build.lock
+      - name: Check the version matches the tag
+        run: |
+          python -c "import json, os, sys; sys.path.insert(0, 'backend'); from utils.config import settings; tag = os.environ['GITHUB_REF_NAME']; pkg = json.load(open('package.json', encoding='utf-8'))['version']; assert tag == f'v{settings.VERSION}', f'tag {tag} != backend version v{settings.VERSION}'; assert tag == f'v{pkg}', f'tag {tag} != package.json version v{pkg}'"
       - run: python packaging/build.py
       - name: Scan it with Windows Defender
         shell: pwsh
         run: scripts\scan_installer.ps1
+      - name: Install it
+        shell: pwsh
+        run: |
+          $setup = Start-Process dist\Congenial-Doodle-Setup.exe '/VERYSILENT','/SUPPRESSMSGBOXES','/LOG=setup.log' -Wait -PassThru
+          if ($setup.ExitCode) { Get-Content setup.log; exit 1 }
+      - run: pip install pillow
+      - name: Use it
+        run: python scripts/smoke_test.py
       - name: Publish
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/Congenial-Doodle-Setup.exe --generate-notes
+        run: |
+          HASH=$(sha256sum dist/Congenial-Doodle-Setup.exe | awk '{print toupper($1)}')
+          gh release create "$GITHUB_REF_NAME" dist/Congenial-Doodle-Setup.exe --generate-notes --notes "SHA-256 of \`Congenial-Doodle-Setup.exe\`: \`$HASH\`"

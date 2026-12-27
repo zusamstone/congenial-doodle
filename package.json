@@ -18,12 +18,9 @@
     "chat",
     "llm",
     "local-first",
-    "electron",
     "react",
     "python",
-    "fastapi",
-    "rag",
-    "embeddings"
+    "fastapi"
   ],
   "author": "zusamstone",
   "license": "MIT",
