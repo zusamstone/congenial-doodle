@@ -65,16 +65,37 @@ class OnlyLocal:
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "http":
             headers = Headers(scope=scope)
-            host = urlparse(f"//{headers.get('host', '')}").hostname or ""
-            origin = headers.get("origin")
-            # A page can also ask for a picture, which browsers do without naming the origin.
-            from_a_website = (
-                origin is None and headers.get("sec-fetch-site") == "cross-site"
+            try:
+                parsed_host = urlparse(f"//{headers.get('host', '')}")
+                host = parsed_host.hostname or ""
+                default_scheme = scope.get("scheme", "http")
+                host_port = parsed_host.port or (443 if default_scheme == "https" else 80)
+            except ValueError:
+                refusal = JSONResponse({"detail": "Only this PC can use Congenial Doodle."}, 403)
+                await refusal(scope, receive, send)
+                return
+            fetch_site = headers.get("sec-fetch-site")
+            # A page on another site or another local port must not call the API.
+            from_elsewhere = (
+                fetch_site not in (None, "same-origin", "none")
                 and scope["path"].startswith(("/api/", "/v1/"))
             )
-            if host not in LOCAL_HOSTS or from_a_website or (
-                origin is not None and (urlparse(origin).hostname or "") not in LOCAL_HOSTS
-            ):
+            origin = headers.get("origin")
+            bad_origin = False
+            if origin is not None:
+                try:
+                    parsed_origin = urlparse(origin)
+                    origin_port = parsed_origin.port or (
+                        443 if parsed_origin.scheme == "https" else 80
+                    )
+                    bad_origin = (
+                        parsed_origin.scheme not in ("http", "https")
+                        or (parsed_origin.hostname or "") not in LOCAL_HOSTS
+                        or origin_port != host_port
+                    )
+                except ValueError:
+                    bad_origin = True
+            if host not in LOCAL_HOSTS or from_elsewhere or bad_origin:
                 refusal = JSONResponse({"detail": "Only this PC can use Congenial Doodle."}, 403)
                 await refusal(scope, receive, send)
                 return

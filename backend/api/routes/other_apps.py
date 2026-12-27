@@ -8,11 +8,12 @@ import json
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import JSONResponse, Response, StreamingResponse
+from fastapi.responses import JSONResponse, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import library
 from api.routes import models
+from api.routes.chat import ClosingStream
 from database.db import get_db
 from engine.runtime import EngineError
 from services import Services, get_services, load_settings
@@ -94,4 +95,4 @@ async def chat_completions(
         return _refuse(503, str(error.detail))
     except EngineError as error:
         return _refuse(503, str(error))
-    return StreamingResponse(content, status_code=status, media_type=kind)
+    return ClosingStream(content, status_code=status, media_type=kind)

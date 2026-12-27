@@ -84,6 +84,36 @@ def choose_port() -> int:
     raise SystemExit("No free network port was found.")
 
 
+def _port_file() -> Path:
+    return get_data_dir() / "port"
+
+
+def _write_port(port: int) -> None:
+    try:
+        get_data_dir().mkdir(parents=True, exist_ok=True)
+        _port_file().write_text(str(port), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _clear_port() -> None:
+    try:
+        _port_file().unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def running_port() -> int:
+    """The port of the running copy, if recorded and healthy, else the preferred port."""
+    try:
+        saved = int(_port_file().read_text(encoding="utf-8").strip())
+        if 1 <= saved <= 65535 and is_app_running(saved):
+            return saved
+    except (OSError, ValueError):
+        pass
+    return PREFERRED_PORT
+
+
 class Backend:
     """The server, running beside the window."""
 
@@ -97,6 +127,7 @@ class Backend:
         try:
             from main import app
 
+            _write_port(self.port)
             # Its own logging setup would close every log file that is already open.
             config = uvicorn.Config(
                 app, host=HOST, port=self.port, log_config=None, log_level="warning",
@@ -114,6 +145,8 @@ class Backend:
                 logger.add(log)
                 logger.exception("The app couldn't start")
             raise
+        finally:
+            _clear_port()
 
     def wait_until_ready(self) -> bool:
         deadline = time.monotonic() + START_TIMEOUT
@@ -128,6 +161,36 @@ class Backend:
             self.server.should_exit = True
 
 
+def _find_window(user32: Any) -> int:
+    """Find the app's window, including Edge --app titles prefixed with a chat name."""
+    import ctypes
+
+    window = int(user32.FindWindowW(None, NAME) or 0)
+    if window:
+        return window
+    found = 0
+    suffix = f" - {NAME}"
+
+    @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+    def visit(hwnd: int, _param: int) -> bool:
+        nonlocal found
+        if not user32.IsWindowVisible(hwnd):
+            return True
+        length = user32.GetWindowTextLengthW(hwnd)
+        if length <= 0:
+            return True
+        buffer = ctypes.create_unicode_buffer(length + 1)
+        user32.GetWindowTextW(hwnd, buffer, length + 1)
+        title = buffer.value
+        if title == NAME or title.endswith(suffix):
+            found = hwnd
+            return False
+        return True
+
+    user32.EnumWindows(visit, 0)
+    return found
+
+
 def show_open_window() -> bool:
     """Bring the window of an app that is already running to the front."""
     if sys.platform != "win32":
@@ -135,7 +198,7 @@ def show_open_window() -> bool:
     import ctypes
 
     user32 = ctypes.windll.user32
-    window = user32.FindWindowW(None, NAME)
+    window = _find_window(user32)
     if not window:
         return False
     if user32.IsIconic(window):
@@ -227,10 +290,11 @@ def main() -> None:
     options = parser.parse_args()
 
     port = choose_port()
+    active_port = running_port()
     if not is_first_copy() or (port != PREFERRED_PORT and is_app_running(PREFERRED_PORT)):
         print(f"{NAME} is already running.")
-        if not options.no_window and not show_open_window() and is_app_running(PREFERRED_PORT):
-            webbrowser.open(f"http://{HOST}:{PREFERRED_PORT}")
+        if not options.no_window and not show_open_window() and is_app_running(active_port):
+            webbrowser.open(f"http://{HOST}:{active_port}")
         return
 
     backend = Backend(port)

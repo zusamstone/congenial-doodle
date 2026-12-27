@@ -116,11 +116,22 @@ def _split(text: str) -> List[str]:
     return parts
 
 
+_STOPWORDS = frozenset({
+    "a", "an", "and", "are", "as", "at", "be", "but", "by", "can", "did", "do", "does",
+    "for", "from", "had", "has", "have", "he", "her", "him", "his", "how", "i", "if",
+    "in", "into", "is", "it", "its", "me", "my", "no", "not", "of", "on", "or", "our",
+    "say", "she", "so", "summarize", "summary", "tell", "that", "the", "their", "them",
+    "then", "there", "these", "they", "this", "to", "us", "was", "we", "were", "what",
+    "when", "where", "which", "who", "why", "will", "with", "would", "you", "your",
+})
+
+
 def _words(text: str) -> List[str]:
-    """Words in lowercase. Without its ending, a plural matches its singular."""
+    """Words in lowercase without stopwords. Without its ending, a plural matches its singular."""
     return [
         word[:-1] if len(word) > 3 and word.endswith("s") else word
         for word in _WORD.findall(text.lower())
+        if word not in _STOPWORDS
     ]
 
 
@@ -133,11 +144,10 @@ def _score(parts: List[str], wanted: Dict[str, float]) -> List[float]:
         counts.append(Counter(word for word in words if word in wanted))
     containing = Counter(word for count in counts for word in count)
     average = sum(lengths) / max(1, len(lengths)) or 1
-    # Words that are in most parts, such as "the", don't tell them apart.
     weights = {
         word: weight * math.log(1 + (len(parts) - some + 0.5) / (some + 0.5))
         for word, weight in wanted.items()
-        if 0 < (some := containing[word]) <= max(1, len(parts) // 2)
+        if 0 < (some := containing[word]) <= len(parts)
     }
     scores = []
     for count, length in zip(counts, lengths, strict=True):

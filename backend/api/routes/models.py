@@ -73,11 +73,13 @@ def memory_warning(estimate: fit.Estimate, ram_available: int) -> Optional[str]:
 
 
 async def _estimate(
-    services: Services, path: Path, context: int, chosen: ModelSettings
+    services: Services, root: Path, path: Path, context: int, chosen: ModelSettings
 ) -> tuple[fit.Estimate, Optional[str], Optional[gguf.Shape]]:
     """How a model would run with these settings, and a warning if that is a bad idea."""
     try:
-        size = await asyncio.to_thread(library.size_of, path, chosen.pictures is not False)
+        size = await asyncio.to_thread(
+            library.size_of, path, chosen.pictures is not False, root
+        )
     except OSError as error:
         raise HTTPException(404, "Part of this model is missing. Download it again.") from error
     shape = await asyncio.to_thread(gguf.shape_of_file, path)
@@ -91,9 +93,9 @@ async def _estimate(
 
 
 async def _refuse_if_too_big(
-    services: Services, path: Path, context: int, chosen: ModelSettings
+    services: Services, root: Path, path: Path, context: int, chosen: ModelSettings
 ) -> None:
-    _, warning, _ = await _estimate(services, path, context, chosen)
+    _, warning, _ = await _estimate(services, root, path, context, chosen)
     if warning:
         raise HTTPException(409, warning)
 
@@ -103,9 +105,10 @@ async def _describe(
 ) -> Dict[str, Any]:
     """Everything the settings panel shows for these choices."""
     settings = await load_settings(db)
+    root = settings.models_path()
     path = _find(settings, model_id)
     estimate, warning, shape = await _estimate(
-        services, path, chosen.context or settings.context, chosen
+        services, root, path, chosen.context or settings.context, chosen
     )
     hardware = await services.usable_hardware()
     return {
@@ -115,7 +118,7 @@ async def _describe(
         "warning": warning,
         # Without a graphics card, or for a file it can't read, there is nothing to split.
         "layers": shape.layers if shape and hardware.used_gpus else None,
-        "sees_pictures": library.projector_of(path) is not None,
+        "sees_pictures": library.projector_of(path, root) is not None,
         "max_context": shape.trained_context if shape else None,
     }
 
@@ -176,18 +179,19 @@ async def load(
 ) -> None:
     """Load a model with its own settings, unless it is a bad idea and not forced."""
     settings = await load_settings(db)
+    root = settings.models_path()
     path = _find(settings, model_id)
     chosen = await load_model_settings(db, model_id)
     context = context or chosen.context or settings.context
     how = (context, chosen.gpu_layers, bool(chosen.small_cache))
     try:
         if not force and not services.engine.has_loaded(model_id, *how):
-            await _refuse_if_too_big(services, path, context, chosen)
+            await _refuse_if_too_big(services, root, path, context, chosen)
             before = services.engine.gpu_unusable()
             await services.engine.prepare(await services.hardware())
             if services.engine.gpu_unusable() != before:
                 # The model runs somewhere else than the first answer was about.
-                await _refuse_if_too_big(services, path, context, chosen)
+                await _refuse_if_too_big(services, root, path, context, chosen)
         await services.engine.load(
             model_id, path, await services.hardware(), *how, chosen.pictures is not False
         )
@@ -212,7 +216,10 @@ async def load_model(
 @router.post("/unload")
 async def unload_model(services: Services = Depends(get_services)) -> Dict[str, Any]:
     """Unload the model and free its memory."""
-    await services.engine.unload()
+    try:
+        await services.engine.unload()
+    except EngineError as error:
+        raise HTTPException(502, str(error)) from error
     return services.engine.state()
 
 

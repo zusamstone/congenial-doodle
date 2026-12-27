@@ -9,7 +9,6 @@ from sqlalchemy import (
     Boolean,
     Column,
     DateTime,
-    Float,
     ForeignKey,
     Integer,
     String,
@@ -86,38 +85,6 @@ class SystemPrompt(Base):
     created_at = Column(DateTime, default=utcnow, nullable=False)
     updated_at = Column(DateTime, default=utcnow, onupdate=utcnow, nullable=False)
 
-
-
-class LoRA(Base):
-    """
-    LoRA adapters for local models
-    """
-    __tablename__ = "loras"
-    
-    id = Column(Integer, primary_key=True, autoincrement=True)
-    name = Column(String(255), nullable=False)
-    path = Column(Text, nullable=False)
-    compatible_models = Column(JSON, nullable=True)  # JSON array of model IDs
-    weight = Column(Float, default=1.0)
-    enabled = Column(Boolean, default=True)
-    extra = Column("metadata", JSON, nullable=True)  # JSON
-    created_at = Column(DateTime, default=utcnow, nullable=False)
-
-
-class KnowledgeSource(Base):
-    """
-    Documents and files added to knowledge base (RAG)
-    """
-    __tablename__ = "knowledge_sources"
-    
-    id = Column(Integer, primary_key=True, autoincrement=True)
-    name = Column(String(255), nullable=False)
-    type = Column(String(50), nullable=False)  # 'pdf', 'txt', 'docx', 'url', etc.
-    path = Column(Text, nullable=True)
-    chunk_count = Column(Integer, default=0)
-    embedding_model = Column(String(255), nullable=True)
-    created_at = Column(DateTime, default=utcnow, nullable=False)
-    extra = Column("metadata", JSON, nullable=True)  # JSON: page count, file size, etc.
 
 
 class Folder(Base):

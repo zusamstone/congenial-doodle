@@ -189,11 +189,18 @@ def test_settings(client: TestClient, engine: FakeEngine) -> None:
     "headers",
     [
         {"Origin": "https://evil.example"}, {"Host": "evil.example"}, {"Origin": "null"},
+        {"Origin": "http://127.0.0.1:8888"}, {"Origin": "http://localhost:3000"},
         {"Sec-Fetch-Site": "cross-site"},  # How a picture on another page is asked for
+        {"Sec-Fetch-Site": "same-site"},  # Another port on localhost
     ],
 )
 def test_websites_cannot_use_the_api(client: TestClient, headers: dict[str, str]) -> None:
     assert client.get("/api/chat/", headers=headers).status_code == 403
+
+
+def test_same_origin_local_requests_are_allowed(client: TestClient) -> None:
+    headers = {"Origin": "http://127.0.0.1:8000", "Sec-Fetch-Site": "same-origin"}
+    assert client.get("/api/chat/", headers=headers).status_code == 200
 
 
 def test_unknown_api_paths_are_not_pages(client: TestClient) -> None:
@@ -533,3 +540,63 @@ def test_says_when_the_disk_is_full(client: TestClient, monkeypatch: pytest.Monk
     assert last["type"] == "error" and "disk is full" in last["error"]
     response = client.post("/api/chat/", json={})
     assert response.status_code == 507 and "disk is full" in response.json()["detail"]
+
+
+def test_externalizes_attachment_blobs_and_prunes_on_delete(client: TestClient) -> None:
+    from database.db import get_database_path
+    from utils.portable_paths import get_attachments_dir
+
+    chat = new_chat(client)
+    pic_data = b"\x89PNG fake image bytes"
+    picture = "data:image/png;base64," + base64.b64encode(pic_data).decode()
+    files = [
+        {"name": "notes.txt", "text": "Secret blob text"},
+        {"name": "dot.png", "picture": picture},
+    ]
+    sent = reply(client, chat, content="Check these", files=files)[0]["message"]
+    assert sent["extra"]["files"] == [
+        {"name": "notes.txt", "picture": False},
+        {"name": "dot.png", "picture": True},
+    ]
+    # Verify raw file contents were not stored inline inside SQLite metadata JSON.
+    with sqlite3.connect(get_database_path()) as conn:
+        raw_meta = conn.execute(
+            "SELECT metadata FROM messages WHERE id = ?", (sent["id"],)
+        ).fetchone()[0]
+    assert "Secret blob text" not in raw_meta
+    assert base64.b64encode(pic_data).decode() not in raw_meta
+    blobs = {file["blob"] for file in json.loads(raw_meta)["files"]}
+    assert len(blobs) == 2
+    for name in blobs:
+        assert (get_attachments_dir() / name).is_file()
+
+    # Copy shares blobs; deleting original keeps them until copy is deleted too.
+    copied = client.post(f"/api/chat/{chat}/copy", json={}).json()["id"]
+    assert client.delete(f"/api/chat/{chat}").status_code == 204
+    for name in blobs:
+        assert (get_attachments_dir() / name).is_file()
+    copied_msg = client.get(f"/api/chat/{copied}/messages").json()[0]
+    pic_resp = client.get(f"/api/chat/{copied}/messages/{copied_msg['id']}/pictures/1")
+    assert pic_resp.status_code == 200 and pic_resp.content == pic_data
+
+    assert client.delete(f"/api/chat/{copied}").status_code == 204
+    for name in blobs:
+        assert not (get_attachments_dir() / name).exists()
+
+
+def test_short_chats_skip_count_tokens(
+    client: TestClient, engine: FakeEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = 0
+
+    async def count(_messages: Any) -> int:
+        nonlocal calls
+        calls += 1
+        return 10
+
+    engine.context = 8192
+    monkeypatch.setattr(engine, "count_tokens", count)
+    chat = new_chat(client)
+    reply(client, chat, content="Hi")
+    reply(client, chat, content="How are you?")
+    assert calls == 0

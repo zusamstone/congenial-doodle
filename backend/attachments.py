@@ -1,13 +1,17 @@
 """Reads the text of files that the person attaches to a message."""
 import base64
+import hashlib
 import io
 import re
 import zipfile
 from pathlib import PurePath
-from typing import Tuple
+from typing import Any, Optional, Tuple
 from xml.etree import ElementTree
 
 from loguru import logger
+
+from utils.portable_paths import get_attachments_dir
+from utils.safe_paths import inside
 
 MAX_FILE = 50 * 1024 * 1024
 MAX_TEXT = 4_000_000  # Characters, far more than any model here can look back on
@@ -124,8 +128,97 @@ def with_files(content: str, files: list[dict[str, str]]) -> str:
     """
     parts = [
         f'<file name="{file["name"]}">\n{file["text"]}\n</file>' if "text" in file
-        else f"[Picture: {file['name']}]" if "picture" in file
+        else f"[Picture: {file['name']}]" if file.get("picture")
         else f"[File: {file['name']}]"
         for file in files
     ]
     return "\n\n".join([*parts, content])
+
+
+def store_files(files: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Save file texts and pictures under data/attachments by SHA-256 and return metadata."""
+    if not files:
+        return []
+    folder = get_attachments_dir()
+    folder.mkdir(parents=True, exist_ok=True)
+    stored: list[dict[str, Any]] = []
+    for file in files:
+        if "blob" in file:
+            stored.append(file)
+            continue
+        if "text" in file:
+            raw = file["text"].encode("utf-8")
+            name = f"{hashlib.sha256(raw).hexdigest()}.txt"
+            target = folder / name
+            if not target.exists():
+                target.write_bytes(raw)
+            stored.append({
+                "name": file["name"], "blob": name, "tokens": about_tokens(file["text"]),
+            })
+        elif "picture" in file:
+            kind, raw = read_picture(file["picture"])
+            ext = "jpg" if kind == "image/jpeg" else "png"
+            name = f"{hashlib.sha256(raw).hexdigest()}.{ext}"
+            target = folder / name
+            if not target.exists():
+                target.write_bytes(raw)
+            stored.append({
+                "name": file["name"], "picture": True, "media_type": kind, "blob": name,
+            })
+    return stored
+
+
+def load_file_text(file: dict[str, Any]) -> Optional[str]:
+    """Read an attached file's text, supporting both inline rows and externalized blobs."""
+    if isinstance(file.get("text"), str):
+        return file["text"]
+    blob = file.get("blob")
+    if not isinstance(blob, str) or file.get("picture"):
+        return None
+    target = inside(get_attachments_dir(), blob)
+    if target is None or not target.is_file():
+        return None
+    try:
+        return target.read_text(encoding="utf-8")
+    except OSError:
+        return None
+
+
+def load_picture_bytes(file: dict[str, Any]) -> Optional[Tuple[str, bytes]]:
+    """Read an attached picture's media type and bytes from inline data or blob storage."""
+    picture = file.get("picture")
+    if isinstance(picture, str):
+        return read_picture(picture)
+    blob = file.get("blob")
+    if picture is True and isinstance(blob, str):
+        target = inside(get_attachments_dir(), blob)
+        if target is None or not target.is_file():
+            return None
+        try:
+            kind = str(file.get("media_type") or "image/jpeg")
+            return kind, target.read_bytes()
+        except OSError:
+            return None
+    return None
+
+
+def load_picture_url(file: dict[str, Any]) -> Optional[str]:
+    """Return an attached picture as a data URL for llama-server."""
+    picture = file.get("picture")
+    if isinstance(picture, str):
+        return picture
+    loaded = load_picture_bytes(file)
+    if loaded is None:
+        return None
+    kind, data = loaded
+    return f"data:{kind};base64,{base64.b64encode(data).decode()}"
+
+
+def prune_blobs(keep: set[str]) -> None:
+    """Delete attachment blobs that are no longer referenced by any message."""
+    folder = get_attachments_dir()
+    if not folder.is_dir():
+        return
+    for entry in folder.iterdir():
+        if entry.is_file() and entry.name not in keep:
+            entry.unlink(missing_ok=True)

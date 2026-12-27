@@ -59,6 +59,28 @@ class _Reader:
         self.position = end
         return value
 
+    def skip_array(self, item: int, count: int) -> None:
+        if item == _STRING:
+            for _ in range(count):
+                length = self.number("Q")
+                end = self.position + length
+                if end > len(self.data):
+                    raise EOFError
+                self.position = end
+            return
+        if item == _ARRAY:
+            for _ in range(count):
+                sub_item, sub_count = self.number("I"), self.number("Q")
+                if sub_count > len(self.data):
+                    raise EOFError
+                self.skip_array(sub_item, sub_count)
+            return
+        width = struct.calcsize("<" + _NUMBERS[item])
+        end = self.position + count * width
+        if end > len(self.data):
+            raise EOFError
+        self.position = end
+
     def value(self, kind: int) -> Any:
         if kind == _STRING:
             return self.text()
@@ -66,12 +88,15 @@ class _Reader:
             item, count = self.number("I"), self.number("Q")
             if count > len(self.data):
                 raise EOFError
+            if count > 10_000:
+                self.skip_array(item, count)
+                return None
             return [self.value(item) for _ in range(count)]
         return self.number(_NUMBERS[kind])
 
 
 def read_metadata(data: bytes) -> Dict[str, Any]:
-    """Read the facts before the vocabulary. Data that ends early gives what it has."""
+    """Read metadata facts from the start of a GGUF file, skipping oversized arrays."""
     reader = _Reader(data)
     found: Dict[str, Any] = {}
     try:
@@ -83,9 +108,9 @@ def read_metadata(data: bytes) -> Dict[str, Any]:
         reader.number("Q")
         for _ in range(reader.number("Q")):
             key = reader.text()
-            if key.startswith("tokenizer."):
-                break
-            found[key] = reader.value(reader.number("I"))
+            value = reader.value(reader.number("I"))
+            if not key.startswith("tokenizer."):
+                found[key] = value
     except (struct.error, EOFError, KeyError, RecursionError):
         pass
     return found

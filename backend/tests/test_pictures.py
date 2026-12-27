@@ -61,3 +61,30 @@ def test_versions_in_folders_share_the_picture_file(tmp_path: Path) -> None:
     assert helper.exists() and not first.parent.exists()
     library.delete(tmp_path, second)
     assert list(tmp_path.iterdir()) == []
+
+
+def test_projector_lookup_stays_inside_model_repo_folders(tmp_path: Path) -> None:
+    root = tmp_path / "models"
+    outside = tmp_path / "mmproj-outside.gguf"
+    loose = root / "mmproj-loose.gguf"
+    added_loose = root / "added" / "mmproj-added.gguf"
+    top_model = root / "top.gguf"
+    flat_model = root / "author" / "text.gguf"
+    added_model = root / "added" / "Mine" / "mine.gguf"
+    repo_model = root / "acme" / "vision" / "Q4" / "v.gguf"
+    repo_proj = root / "acme" / "vision" / "mmproj-F16.gguf"
+    outside.parent.mkdir(parents=True, exist_ok=True)
+    outside.write_bytes(b"x")
+    top_model.parent.mkdir(parents=True, exist_ok=True)
+    top_model.write_bytes(b"x")
+    assert library.projector_of(top_model, root) is None
+
+    for file in (
+        loose, added_loose, flat_model, added_model, repo_model, repo_proj
+    ):
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(b"x")
+    assert library.projector_of(top_model, root) == loose
+    assert library.projector_of(flat_model, root) is None
+    assert library.projector_of(added_model, root) is None
+    assert library.projector_of(repo_model, root) == repo_proj

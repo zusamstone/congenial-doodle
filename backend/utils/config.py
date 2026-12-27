@@ -57,41 +57,26 @@ class Settings(BaseSettings):
     # Paths (portable mode)
     DATA_DIR: str = "./data"
     MODELS_DIR: str = "./data/models"
-    VECTOR_STORE_DIR: str = "./data/vector_store"
     DATABASE_DIR: str = "./data/database"
-    UPLOADS_DIR: str = "./data/uploads"
-    
+
     # Database
     DATABASE_NAME: str = "ai_studio.db"
-    
+
     # Models
     DEFAULT_MODEL: Optional[str] = None
-    DEFAULT_EMBEDDING_MODEL: str = "sentence-transformers/all-MiniLM-L6-v2"
-    
+
     # Hardware
     DEFAULT_GPU_LAYERS: int = 0  # 0 = CPU only
     DEFAULT_THREADS: int = 4
-    
+
     # Context
     DEFAULT_CONTEXT_LENGTH: int = 4096
     MAX_CONTEXT_LENGTH: int = 32768
-    
-    # RAG
-    DEFAULT_CHUNK_SIZE: int = 512
-    DEFAULT_CHUNK_OVERLAP: int = 50
-    DEFAULT_MAX_CHUNKS: int = 5
-    DEFAULT_MIN_RELEVANCE: float = 0.5
-    
-    # API Keys (encrypted in database)
-    OPENAI_API_KEY: Optional[str] = None
-    ANTHROPIC_API_KEY: Optional[str] = None
-    GOOGLE_API_KEY: Optional[str] = None
+
+    # Tokens
     GITHUB_TOKEN: Optional[str] = None  # Raises GitHub's rate limit. Automated tests use it
     HF_TOKEN: Optional[str] = None  # Only for models that need a Hugging Face login
-    
-    # Security
-    ENCRYPTION_KEY: Optional[str] = None  # For encrypting API keys
-    
+
     # Logging
     LOG_LEVEL: str = "INFO"
 
