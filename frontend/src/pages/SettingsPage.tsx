@@ -3,6 +3,7 @@ import {
   AppWindow, Cog, FolderOpen, Keyboard, MemoryStick, MessageCircle, Palette, type LucideIcon,
 } from 'lucide-react';
 import { AppearanceSettings } from '@/components/AppearanceSettings';
+import { EngineChoices } from '@/components/EngineChoices';
 import { PcCheck } from '@/components/PcCheck';
 import { useApp } from '@/state/app';
 import type { Settings } from '@/types';
@@ -17,6 +18,7 @@ const SHORTCUTS: [string, string][] = [
   ['Escape', 'Stop the reply'],
   ['Ctrl + Shift + O', 'New chat'],
   ['Ctrl + K', 'Search chats'],
+  ['Ctrl + M', 'Change the model'],
   ['Ctrl + ,', 'Settings'],
 ];
 
@@ -62,7 +64,7 @@ export function SettingsPage() {
     try {
       setSettings(await api.patch<Settings>('/system/settings', changes));
       setStatus({ text: 'Saved', bad: false });
-      if ('models_dir' in changes) await refreshModels();
+      if ('models_dir' in changes || 'lm_studio' in changes) await refreshModels();
     } catch (error) {
       setStatus({ text: errorText(error), bad: true });
     }
@@ -174,6 +176,23 @@ export function SettingsPage() {
                   }
                 />
               </Row>
+              {settings.lm_studio_path && (
+                <div className="space-y-1.5">
+                  <label className="flex items-center justify-between gap-6 text-sm font-medium">
+                    Use the models from LM Studio too
+                    <input
+                      type="checkbox"
+                      className="switch"
+                      checked={settings.lm_studio !== false}
+                      onChange={(event) => void save({ lm_studio: event.target.checked })}
+                    />
+                  </label>
+                  <p className="text-xs text-muted">
+                    They run from where they are, <span className="break-all">{settings.lm_studio_path}</span>,
+                    so you don't download them twice. The app never changes or deletes anything there.
+                  </p>
+                </div>
+              )}
             </Section>
           </>
         )}
@@ -216,7 +235,7 @@ export function SettingsPage() {
           </p>
           {engine?.problem && (
             <p className="text-sm text-warn">
-              {engine.backend !== 'CUDA' &&
+              {engine.backend !== 'CUDA' && engine.wanted !== 'Vulkan' &&
                 `The usual engine for your graphics card didn't work, so the app uses ${engine.backend}. `}
               {engine.problem} Choose Update engine to try again.
             </p>
@@ -228,6 +247,7 @@ export function SettingsPage() {
                 ? 'Update engine'
                 : 'Set up now'}
           </button>
+          <EngineChoices busy={busy} />
           <PcCheck />
         </Section>
 

@@ -352,6 +352,65 @@ def test_a_chat_can_have_its_own_instructions(client: TestClient, engine: FakeEn
     assert engine.requests[-1][0] == {"role": "system", "content": "Speak like a pirate"}
 
 
+def test_a_chat_can_have_its_own_style(client: TestClient, engine: FakeEngine) -> None:
+    chat = new_chat(client)
+    style = {"temperature": 0.1, "thinking": "off", "max_tokens": None}
+    client.put(f"/api/chat/{chat}/style", json=style)
+    reply(client, chat, content="Hi")
+    assert engine.sampling["temperature"] == 0.1 and engine.sampling["reasoning_effort"] == "none"
+    assert "max_tokens" not in engine.sampling
+    copy = client.post(f"/api/chat/{chat}/copy", json={}).json()["id"]
+    assert client.get(f"/api/chat/{copy}/style").json() == style
+    client.delete(f"/api/chat/{copy}")
+    # SQLite gives the number of the last chat to the next one.
+    again = new_chat(client)
+    assert client.get(f"/api/chat/{again}/style").json()["temperature"] is None
+    reply(client, again, content="Hi")
+    assert engine.sampling["temperature"] == 0.7
+    assert client.put(f"/api/chat/{chat}/style", json={"temperature": 9}).status_code == 422
+
+
+def test_saved_instructions_keep_their_style(client: TestClient) -> None:
+    preset = {"name": "Editor", "prompt": "Fix my text", "default_settings": {"temperature": 0.2}}
+    made = client.post("/api/system-prompts/", json=preset).json()
+    try:
+        assert made["default_settings"]["temperature"] == 0.2
+        wrong = {**preset, "name": "Wrong", "default_settings": {"shell": "rm"}}
+        assert client.post("/api/system-prompts/", json=wrong).status_code == 422
+    finally:
+        client.delete(f"/api/system-prompts/{made['id']}")
+
+
+def test_uses_the_models_of_lm_studio(
+    client: TestClient, engine: FakeEngine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    file = tmp_path / ".lmstudio/models/acme/Borrowed-1B-GGUF/Borrowed-1B-Q4_0.gguf"
+    file.parent.mkdir(parents=True)
+    file.write_bytes(b"GGUF" + b"x" * 99)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    model = "lm-studio:/acme/Borrowed-1B-GGUF/Borrowed-1B-Q4_0.gguf"
+
+    def ids() -> list[str]:
+        return [one["id"] for one in client.get("/api/models/").json()]
+
+    assert model in ids()
+    assert client.post("/api/models/load", json={"model": model, "force": True}).status_code == 200
+    assert engine.model == model
+    outside = "lm-studio:/../settings.json"
+    assert client.post("/api/models/load", json={"model": outside}).status_code == 404
+    # The files belong to another program.
+    assert client.delete(f"/api/models/{model}").status_code == 409 and file.exists()
+    folder = str(tmp_path / ".lmstudio/models")
+    assert client.get("/api/system/settings").json()["lm_studio_path"] == folder
+    try:
+        client.patch("/api/system/settings", json={"models_dir": folder})
+        assert ids() == ["acme/Borrowed-1B-GGUF/Borrowed-1B-Q4_0.gguf"]  # Not twice
+        client.patch("/api/system/settings", json={"models_dir": None, "lm_studio": False})
+        assert model not in ids()
+    finally:
+        client.patch("/api/system/settings", json={"models_dir": None, "lm_studio": True})
+
+
 def test_attaches_files_and_keeps_them_when_editing(
     client: TestClient, engine: FakeEngine
 ) -> None:

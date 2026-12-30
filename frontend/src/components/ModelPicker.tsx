@@ -1,11 +1,12 @@
-import { useEffect, useRef, useState } from 'react';
-import { Check, ChevronDown, LoaderCircle, PackageSearch, Power, SlidersHorizontal } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { ChevronDown, LoaderCircle, PackageSearch, Power, SlidersHorizontal } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { useApp } from '@/state/app';
 import type { EngineState } from '@/types';
-import { describeMemory, formatSize, modelName } from '@/utils/format';
-import { FitBadge } from './FitBadge';
+import { describeMemory, modelName } from '@/utils/format';
+import { ModelList } from './ModelList';
 import { ModelSettings } from './ModelSettings';
+import { useClosing } from './useClosing';
 
 function label(engine: EngineState | null): string {
   if (engine?.status === 'installing') {
@@ -20,35 +21,28 @@ function label(engine: EngineState | null): string {
 }
 
 export function ModelPicker() {
-  const { engine, models, loadModel, unloadModel } = useApp();
+  const { engine, loadModel, unloadModel } = useApp();
   const [open, setOpen] = useState(false);
   const [adjusting, setAdjusting] = useState<string | null>(null);
-  const root = useRef<HTMLDivElement>(null);
+  const root = useClosing(open, () => setOpen(false));
   const busy = engine?.status === 'installing' || engine?.status === 'loading';
 
   useEffect(() => {
-    if (!open) return;
-    const close = (event: Event) => {
-      if (event instanceof KeyboardEvent) {
-        if (event.key !== 'Escape') return;
-        event.preventDefault(); // Else it also stops the reply
-        root.current?.querySelector('button')?.focus();
-      } else if (root.current?.contains(event.target as Node)) return;
-      setOpen(false);
+    const onKey = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || event.shiftKey || event.key.toLowerCase() !== 'm') return;
+      event.preventDefault();
+      if (!document.querySelector('dialog[open]')) setOpen((shown) => !shown);
     };
-    document.addEventListener('mousedown', close);
-    document.addEventListener('keydown', close);
-    return () => {
-      document.removeEventListener('mousedown', close);
-      document.removeEventListener('keydown', close);
-    };
-  }, [open]);
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
 
   return (
     <div ref={root} className="relative min-w-0">
       <button
         className="flex max-w-full items-center gap-2 rounded-lg px-3 py-1.5 text-sm font-medium hover:bg-hover"
         aria-expanded={open}
+        title="Change the model (Ctrl + M)"
         onClick={() => setOpen(!open)}
       >
         {busy && <LoaderCircle className="size-4 shrink-0 animate-spin" />}
@@ -58,33 +52,14 @@ export function ModelPicker() {
       </button>
       {open && (
         <div className="menu absolute left-0 z-20 mt-1 w-96 max-w-[90vw]">
-          <div className="max-h-80 overflow-y-auto">
-            {models.length === 0 && (
-              <p className="px-3 py-2 text-sm text-muted">You haven't downloaded a model yet.</p>
-            )}
-            {models.map((model) => (
-              <button
-                key={model.id}
-                disabled={busy}
-                className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm enabled:hover:bg-hover disabled:opacity-60"
-                onClick={() => {
-                  setOpen(false);
-                  // A failure shows in the engine's state, below the picker.
-                  loadModel(model.id).catch(() => undefined);
-                }}
-              >
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate">{model.name}</span>
-                  <span className="text-xs text-muted">{formatSize(model.size)}</span>
-                </span>
-                {engine?.model === model.id ? (
-                  <Check className="size-4 text-accent" aria-label="Loaded" />
-                ) : (
-                  <FitBadge model={model} />
-                )}
-              </button>
-            ))}
-          </div>
+          <ModelList
+            disabled={busy}
+            onChoose={(id) => {
+              setOpen(false);
+              // A failure shows in the engine's state, below the picker.
+              loadModel(id).catch(() => undefined);
+            }}
+          />
           {engine?.status === 'ready' && engine.memory && (
             <p className="mt-1 border-t px-3 pt-2 text-xs text-muted">
               In use: {describeMemory(engine.memory.gpu, engine.memory.ram)}

@@ -6,9 +6,11 @@ from typing import Annotated, Any, Dict, List, Literal, Optional
 
 from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+import library
+import lm_studio
 from database.db import async_session_maker
 from database.models import Setting
 from engine.server import Engine
@@ -19,6 +21,7 @@ from utils.portable_paths import get_data_dir, get_models_dir
 
 _SETTINGS_KEY = "app"
 _MODEL_PREFIX = "model:"
+_CHAT_PREFIX = "chat:"
 
 
 # Models that can't turn it off, or never think, ignore this.
@@ -41,6 +44,7 @@ class AppSettings(BaseModel):
     compact_prompt: str = Field("", max_length=10_000)  # Empty for the app's own
     unload_after: Optional[int] = Field(30, ge=1, le=1440)  # Minutes, or never
     other_apps: bool = False  # Whether other programs on this PC may use the loaded model
+    lm_studio: bool = True  # Whether to use the models that LM Studio has on this PC
 
     @field_validator("models_dir")
     @classmethod
@@ -54,6 +58,36 @@ class AppSettings(BaseModel):
 
     def models_path(self) -> Path:
         return Path(self.models_dir) if self.models_dir else get_models_dir()
+
+    def lm_studio_path(self) -> Optional[Path]:
+        """LM Studio's folder, unless its models are in the models folder already."""
+        folder = lm_studio.models_folder() if self.lm_studio else None
+        if folder is None or folder.resolve().is_relative_to(self.models_path().resolve()):
+            return None
+        return folder
+
+    def find_model(self, model_id: str) -> Optional[Path]:
+        """The file of a model, or None if there is no such model."""
+        if not model_id.startswith(lm_studio.PREFIX):
+            return library.resolve(self.models_path(), model_id)
+        folder = self.lm_studio_path()
+        return library.resolve(folder, model_id.removeprefix(lm_studio.PREFIX)) if folder else None
+
+    def list_models(
+        self, hardware: HardwareInfo, chosen: Optional[Dict[str, "ModelSettings"]] = None
+    ) -> List[Dict[str, Any]]:
+        """Every model that can be used, with how it would run."""
+        own = {
+            model: (one.context, one.gpu_layers, bool(one.small_cache), one.pictures is not False)
+            for model, one in (chosen or {}).items()
+        }
+        root, other = self.models_path(), self.lm_studio_path()
+        found = library.list_models(root, hardware, self.context, own)
+        if other:
+            found += library.list_models(
+                other, hardware, self.context, own, lm_studio.PREFIX, leave_out=root
+            )
+        return found
 
 
 class ModelSettings(BaseModel):
@@ -77,6 +111,10 @@ class ModelSettings(BaseModel):
         None, max_length=8
     )
 
+    def with_style(self, style: "ReplyStyle") -> "ModelSettings":
+        """These settings, with what was chosen for one chat in front of them."""
+        return self.model_copy(update=style.model_dump(exclude_none=True))
+
     def for_reply(self, usual: AppSettings) -> Dict[str, Any]:
         """What to ask llama.cpp for with each reply. It decides whatever is left out."""
         names = {
@@ -95,6 +133,29 @@ class ModelSettings(BaseModel):
                 "reasoning_budget_message": "\n\nThat is enough thinking. I will answer now.\n",
             }
         return asked
+
+
+class ReplyStyle(BaseModel):
+    """How replies in one chat are written, whichever model writes them."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    temperature: Optional[float] = Field(None, ge=0, le=2)
+    thinking: Optional[Literal["off", "brief", "long"]] = None
+    max_tokens: Optional[int] = Field(None, ge=16, le=1_048_576)
+
+
+async def load_style(db: AsyncSession, chat_id: int) -> ReplyStyle:
+    row = await db.get(Setting, f"{_CHAT_PREFIX}{chat_id}")
+    return ReplyStyle.model_validate(row.value) if row else ReplyStyle()
+
+
+async def save_style(db: AsyncSession, chat_id: int, style: ReplyStyle) -> None:
+    """Store a chat's style, without committing. Nothing is kept when nothing was chosen."""
+    key = f"{_CHAT_PREFIX}{chat_id}"
+    await db.execute(delete(Setting).where(Setting.key == key))
+    if values := style.model_dump(exclude_none=True):
+        db.add(Setting(key=key, value=values))
 
 
 async def load_model_settings(db: AsyncSession, model_id: str) -> ModelSettings:

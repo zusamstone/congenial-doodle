@@ -21,6 +21,9 @@
 - **What fits a PC** is decided only in `backend/hub/fit.py`. The search filter, labels, advice and recommended version must all use it, so they never contradict each other. It splits a model between graphics and system memory, and `hub/gguf.py` reads the model's shape for the cache size.
 - **Settings of one model** are rows in the settings table with the key `model:<id>` (`ModelSettings` in `backend/services.py`). A field that is missing is decided by the app. The settings panel previews memory with `POST /api/models/settings/preview`, which uses `fit.py` too.
 - **The models folder is the list of models** (`backend/library.py`). There is no models table.
+- **Models of LM Studio** (`backend/lm_studio.py`) are used where they are, and their ids start with `lm-studio:/`. Find a model with `AppSettings.find_model`, never with `models_path()` alone. The app only reads LM Studio's folder, and of its `settings.json`, which also holds logins, only `downloadsFolder`.
+- **What models run on** is the person's choice in `wanted` in `engine/current.json`: `auto`, `Vulkan` or `CPU`. An update keeps it. A person who chose the processor gets no warnings about an unused graphics card.
+- **The style of one chat** (creativity, thinking, longest reply) is a row in the settings table with the key `chat:<id>` (`ReplyStyle` in `backend/services.py`). It goes before the model's settings. Saved instructions keep one in `default_settings`.
 - **Downloads** (`backend/hub/downloads.py`): unfinished ones are in `downloads.json`, so they can be continued after a restart. Removing one deletes its `.part` files.
 - **Paths from requests** go through `inside` in `backend/utils/safe_paths.py` before anything touches the disk. On Windows, only looking at `//server/share` sends the person's login to that server.
 - **Versions of a reply** are in `Message.extra["others"]`, and the message itself holds the one that is shown.

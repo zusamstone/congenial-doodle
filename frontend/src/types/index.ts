@@ -41,6 +41,13 @@ export interface ModelSettingsInfo {
   sees_pictures?: boolean;
 }
 
+/** How replies in one chat are written. Null follows the model's settings. */
+export interface ReplyStyle {
+  temperature: number | null;
+  thinking: ModelChoices['thinking'];
+  max_tokens: number | null;
+}
+
 export interface Folder {
   id: number;
   name: string;
@@ -109,6 +116,8 @@ export type ReplyEvent =
   | { type: 'done'; message: Message | null }
   | { type: 'error'; error: string };
 
+export type EngineChoice = 'auto' | 'Vulkan' | 'CPU';
+
 export interface EngineState {
   status: 'idle' | 'installing' | 'loading' | 'ready' | 'error';
   model: string | null;
@@ -121,6 +130,8 @@ export interface EngineState {
   installed: boolean;
   version: string | null;
   backend: string | null;
+  /** What the person chose to run models on. */
+  wanted?: EngineChoice;
   /** Whether the model runs on the processor although this PC has a graphics card. */
   unused_gpu?: boolean;
   /** Whether the loaded model can look at pictures. */
@@ -155,6 +166,8 @@ export interface LocalModel extends Estimate {
   size: number;
   params: number | null;
   pictures?: boolean;
+  /** Whether the files belong to LM Studio, so only LM Studio deletes them. */
+  from_lm_studio?: boolean;
 }
 
 export type Ability = 'reasoning' | 'tools' | 'pictures';
@@ -214,6 +227,9 @@ export interface Settings {
   /** Minutes, or null to keep models loaded. */
   unload_after: number | null;
   other_apps: boolean;
+  lm_studio?: boolean;
+  /** LM Studio's models folder. Null when it isn't on this PC, or is the models folder. */
+  lm_studio_path?: string | null;
   compact: boolean;
   compact_share: number;
   /** Null when the share decides. */

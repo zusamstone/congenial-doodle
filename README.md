@@ -9,6 +9,8 @@ Chat with AI models that run on your own PC. Nothing you type leaves it.
 - **Files and pictures**: ask about documents, even long ones, and show pictures to models that can see
 - **Find models** on Hugging Face, sorted by trend, downloads, likes or date
 - **Know what fits**: the app reads your graphics card and memory, labels every model, and picks the version that suits your PC
+- **Already use LM Studio?** Its models show up here too, without downloading them again
+- **Compare models**: write a reply again with another one, and switch with Ctrl + M
 - **Adjust each model** with settings in plain words that show the memory they need, and warn before a choice won't fit
 - **Other apps** on your PC can use your models through an OpenAI-style address, if you turn that on
 - **Download** with progress, resume and checksum checks

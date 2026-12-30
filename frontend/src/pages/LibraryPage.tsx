@@ -68,6 +68,7 @@ export function LibraryPage() {
                   <p className="mt-0.5 flex items-center gap-3 text-xs text-muted">
                     {formatSize(model.size)}
                     {model.quant && <span>{model.quant}</span>}
+                    {model.from_lm_studio && <span>From LM Studio</span>}
                     {model.pictures && (
                       <span className="flex items-center gap-1">
                         <Eye className="size-3.5" aria-hidden="true" /> Pictures
@@ -95,14 +96,14 @@ export function LibraryPage() {
                   >
                     <SlidersHorizontal className="size-4" />
                   </button>
-                  <button
+                  {!model.from_lm_studio && <button
                     className="btn-icon"
                     aria-label={`Delete ${model.name}`}
                     title="Delete"
                     onClick={() => setDeleting(model)}
                   >
                     <Trash2 className="size-4" />
-                  </button>
+                  </button>}
                 </div>
               </li>
             ))}

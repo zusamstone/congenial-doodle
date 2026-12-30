@@ -3,7 +3,7 @@ import { Download, GitBranch, ScrollText } from 'lucide-react';
 import clsx from 'clsx';
 import { useMatch, useNavigate } from 'react-router-dom';
 import { useApp } from '@/state/app';
-import type { Chat } from '@/types';
+import type { Chat, ReplyStyle } from '@/types';
 import { api, errorText } from '@/utils/api';
 import { useDialog } from './useDialog';
 
@@ -11,12 +11,18 @@ interface SavedInstructions {
   id: number;
   name: string;
   prompt: string;
+  default_settings: ReplyStyle | null;
 }
 
+const USUAL: ReplyStyle = { temperature: null, thinking: null, max_tokens: null };
+const sameStyle = (a: ReplyStyle, b: ReplyStyle) =>
+  a.temperature === b.temperature && a.thinking === b.thinking && a.max_tokens === b.max_tokens;
+
 /** Choose saved instructions, save these for other chats, or delete saved ones. */
-function Saved({ text, onChoose, onError }: {
+function Saved({ text, style, onChoose, onError }: {
   text: string;
-  onChoose: (text: string) => void;
+  style: ReplyStyle;
+  onChoose: (text: string, style: ReplyStyle) => void;
   onError: (error: unknown) => void;
 }) {
   const [all, setAll] = useState<SavedInstructions[]>([]);
@@ -25,11 +31,15 @@ function Saved({ text, onChoose, onError }: {
   useEffect(() => {
     refresh().catch(() => undefined);
   }, []);
-  const chosen = all.find((one) => one.prompt === text.trim());
+  const chosen = all.find(
+    (one) => one.prompt === text.trim() && sameStyle(one.default_settings ?? USUAL, style),
+  );
 
   const save = async () => {
     try {
-      await api.post('/system-prompts/', { name: name?.trim(), prompt: text.trim() });
+      await api.post('/system-prompts/', {
+        name: name?.trim(), prompt: text.trim(), default_settings: style,
+      });
       setName(null);
       await refresh();
     } catch (caught) {
@@ -81,7 +91,7 @@ function Saved({ text, onChoose, onError }: {
           value={chosen?.id ?? ''}
           onChange={(event) => {
             const one = all.find((each) => each.id === Number(event.target.value));
-            if (one) onChoose(one.prompt);
+            if (one) onChoose(one.prompt, one.default_settings ?? USUAL);
           }}
         >
           <option value="" disabled>
@@ -109,18 +119,65 @@ function Saved({ text, onChoose, onError }: {
   );
 }
 
+/** How replies are written in one chat, whichever model writes them. */
+function Style({ style, change }: { style: ReplyStyle; change: (style: ReplyStyle) => void }) {
+  const field = (title: string, value: string, choices: [string, string][], set: (value: string) => void) => (
+    <label className="block min-w-0 flex-1 space-y-1 text-sm">
+      <span className="block font-medium">{title}</span>
+      <select className="field" value={value} onChange={(event) => set(event.target.value)}>
+        {/* A value from elsewhere still shows as what it is. */}
+        {(choices.some(([choice]) => choice === value) ? choices : [...choices, [value, value]]).map(
+          ([choice, name]) => (
+            <option key={choice} value={choice}>
+              {name}
+            </option>
+          ),
+        )}
+      </select>
+    </label>
+  );
+  const number = (value: string) => (value ? Number(value) : null);
+  return (
+    <div className="mt-3 flex flex-wrap gap-3">
+      {field('Creativity', `${style.temperature ?? ''}`, [
+        ['', 'As usual'], ['0.2', 'Focused'], ['0.7', 'Balanced'], ['1.1', 'Varied'],
+      ], (value) => change({ ...style, temperature: number(value) }))}
+      {field('Thinking', style.thinking ?? '', [
+        ['', 'As usual'], ['off', 'Off'], ['brief', 'Brief'], ['long', 'Longer'],
+      ], (value) => change({ ...style, thinking: (value || null) as ReplyStyle['thinking'] }))}
+      {field('Longest reply', `${style.max_tokens ?? ''}`, [
+        ['', 'As usual'], ['300', 'A paragraph or two'], ['1000', 'About a page'], ['4000', 'Several pages'],
+      ], (value) => change({ ...style, max_tokens: number(value) }))}
+      <p className="w-full text-xs text-muted">
+        A reply stops at its longest length, also in the middle of a sentence. Thinking counts too.
+      </p>
+    </div>
+  );
+}
+
 function Instructions({ chat, onClose }: { chat?: Chat; onClose: () => void }) {
   const { createChat, updateChat } = useApp();
   const [text, setText] = useState(chat?.system_prompt ?? '');
+  // Null until it is known, so that saving early doesn't erase it.
+  const [style, setStyle] = useState<ReplyStyle | null>(chat ? null : USUAL);
   const [error, setError] = useState<string | null>(null);
+  const id = chat?.id;
+  useEffect(() => {
+    if (id === undefined) return;
+    api
+      .get<ReplyStyle>(`/chat/${id}/style`)
+      .then(setStyle)
+      .catch((caught) => setError(errorText(caught)));
+  }, [id]);
   const dialog = useDialog();
   const navigate = useNavigate();
 
   const save = async () => {
     try {
-      if (chat || text.trim()) {
+      if (chat || text.trim() || (style && !sameStyle(style, USUAL))) {
         const { id } = chat ?? (await createChat());
         await updateChat(id, { system_prompt: text.trim() || null });
+        if (style) await api.put(`/chat/${id}/style`, style);
         if (!chat) navigate(`/chat/${id}`);
       }
       onClose();
@@ -151,7 +208,16 @@ function Instructions({ chat, onClose }: { chat?: Chat; onClose: () => void }) {
         value={text}
         onChange={(event) => setText(event.target.value)}
       />
-      <Saved text={text} onChoose={setText} onError={(caught) => setError(errorText(caught))} />
+      {style && <Style style={style} change={setStyle} />}
+      <Saved
+        text={text}
+        style={style ?? USUAL}
+        onChoose={(prompt, chosen) => {
+          setText(prompt);
+          setStyle(chosen);
+        }}
+        onError={(caught) => setError(errorText(caught))}
+      />
       {error && (
         <p role="alert" className="mt-2 text-sm text-bad">
           {error}

@@ -1,5 +1,5 @@
 import { createContext, useContext } from 'react';
-import type { AttachedFile, Chat, ChatSummary, Download, EngineState, Hardware, LocalModel, Message } from '@/types';
+import type { AttachedFile, Chat, ChatSummary, Download, EngineChoice, EngineState, Hardware, LocalModel, Message } from '@/types';
 
 /** The reply being written, or the one that just failed. */
 export interface LiveReply {
@@ -40,7 +40,8 @@ export interface AppState {
   refreshDownloads: () => Promise<void>;
   loadModel: (id: string, context?: number) => Promise<void>;
   unloadModel: () => Promise<void>;
-  installEngine: () => Promise<void>;
+  /** Set up or update the engine, and change what it runs models on. */
+  installEngine: (wanted?: EngineChoice) => Promise<void>;
 
   openChat: (id: number) => Promise<void>;
   createChat: () => Promise<Chat>;
@@ -53,6 +54,8 @@ export interface AppState {
     replaceFrom?: number,
     files?: AttachedFile[],
   ) => Promise<void>;
+  /** Load another model and write the last reply again with it. */
+  retryWith: (chatId: number, model: string) => Promise<void>;
   /** Go on with the last reply where it stopped. */
   continueReply: (chatId: number) => Promise<void>;
   /** Change what the model said. */

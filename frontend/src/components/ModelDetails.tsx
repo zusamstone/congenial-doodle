@@ -40,10 +40,13 @@ export function ModelDetails({ id, onClose }: { id: string; onClose: () => void 
         d.variant === variant.name &&
         ['queued', 'downloading', 'verifying'].includes(d.status),
     );
-    const local = models.find((model) => model.id === `${id}/${variant.files[0].path}`);
+    const path = `${id}/${variant.files[0].path}`;
+    const local =
+      models.find((model) => model.id === path) ??
+      models.find((model) => model.from_lm_studio && model.id.endsWith(`:/${path}`));
     if (local) {
       // Downloaded before the app fetched the part for pictures. Only that is missing.
-      const blind = !local.pictures && variant.files.some((file) => /mmproj/i.test(file.path));
+      const blind = !local.from_lm_studio && !local.pictures && variant.files.some((file) => /mmproj/i.test(file.path));
       return (
         <div className="flex gap-2">
           {blind && (
