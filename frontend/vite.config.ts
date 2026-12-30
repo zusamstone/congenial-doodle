@@ -6,7 +6,8 @@ export default defineConfig({
   plugins: [react()],
   server: {
     port: 5173,
-    proxy: { '/api': 'http://127.0.0.1:8000' },
+    // The short form changes the host, and then the API can't tell its own page from another.
+    proxy: { '/api': { target: 'http://127.0.0.1:8000', changeOrigin: false } },
   },
   resolve: {
     alias: { '@': path.resolve(import.meta.dirname, './src') },
