@@ -15,7 +15,7 @@ import psutil
 from loguru import logger
 
 import library
-from engine import runtime
+from engine import outside, runtime
 from engine.runtime import EngineError
 from hub import gguf
 from utils.hardware_detection import HardwareInfo
@@ -104,6 +104,7 @@ class Engine:
         self.gpu_layers: Optional[int] = None  # None when llama.cpp decides
         self.small_cache = False
         self.expert_cache = False
+        self._wanted_context: Optional[int] = None  # What an engine outside was asked for
         self.last_model: Optional[str] = None  # Still known after it was unloaded
         self.error: Optional[str] = None
         self.memory: Optional[Dict[str, int]] = None
@@ -115,6 +116,9 @@ class Engine:
         self.received = 0
         self.total = 0
         self._process: Optional["subprocess.Popen[bytes]"] = None
+        # Set while the model runs in an engine that the person started themselves
+        self._outside: Optional[outside.Place] = None
+        self._told = outside.Told()  # What that engine said about the model
         self._port = 0
         self._key = ""
         self._lock = asyncio.Lock()
@@ -144,6 +148,8 @@ class Engine:
             "chat_format": self.chat_format if self.status == "ready" else None,
             "wanted": installed.get("wanted", "auto") if installed else "auto",
             "problem": installed.get("problem") if installed else None,
+            # The name of the engine outside the app that the model runs in, if it does
+            "outside": self._outside.name if self._outside else None,
         }
 
     @contextmanager
@@ -162,6 +168,8 @@ class Engine:
         """How long the loaded model has had nothing to do. 0 when there is none."""
         if self.status != "ready" or self.is_replying():
             return 0
+        if self._outside and not self._outside.known.frees:
+            return 0  # Its memory isn't the app's to free
         return time.monotonic() - self._last_used
 
     def has_loaded(
@@ -183,6 +191,8 @@ class Engine:
             return 0
 
     def _running(self) -> bool:
+        if self._outside:
+            return True  # Only a reply shows whether it still is
         return self._process is not None and self._process.poll() is None
 
     def _fail(self, message: str) -> None:
@@ -194,6 +204,8 @@ class Engine:
         self.received, self.total = received, total
 
     def _http(self) -> httpx.AsyncClient:
+        if self._client is None and self._outside:
+            self._client = outside.client(self._outside)
         if self._client is None:
             self._client = httpx.AsyncClient(
                 trust_env=False,
@@ -324,6 +336,51 @@ class Engine:
             self.unused_gpu = bool(hardware.gpus) and not by_choice and not on_gpu
             logger.info("Loaded {}", model_id)
 
+    async def use_outside(self, model_id: str, place: outside.Place, context: int) -> None:
+        """
+        Send chats to a model in an engine that the person runs themselves. The app's own
+        model is unloaded first, because both rarely fit on one graphics card. `context` is
+        the conversation length that the person wants. An engine that takes it gets it with
+        each reply, and for the others it is what long chats are measured against, unless
+        the engine tells its own.
+        """
+        async with self._lock:
+            same = (self.model, self._outside, self._wanted_context) == (model_id, place, context)
+            if self.status == "ready" and same:
+                return
+            await self._wait_until_idle()
+            await self._stop()
+            name = model_id.removeprefix(outside.PREFIX)
+            try:
+                if name not in await outside.models(place):
+                    raise EngineError(
+                        f"{place.name} has no model called {name}. Add it there first."
+                    )
+            except EngineError as error:
+                self._fail(str(error))
+                raise
+            self._outside, self._wanted_context = place, context
+            self._told = told = await outside.learn(self._http(), place, name)
+            self.sees_pictures = told.pictures
+            if "context" in place.known.takes:
+                context = min(context, told.context or context)  # Never past the model's own
+            else:
+                context = told.context or context
+            self.status, self.model, self.context = "ready", model_id, context
+            self._last_used = time.monotonic()
+            logger.info("Using {} in {}", name, place.name)
+
+    async def _measure_outside(self) -> None:
+        """Read what the other engine's model takes, once a reply has made it load it."""
+        place, model = self._outside, self.model
+        if not place or not model:
+            return
+        found = await outside.memory(self._http(), place, model.removeprefix(outside.PREFIX))
+        if found and self._outside == place and self.model == model:
+            real = found.pop("context")
+            self.memory = found
+            self.context = real or self.context
+
     async def unload(self) -> None:
         async with self._lock:
             await self._wait_until_idle()
@@ -428,6 +485,7 @@ class Engine:
             logger.warning("The engine didn't describe the model: {}", error)
 
     async def _stop_process(self) -> None:
+        self._outside, self._told = None, outside.Told()
         client, self._client = self._client, None
         if client is not None:
             await client.aclose()
@@ -442,6 +500,10 @@ class Engine:
         (get_engine_dir() / "server.pid").unlink(missing_ok=True)
 
     async def _stop(self) -> None:
+        if self._outside and self.model:
+            # So that the card has room for what comes next, such as the app's own model.
+            name = self.model.removeprefix(outside.PREFIX)
+            await outside.free(self._http(), self._outside, name)
         # Before the process ends, or `state` takes its end for a crash.
         self.sees_pictures, self.chat_format = False, None
         self.status, self.model, self.context, self.error = "idle", None, None, None
@@ -451,6 +513,9 @@ class Engine:
 
     async def count_tokens(self, messages: List[Dict[str, str]]) -> int:
         """How much of the context these messages take, with the model's own formatting."""
+        if self._outside and not self._told.counts:
+            # Such an engine can't be asked. This is on the safe side for most languages.
+            return sum(len(str(message["content"])) for message in messages) // 3
         try:
             client = self._http()
             formatted = await client.post(
@@ -475,6 +540,11 @@ class Engine:
         """
         if self.status != "ready" or not self._running():
             raise EngineError("No model is loaded. Choose one in Congenial Doodle first.")
+        if self._outside:
+            raise EngineError(
+                f"The model in use runs in {self._outside.name}, not in Congenial Doodle. Ask "
+                f"{self._outside.name} itself, or name one of Congenial Doodle's own models."
+            )
         await self._slot.acquire()
         self._replies += 1
         try:
@@ -525,6 +595,26 @@ class Engine:
             "stream": True,
             "stream_options": {"include_usage": True},
         }
+        elsewhere = self._outside
+        if elsewhere and elsewhere.known.native:
+            try:
+                async with self._slot:
+                    with self._in_use():
+                        pieces = outside.chat_with_ollama(
+                            self._http(), self.model or "", body["messages"], sampling,
+                            self._told, self.context,
+                        )
+                        async for piece in pieces:
+                            yield piece
+                        await self._measure_outside()
+            except (httpx.HTTPError, ValueError) as error:
+                raise EngineError(
+                    f"{elsewhere.name} stopped answering. Check that it is still running."
+                ) from error
+            return
+        if elsewhere:
+            body = outside.request(elsewhere, self.model or "", body, self._told)
+        first_word = 0.0  # When the reply began, for an engine that doesn't tell its speed
         calls: Dict[int, Dict[str, str]] = {}  # They arrive in small parts
         try:
             async with self._slot:
@@ -543,8 +633,12 @@ class Engine:
                                 delta = choice.get("delta") or {}
                                 if choice.get("finish_reason") == "length":
                                     yield {"stats": {"cut": True}}
-                                if delta.get("reasoning_content"):
-                                    yield {"thinking": delta["reasoning_content"]}
+                                # Some engines call it reasoning.
+                                thought = delta.get("reasoning_content") or delta.get("reasoning")
+                                if (thought or delta.get("content")) and not first_word:
+                                    first_word = time.monotonic()
+                                if thought and isinstance(thought, str):
+                                    yield {"thinking": thought}
                                 if delta.get("content"):
                                     yield {"text": delta["content"]}
                                 for part in delta.get("tool_calls") or []:
@@ -557,6 +651,8 @@ class Engine:
                                     call["name"] += function.get("name") or ""
                                     call["arguments"] += function.get("arguments") or ""
                             if chunk.get("usage") or chunk.get("timings"):
+                                written = (chunk.get("usage") or {}).get("completion_tokens")
+                                took = time.monotonic() - first_word
                                 yield {
                                     "stats": {
                                         "tokens": (chunk.get("usage") or {}).get(
@@ -567,12 +663,20 @@ class Engine:
                                         ),
                                         "tokens_per_second": (chunk.get("timings") or {}).get(
                                             "predicted_per_second"
+                                        ) or (
+                                            round(written / took, 1)
+                                            if elsewhere and written and first_word and took > 0
+                                            else None
                                         ),
                                     }
                                 }
             if calls:
                 yield {"calls": [calls[at] for at in sorted(calls)]}
         except httpx.HTTPError as error:
+            if elsewhere:
+                raise EngineError(
+                    f"{elsewhere.name} stopped answering. Check that it is still running."
+                ) from error
             raise EngineError("The engine stopped while replying. Load the model again.") from error
 
     @staticmethod

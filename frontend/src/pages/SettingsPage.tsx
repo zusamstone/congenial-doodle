@@ -5,6 +5,7 @@ import {
 import { Link } from 'react-router-dom';
 import { AppearanceSettings } from '@/components/AppearanceSettings';
 import { EngineChoices } from '@/components/EngineChoices';
+import { EngineSettings } from '@/components/EngineSettings';
 import { ModelFolders } from '@/components/ModelFolders';
 import { PcCheck } from '@/components/PcCheck';
 import { useApp } from '@/state/app';
@@ -66,7 +67,7 @@ export function SettingsPage() {
   const apply = async (changes: Partial<Settings>) => {
     setSettings(await api.patch<Settings>('/system/settings', changes));
     setStatus({ text: 'Saved', bad: false });
-    if (['models_dir', 'model_folders', 'lm_studio'].some((name) => name in changes)) await refreshModels();
+    if (['models_dir', 'model_folders', 'lm_studio', 'outside_engine', 'outside_address', 'outside_key'].some((name) => name in changes)) await refreshModels();
   };
 
   const save = async (changes: Partial<Settings>): Promise<boolean> => {
@@ -273,9 +274,10 @@ export function SettingsPage() {
         </Section>
 
         <Section title="Engine" icon={Cog}>
+          {settings && <EngineSettings settings={settings} save={save} />}
           <p className="text-sm text-muted">
             {engine?.installed
-              ? `llama.cpp ${engine.version}, using ${engine.backend}.`
+              ? `The built-in engine is llama.cpp ${engine.version}, using ${engine.backend}.`
               : 'llama.cpp gets set up the first time you load a model.'}
           </p>
           {engine?.problem && (

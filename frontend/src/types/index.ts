@@ -203,6 +203,24 @@ export interface EngineState {
   chat_format?: boolean | null;
   /** Why the best engine for this PC can't use its graphics card. */
   problem?: string | null;
+  /** The name of the engine outside the app that the model in use runs in. */
+  outside?: string | null;
+}
+
+export type OutsideEngineName = 'ollama' | 'lm_studio' | 'strata' | 'basalt' | 'basalt_ada' | 'other';
+
+/** An engine that the person runs themselves, and what it lets the app do. */
+export interface OutsideEngine {
+  name: string;
+  /** Where it listens unless the person changed that. */
+  address: string;
+  /** Whether the app can make it give the graphics card back. */
+  frees: boolean;
+  /** Whether it tells how much memory a model takes. */
+  measures: boolean;
+  /** The settings of a model or a chat that it obeys, and those it doesn't. */
+  takes: string[];
+  ignores: string[];
 }
 
 export type ServerRecord = 'off' | 'requests' | 'text';
@@ -259,6 +277,8 @@ export interface LocalModel extends Estimate {
   size: number;
   params: number | null;
   pictures?: boolean;
+  /** The name of the engine outside the app that has this model. */
+  outside?: string;
   /** Whether the files belong to LM Studio, so only LM Studio deletes them. */
   from_lm_studio?: boolean;
   /** Where the file is on the disk. */
@@ -356,6 +376,14 @@ export interface Settings {
   compact_tokens: number | null;
   compact_prompt: string;
   default_compact_prompt: string;
+  /** The engine that the person runs themselves, if they use one. */
+  outside_engine?: OutsideEngineName | null;
+  /** Its address. Empty for where it usually listens. */
+  outside_address?: string;
+  has_outside_key?: boolean;
+  /** Write-only. Never returned. */
+  outside_key?: string;
+  outside_engines?: Record<OutsideEngineName, OutsideEngine>;
   /** Whether a Hugging Face token is configured (in settings or .env). */
   has_hf_token?: boolean;
   /** Whether the active Hugging Face token comes from .env rather than app settings. */

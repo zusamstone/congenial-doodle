@@ -6,12 +6,14 @@ from typing import Any, Dict, List, Optional
 
 import psutil
 from fastapi import APIRouter, Depends, HTTPException, Request
+from loguru import logger
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import library
 import lm_studio
 from database.db import get_db
+from engine import outside
 from engine.runtime import EngineError
 from hub import fit, gguf
 from services import (
@@ -39,6 +41,37 @@ def _find(settings: AppSettings, model_id: str) -> Path:
     if path is None:
         raise HTTPException(404, "That model isn't in your models folders.")
     return path
+
+
+def _outside_place(settings: AppSettings, model_id: str) -> outside.Place:
+    """The engine outside the app that has this model. 409 when it isn't in use any more."""
+    place = settings.outside_place()
+    if place is None:
+        raise HTTPException(
+            409, "This model runs in another engine, which is turned off under Settings, Engines."
+        )
+    return place
+
+
+async def outside_models(settings: AppSettings) -> List[Dict[str, Any]]:
+    """The models of the engine that the person runs themselves. None while it is off."""
+    place = settings.outside_place()
+    if place is None:
+        return []
+    try:
+        names = await outside.models(place)
+    except EngineError as error:
+        logger.info("No models from {}: {}", place.name, error)
+        return []
+    unknown = fit.Estimate(fit.UNKNOWN).to_dict()
+    return [
+        {
+            "id": outside.PREFIX + name, "name": name, "quant": fit.quant_of(name), "size": 0,
+            "params": fit.params_from_name(name), "pictures": False, "outside": place.name,
+            **unknown,
+        }
+        for name in names
+    ]
 
 
 def _gb(size: int) -> str:
@@ -106,6 +139,20 @@ async def _describe(
 ) -> Dict[str, Any]:
     """Everything the settings panel shows for these choices."""
     settings = await load_settings(db)
+    if model_id.startswith(outside.PREFIX):
+        kind = _outside_place(settings, model_id).known
+        return {
+            "path": None, "chosen": chosen.model_dump(),
+            "defaults": settings.model_dump(include={"context", "temperature", "top_p"}),
+            "recommended": {}, "chat_format": None,
+            "estimate": fit.Estimate(fit.UNKNOWN).to_dict(), "warning": None, "layers": None,
+            "sees_pictures": False, "has_experts": False, "max_context": None,
+            # The engine that runs it, and the settings here that it doesn't obey.
+            "outside": kind.name,
+            "ignored": kind.describe()["ignores"] + [
+                "gpu_layers", "small_cache", "pictures", "expert_cache"
+            ],
+        }
     root = settings.folder_of(model_id)
     path = _find(settings, model_id)
     estimate, warning, shape = await _estimate(
@@ -174,9 +221,10 @@ async def list_models(
 ) -> List[Dict[str, Any]]:
     """List the models on this PC."""
     settings = await load_settings(db)
-    return await asyncio.to_thread(
+    own = await asyncio.to_thread(
         settings.list_models, await services.usable_hardware(), await all_model_settings(db)
     )
+    return own + await outside_models(settings)
 
 
 async def load(
@@ -188,9 +236,19 @@ async def load(
     whoever has a turn from `services.card`.
     """
     settings = await load_settings(db)
+    chosen = await load_model_settings(db, model_id)
+    if model_id.startswith(outside.PREFIX):
+        # That engine loads it itself, with the first reply. Nothing here can be too big.
+        place = _outside_place(settings, model_id)
+        try:
+            await services.engine.use_outside(
+                model_id, place, context or chosen.context or settings.context
+            )
+        except EngineError as error:
+            raise HTTPException(502, str(error)) from error
+        return
     root = settings.folder_of(model_id)
     path = _find(settings, model_id)
-    chosen = await load_model_settings(db, model_id)
     shape = await asyncio.to_thread(gguf.shape_of_file, path)
     context = fit.usable_context(context or chosen.context or settings.context, shape)
     how = (context, chosen.gpu_layers, bool(chosen.small_cache))

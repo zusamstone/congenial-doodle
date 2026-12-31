@@ -29,6 +29,7 @@ import lm_studio
 from card import GraphicsCard, Turn
 from database.db import async_session_maker
 from database.models import Setting
+from engine import outside
 from engine.runtime import EngineError
 from engine.server import Engine
 from hub import client
@@ -77,6 +78,24 @@ class AppSettings(BaseModel):
     server_log: Record = "off"  # What is kept of their requests
     lm_studio: bool = True  # Whether to use the models that LM Studio has on this PC
     hf_token: str = Field("", max_length=500)  # Optional token for gated Hugging Face models
+    # An engine that the person runs themselves on this PC, whose models are listed too
+    outside_engine: Optional[
+        Literal["ollama", "lm_studio", "strata", "basalt", "basalt_ada", "other"]
+    ] = None
+    outside_address: str = Field("", max_length=200)  # Empty for where it usually listens
+    outside_key: str = Field("", max_length=500)  # Only for an engine that asks for one
+
+    @field_validator("outside_address")
+    @classmethod
+    def _on_this_pc(cls, value: str) -> str:
+        return outside.local_address(value) if value.strip() else ""
+
+    def outside_place(self) -> Optional[outside.Place]:
+        """The engine outside the app that is in use, or None."""
+        if not self.outside_engine:
+            return None
+        address = self.outside_address or outside.KINDS[self.outside_engine].address
+        return outside.Place(self.outside_engine, address, self.outside_key.strip())
 
     @field_validator("hf_token")
     @classmethod
