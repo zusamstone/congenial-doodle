@@ -56,6 +56,35 @@ def set_token(token: str) -> None:
         _cache.clear()
 
 
+def needs_login(response: httpx.Response) -> bool:
+    """
+    Whether a model is there, but only for people who accepted its terms. The Hub also
+    answers 401 for a name that doesn't exist, and then doesn't say that it is gated.
+    """
+    if response.status_code == 401:
+        return response.headers.get("x-error-code") == "GatedRepo"
+    return response.status_code == 403
+
+
+async def check_token(token: str) -> None:
+    """
+    Refuse a token that the Hub doesn't know. It ignores a wrong one for public models, so
+    nobody would notice. Without a connection, the token gets the benefit of the doubt.
+    """
+    try:
+        async with http_client() as client:
+            response = await client.get(
+                f"{HUB_URL}/api/whoami-v2", headers={"Authorization": f"Bearer {token}"}
+            )
+    except (httpx.HTTPError, ValueError):  # A ValueError is a token that can't be a header
+        return
+    if response.status_code == 401:
+        raise HubError(
+            "Hugging Face doesn't know this token, so it wasn't saved. Copy it again from "
+            "huggingface.co/settings/tokens."
+        )
+
+
 def valid_repo_id(repo_id: str) -> bool:
     return bool(_REPO_ID.fullmatch(repo_id)) and ".." not in repo_id
 
@@ -91,13 +120,13 @@ async def _fetch(url: str, params: Any) -> httpx.Response:
             response = await client.get(url, params=params, headers=auth_headers())
     except httpx.HTTPError as error:
         raise HubError("Couldn't reach Hugging Face. Check your internet connection.") from error
-    if response.status_code in (401, 403):
+    if needs_login(response):
         raise HubError(
             "This model needs a Hugging Face token. Accept its terms on huggingface.co, "
             "then add a token in Settings."
         )
-    if response.status_code == 404:
-        raise HubError("This model doesn't exist on Hugging Face.")
+    if response.status_code in (401, 404):
+        raise HubError("This model doesn't exist on Hugging Face, or it is private.")
     if response.status_code == 429:
         raise HubError("Hugging Face is limiting requests. Try again in a few minutes.")
     if response.status_code >= 400:

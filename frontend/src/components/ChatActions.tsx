@@ -120,7 +120,7 @@ function Saved({ text, style, onChoose, onError }: {
   );
 }
 
-/** How replies are written in one chat. `model` is the loaded one, which the creativity is for. */
+/** How replies are written in one chat. `model` writes the next reply, and the creativity is for it. */
 function Style({ style, model, own, change }: {
   style: ReplyStyle;
   model: string | null;
@@ -189,9 +189,9 @@ function Style({ style, model, own, change }: {
 }
 
 function Instructions({ chat, onClose }: { chat?: Chat; onClose: () => void }) {
-  const { createChat, updateChat, engine } = useApp();
+  const { createChat, updateChat, modelOf } = useApp();
   // The creativity that suits one model is wrong for the next, so it is kept for each.
-  const [model] = useState(engine?.status === 'ready' ? engine.model : null);
+  const [model] = useState(() => modelOf(chat?.id ?? null));
   const forModel = model ? `?${new URLSearchParams({ model }).toString()}` : '';
   const [text, setText] = useState(chat?.system_prompt ?? '');
   // Null until it is known, so that saving early doesn't erase it.

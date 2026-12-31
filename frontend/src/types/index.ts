@@ -131,6 +131,13 @@ export type ReplyEvent =
 
 export type EngineChoice = 'auto' | 'Vulkan' | 'CPU';
 
+export interface CardUse {
+  kind: 'chat' | 'app' | 'job';
+  label: string;
+  /** The model that another app asked for. */
+  model: string | null;
+}
+
 export interface EngineState {
   status: 'idle' | 'installing' | 'loading' | 'ready' | 'error';
   model: string | null;
@@ -149,6 +156,10 @@ export interface EngineState {
   unused_gpu?: boolean;
   /** Whether the loaded model can look at pictures. */
   sees_pictures?: boolean;
+  /** What uses the engine and the graphics card right now. */
+  card?: (CardUse & { can_stop: boolean }) | null;
+  /** The other apps and jobs that wait for their turn. */
+  waiting?: CardUse[];
   /** False when the loaded model's file doesn't say how to format a chat. */
   chat_format?: boolean | null;
   /** Why the best engine for this PC can't use its graphics card. */

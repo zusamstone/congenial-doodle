@@ -440,11 +440,12 @@ class Engine:
         (get_engine_dir() / "server.pid").unlink(missing_ok=True)
 
     async def _stop(self) -> None:
-        await self._stop_process()
+        # Before the process ends, or `state` takes its end for a crash.
         self.sees_pictures, self.chat_format = False, None
         self.status, self.model, self.context, self.error = "idle", None, None, None
         self.memory = self.gpu_layers = None
         self.unused_gpu = False
+        await self._stop_process()
 
     async def count_tokens(self, messages: List[Dict[str, str]]) -> int:
         """How much of the context these messages take, with the model's own formatting."""

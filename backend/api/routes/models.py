@@ -183,7 +183,10 @@ async def load(
     services: Services, db: AsyncSession, model_id: str,
     context: Optional[int] = None, force: bool = False,
 ) -> None:
-    """Load a model with its own settings, unless it is a bad idea and not forced."""
+    """
+    Load a model with its own settings, unless it is a bad idea and not forced. Only for
+    whoever has a turn from `services.card`.
+    """
     settings = await load_settings(db)
     root = settings.folder_of(model_id)
     path = _find(settings, model_id)
@@ -218,7 +221,11 @@ async def load_model(
     Load a model. The first load also installs the engine. If the model doesn't seem to
     fit, this answers 409 with the reason, and `force` loads it anyway.
     """
-    await load(services, db, request.model, request.context, request.force)
+    try:
+        async with services.card.turn_for_change("Loading a model"):
+            await load(services, db, request.model, request.context, request.force)
+    except EngineError as error:
+        raise HTTPException(502, str(error)) from error
     return services.engine.state()
 
 
@@ -226,7 +233,8 @@ async def load_model(
 async def unload_model(services: Services = Depends(get_services)) -> Dict[str, Any]:
     """Unload the model and free its memory."""
     try:
-        await services.engine.unload()
+        async with services.card.turn_for_change("Unloading a model"):
+            await services.engine.unload()
     except EngineError as error:
         raise HTTPException(502, str(error)) from error
     return services.engine.state()
@@ -285,8 +293,13 @@ async def delete_model(
     settings = await load_settings(db)
     root = settings.folder_of(model_id)
     path = _find(settings, model_id)
-    if services.engine.model == model_id:
-        await services.engine.unload()
+    try:
+        if services.engine.model == model_id:
+            async with services.card.turn_for_change("Unloading a model"):
+                if services.engine.model == model_id:
+                    await services.engine.unload()
+    except EngineError as error:
+        raise HTTPException(409, str(error)) from error
     try:
         await asyncio.to_thread(library.delete, root, path)
     except OSError as error:

@@ -6,8 +6,10 @@ import { recentFirst } from '@/utils/recentModels';
 import { FitBadge } from './FitBadge';
 
 /** Choose one of the models on this PC, by mouse or by typing part of its name. */
-export function ModelList({ disabled, onChoose }: {
+export function ModelList({ disabled, chosen, onChoose }: {
   disabled: boolean;
+  /** Gets a check mark. The loaded one if left out. */
+  chosen?: string | null;
   onChoose: (id: string) => void;
 }) {
   const { engine, models } = useApp();
@@ -67,8 +69,8 @@ export function ModelList({ disabled, onChoose }: {
                   : model.folder && names.filter((name) => name === model.name).length > 1 && `, in ${model.folder}`}
               </span>
             </span>
-            {engine?.model === model.id ? (
-              <Check className="size-4 text-accent" aria-label="Loaded" />
+            {(chosen ?? engine?.model) === model.id ? (
+              <Check className="size-4 text-accent" aria-label="In use" />
             ) : (
               <FitBadge model={model} />
             )}
