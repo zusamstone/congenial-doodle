@@ -34,11 +34,13 @@ from engine.server import Engine
 from hub import client
 from hub.downloads import DownloadManager
 from hub.fit import DEFAULT_CONTEXT
+from image_apps import ImageSettings
 from server_log import Record
 from utils.hardware_detection import HardwareInfo, get_hardware_info
 from utils.portable_paths import get_data_dir, get_models_dir
 
 _SETTINGS_KEY = "app"
+_WORKFLOW_KEY = "image-workflow"
 _MODEL_PREFIX = "model:"
 _CHAT_PREFIX = "chat:"
 
@@ -76,6 +78,7 @@ class AppSettings(BaseModel):
     server_port: int = Field(8001, ge=1024, le=65535)  # Where other programs find the models
     server_log: Record = "off"  # What is kept of their requests
     lm_studio: bool = True  # Whether to use the models that LM Studio has on this PC
+    images: ImageSettings = Field(default_factory=ImageSettings)  # The image app to use
     hf_token: str = Field("", max_length=500)  # Optional token for gated Hugging Face models
 
     @field_validator("hf_token")
@@ -340,6 +343,19 @@ async def save_model_settings(db: AsyncSession, model_id: str, chosen: ModelSett
     await db.commit()
 
 
+async def load_workflow(db: AsyncSession) -> Optional[Dict[str, Any]]:
+    """The ComfyUI workflow that the person took over, if any."""
+    row = await db.get(Setting, _WORKFLOW_KEY)
+    return row.value if row else None
+
+
+async def save_workflow(db: AsyncSession, workflow: Optional[Dict[str, Any]]) -> None:
+    await db.execute(delete(Setting).where(Setting.key == _WORKFLOW_KEY))
+    if workflow is not None:
+        db.add(Setting(key=_WORKFLOW_KEY, value=workflow))
+    await db.commit()
+
+
 async def load_settings(db: AsyncSession) -> AppSettings:
     row = await db.get(Setting, _SETTINGS_KEY)
     loaded = AppSettings.model_validate(row.value) if row else AppSettings()
@@ -367,6 +383,7 @@ class Services:
     def __init__(self) -> None:
         self.engine = Engine()
         self.card = GraphicsCard()  # Take a turn before using or changing the loaded model
+        self.image_note: Optional[str] = None  # What went wrong when the image app gave it back
         self._endings: Set["asyncio.Task[None]"] = set()
         self.downloads = DownloadManager(get_data_dir() / "downloads.json")
         self._hardware: Optional["asyncio.Task[HardwareInfo]"] = None
@@ -374,9 +391,12 @@ class Services:
     async def hardware(self, refresh: bool = False) -> HardwareInfo:
         """
         The PC's hardware, including how much graphics memory other apps use. That is
-        only measured while no model is loaded, so that a model never counts itself.
+        only measured while no model is loaded, so that a model never counts itself. An
+        image app that has the card right now doesn't count either.
         """
         idle = self.engine.status in ("idle", "error")
+        if (holder := self.card.holder) and holder.kind == "job" and not holder.is_ending:
+            idle = False
         if self._hardware is None or (refresh and idle and self._hardware.done()):
             self._hardware = asyncio.create_task(asyncio.to_thread(get_hardware_info))
         return await asyncio.shield(self._hardware)

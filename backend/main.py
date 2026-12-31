@@ -23,8 +23,10 @@ from api.routes import (
     files,
     folders,
     hub,
+    images,
     models,
     other_apps,
+    pictures,
     server,
     system,
     system_prompts,
@@ -147,6 +149,8 @@ async def health() -> dict[str, str]:
 
 
 app.include_router(chat.router, prefix="/api/chat", tags=["chat"])
+app.include_router(pictures.router, prefix="/api/chat", tags=["chat"])
+app.include_router(images.router, prefix="/api/images", tags=["images"])
 app.include_router(workspaces.router, prefix="/api/workspaces", tags=["workspaces"])
 app.include_router(models.router, prefix="/api/models", tags=["models"])
 app.include_router(hub.router, prefix="/api/hub", tags=["hub"])

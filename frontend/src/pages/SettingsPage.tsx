@@ -1,10 +1,11 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import {
-  AppWindow, Cog, FolderOpen, Keyboard, MemoryStick, MessageCircle, Palette, type LucideIcon,
+  AppWindow, Cog, FolderOpen, Image as ImageIcon, Keyboard, MemoryStick, MessageCircle, Palette, type LucideIcon,
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { AppearanceSettings } from '@/components/AppearanceSettings';
 import { EngineChoices } from '@/components/EngineChoices';
+import { ImageAppSettings } from '@/components/ImageAppSettings';
 import { ModelFolders } from '@/components/ModelFolders';
 import { PcCheck } from '@/components/PcCheck';
 import { useApp } from '@/state/app';
@@ -62,6 +63,14 @@ export function SettingsPage() {
       .then(setSettings)
       .catch((error) => setStatus({ text: errorText(error), bad: true }));
   }, []);
+
+  // The link in a chat goes straight to the settings for pictures.
+  const loaded = settings !== null;
+  useEffect(() => {
+    if (loaded && window.location.hash) {
+      document.getElementById(window.location.hash.slice(1))?.scrollIntoView();
+    }
+  }, [loaded]);
 
   const apply = async (changes: Partial<Settings>) => {
     setSettings(await api.patch<Settings>('/system/settings', changes));
@@ -261,6 +270,14 @@ export function SettingsPage() {
               </div>
             </Section>
           </>
+        )}
+
+        {settings?.images && (
+          <div id="pictures">
+            <Section title="Pictures" icon={ImageIcon}>
+              <ImageAppSettings images={settings.images} save={(images) => save({ images })} />
+            </Section>
+          </div>
         )}
 
         <Section title="Other apps" icon={AppWindow}>

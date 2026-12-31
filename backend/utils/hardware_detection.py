@@ -122,6 +122,12 @@ def _nvidia_gpus() -> List[GPUInfo]:
     )
 
 
+def free_graphics_memory() -> Optional[int]:
+    """Graphics memory that is free right now, or None if only a guess is possible."""
+    free = [gpu.vram_free for gpu in _nvidia_gpus()]
+    return sum(size for size in free if size is not None) if any(free) else None
+
+
 def _vendor(name: str) -> str:
     lowered = name.lower()
     if "nvidia" in lowered or "geforce" in lowered:
