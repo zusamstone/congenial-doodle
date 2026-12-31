@@ -92,9 +92,29 @@ it('recommends sizes, hides models that are too big, and sorts', async () => {
   await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Sort by' }), 'downloads');
   await waitFor(() => expect(requests.some((url) => url.includes('sort=downloads'))).toBe(true));
 
-  await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Show' }), 'pictures');
+  await userEvent.click(screen.getByRole('button', { name: 'Sees pictures' }));
   expect(await screen.findByText('split')).toBeTruthy();
   expect(screen.queryByText('small')).toBeNull();
+
+  // Several filters together ask for models that can do all of it.
+  await userEvent.click(screen.getByRole('button', { name: 'Uses tools' }));
+  expect(await screen.findByText('No models match.')).toBeTruthy();
+  await userEvent.click(screen.getByRole('button', { name: 'Sees pictures' }));
+  await userEvent.click(screen.getByRole('button', { name: 'Uses tools' }));
+  expect(await screen.findByText('small')).toBeTruthy();
+});
+
+it('says which abilities of a model work in chats here', async () => {
+  RESPONSES['/api/hub/models/acme/split'] = {
+    ...HUB_MODEL, id: 'acme/split', name: 'split', fit: 'gpu', gpu_share: 1, license: null,
+    url: 'https://huggingface.co/acme/split', variants: [], abilities: ['pictures', 'tools'],
+  };
+  window.history.pushState({}, '', '/discover?model=acme%2Fsplit');
+  render(<App />);
+  const list = (await screen.findByRole('heading', { name: 'What it can do' })).parentElement!;
+  const [pictures, tools] = within(list).getAllByRole('listitem');
+  expect(pictures.textContent).not.toContain('Not in chats here yet');
+  expect(tools.textContent).toContain('Not in chats here yet');
 });
 
 it('asks before loading a model that does not fit', async () => {

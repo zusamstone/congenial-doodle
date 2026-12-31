@@ -170,7 +170,8 @@ export interface LocalModel extends Estimate {
   from_lm_studio?: boolean;
 }
 
-export type Ability = 'reasoning' | 'tools' | 'pictures';
+/** What a model was trained to do. Only the details of a model know about sound. */
+export type Ability = 'reasoning' | 'tools' | 'pictures' | 'sound';
 
 export type HubSort = 'trending' | 'downloads' | 'likes' | 'updated' | 'created';
 
