@@ -320,7 +320,7 @@ it('uses saved instructions with their style', async () => {
   render(<App />);
   await userEvent.click(await screen.findByRole('button', { name: 'Instructions for this chat' }));
   await userEvent.selectOptions(await screen.findByRole('combobox', { name: 'Saved instructions' }), 'Editor');
-  expect(screen.getByRole('combobox', { name: 'Creativity' })).toHaveProperty('value', '0.2');
+  expect(screen.getByRole('slider', { name: 'Creativity' })).toHaveProperty('value', '0.2');
   await userEvent.click(screen.getByRole('button', { name: 'Save' }));
   await waitFor(() =>
     expect(bodies).toContainEqual({ temperature: 0.2, thinking: 'off', max_tokens: null }),
@@ -336,15 +336,23 @@ it('keeps the creativity of a chat for the model that is loaded', async () => {
   RESPONSES['/api/chat/8/messages'] = [];
   RESPONSES['/api/chat/8/summaries'] = [];
   RESPONSES['/api/chat/8/style'] = { temperature: null, thinking: null, max_tokens: null };
+  RESPONSES['/api/models/settings'] = { defaults: { context: 8192, temperature: 1, top_p: 0.95 } };
   window.history.pushState({}, '', '/chat/8');
   render(<App />);
   await userEvent.click(await screen.findByRole('button', { name: 'Instructions for this chat' }));
   expect(await screen.findByText(/remembered for this chat and for gemma 3/)).toBeTruthy();
-  await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Creativity' }), 'Varied');
+  // Until a number is chosen, the slider stands at what the model would use.
+  expect(await screen.findByText("1, the model's own")).toBeTruthy();
+  fireEvent.change(screen.getByRole('slider', { name: 'Creativity' }), { target: { value: '0.9' } });
+  expect(screen.getByText('0.9, for this chat')).toBeTruthy();
+  await userEvent.click(screen.getByRole('button', { name: "Use the model's own (1)" }));
+  expect(screen.getByText("1, the model's own")).toBeTruthy();
+  fireEvent.change(screen.getByRole('slider', { name: 'Creativity' }), { target: { value: '0.9' } });
   await userEvent.click(screen.getByRole('button', { name: 'Save' }));
-  await waitFor(() => expect(bodies).toContainEqual({ temperature: 1.1, thinking: null, max_tokens: null }));
+  await waitFor(() => expect(bodies).toContainEqual({ temperature: 0.9, thinking: null, max_tokens: null }));
   const asked = requests.filter((url) => url.startsWith('/api/chat/8/style'));
   expect(new Set(asked)).toEqual(new Set(['/api/chat/8/style?model=a%2Fb%2Fgemma+3.gguf']));
+  delete RESPONSES['/api/models/settings'];
   RESPONSES['/api/chat/'] = [];
   RESPONSES['/api/system/engine'] = before;
 });

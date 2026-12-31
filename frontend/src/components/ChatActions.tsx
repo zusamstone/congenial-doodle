@@ -3,7 +3,7 @@ import { Download, GitBranch, ScrollText } from 'lucide-react';
 import clsx from 'clsx';
 import { useMatch, useNavigate } from 'react-router-dom';
 import { useApp } from '@/state/app';
-import type { Chat, ReplyStyle } from '@/types';
+import type { Chat, ModelSettingsInfo, ReplyStyle } from '@/types';
 import { api, errorText } from '@/utils/api';
 import { modelName } from '@/utils/format';
 import { useDialog } from './useDialog';
@@ -121,9 +121,11 @@ function Saved({ text, style, onChoose, onError }: {
 }
 
 /** How replies are written in one chat. `model` is the loaded one, which the creativity is for. */
-function Style({ style, model, change }: {
+function Style({ style, model, own, change }: {
   style: ReplyStyle;
   model: string | null;
+  /** The creativity that the model uses when this chat chooses none. */
+  own: number;
   change: (style: ReplyStyle) => void;
 }) {
   const field = (title: string, value: string, choices: [string, string][], set: (value: string) => void) => (
@@ -144,9 +146,33 @@ function Style({ style, model, change }: {
   const number = (value: string) => (value ? Number(value) : null);
   return (
     <div className="mt-3 flex flex-wrap gap-3">
-      {field('Creativity', `${style.temperature ?? ''}`, [
-        ['', "The model's own"], ['0.2', 'Focused'], ['0.7', 'Balanced'], ['1.1', 'Varied'],
-      ], (value) => change({ ...style, temperature: number(value) }))}
+      <div className="w-full space-y-1 text-sm">
+        <div className="flex items-baseline justify-between gap-3">
+          <span className="font-medium">Creativity</span>
+          <span className="text-muted">
+            {style.temperature === null ? `${own}, the model's own` : `${style.temperature}, for this chat`}
+          </span>
+        </div>
+        <input
+          type="range"
+          className="w-full accent-accent"
+          aria-label="Creativity"
+          min={0}
+          max={1.5}
+          step={0.1}
+          value={style.temperature ?? own}
+          onChange={(event) => change({ ...style, temperature: Number(event.target.value) })}
+        />
+        {style.temperature !== null && (
+          <button
+            type="button"
+            className="text-xs text-accent hover:underline"
+            onClick={() => change({ ...style, temperature: null })}
+          >
+            Use the model's own ({own})
+          </button>
+        )}
+      </div>
       {field('Thinking', style.thinking ?? '', [
         ['', 'As usual'], ['off', 'Off'], ['brief', 'Brief'], ['long', 'Longer'],
       ], (value) => change({ ...style, thinking: (value || null) as ReplyStyle['thinking'] }))}
@@ -179,6 +205,15 @@ function Instructions({ chat, onClose }: { chat?: Chat; onClose: () => void }) {
       .then(setStyle)
       .catch((caught) => setError(errorText(caught)));
   }, [id, forModel]);
+  // Where the slider stands until this chat gets a creativity of its own.
+  const [own, setOwn] = useState(0.7);
+  useEffect(() => {
+    if (!forModel) return;
+    api
+      .get<ModelSettingsInfo>(`/models/settings${forModel}`)
+      .then((found) => setOwn(found.chosen?.temperature ?? found.defaults.temperature))
+      .catch(() => undefined);
+  }, [forModel]);
   const dialog = useDialog();
   const navigate = useNavigate();
 
@@ -218,7 +253,7 @@ function Instructions({ chat, onClose }: { chat?: Chat; onClose: () => void }) {
         value={text}
         onChange={(event) => setText(event.target.value)}
       />
-      {style && <Style style={style} model={model} change={setStyle} />}
+      {style && <Style style={style} model={model} own={own} change={setStyle} />}
       <Saved
         text={text}
         style={style ?? USUAL}
