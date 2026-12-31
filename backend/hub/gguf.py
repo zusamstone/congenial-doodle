@@ -34,6 +34,11 @@ class Shape:
     full_cells: int  # Numbers stored per token by layers that remember everything
     window_cells: int = 0  # The same, for layers that only remember a window
     window: int = 0
+    # A mixture-of-experts model keeps most of its weights in experts, and a word needs
+    # only a few of them. That many parameters are in experts.
+    expert_params: int = 0
+    # Parameters of a lookup table that the engine reads from the disk as it goes.
+    table_params: int = 0
 
     def cache_size(self, context: int) -> int:
         """Bytes the conversation cache takes at a context length."""
@@ -121,6 +126,30 @@ def _per_layer(value: Any, layers: int) -> List[int]:
     return [int(v) for v in values[:layers]]
 
 
+def _whole(value: Any) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
+
+
+def _expert_params(get: Any, layers: int) -> int:
+    """
+    Parameters in a model's experts: in every layer, each expert has three matrices
+    between the model's width and its own. Checked against the tensors of Qwen3 30B,
+    Qwen3.6 35B, Qwen4 35B, gpt-oss 20B and Gemma 4 26B, where it is right to 0.1%.
+    """
+    count = _whole(get("expert_count"))
+    # Older models, such as Mixtral, give their experts the width of an ordinary layer.
+    width = _whole(get("expert_feed_forward_length")) or _whole(get("feed_forward_length"))
+    return layers * count * 3 * _whole(get("embedding_length")) * width
+
+
+def _table_params(get: Any) -> int:
+    """Parameters of the table that Qwen4 looks groups of tokens up in, one row for each."""
+    rows = get("ple.head_vocab_sizes")
+    if not isinstance(rows, list) or not all(_whole(row) for row in rows):
+        return 0
+    return _whole(get("embedding_length_per_layer_input")) * sum(rows)
+
+
 def read_shape(data: bytes) -> Optional[Shape]:
     """Work out a model's shape from the start of its file, if it's all there."""
     metadata = read_metadata(data)
@@ -155,6 +184,8 @@ def read_shape(data: bytes) -> Optional[Shape]:
             windowed = [(i + 1) % pattern != 0 for i in range(layers)]
     trained = get("context_length")
     return Shape(
+        expert_params=_expert_params(get, layers),
+        table_params=_table_params(get),
         layers=layers,
         trained_context=trained if isinstance(trained, int) and trained > 0 else None,
         full_cells=sum(c for c, w in zip(cells, windowed, strict=False) if not w),

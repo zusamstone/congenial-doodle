@@ -149,3 +149,71 @@ def test_groups_split_files_and_skips_helpers() -> None:
     )
     assert [(v.quant, v.size, len(v.files)) for v in found] == [("Q4_K_M", 7, 1), ("Q8_0", 15, 2)]
     assert found[1].files[0]["path"].endswith("00001-of-00002.gguf")
+
+
+# Qwen4 35B, read from unsloth/Qwen4-35B-A3B-GGUF: 41 layers of 256 experts, and a lookup
+# table of 160 million rows that fills a 10.73 GiB file of its own.
+QWEN4 = Shape(
+    layers=41, trained_context=1048576, full_cells=10240,
+    expert_params=41 * 256 * 3 * 2048 * 512, table_params=128 * 160003086,
+)
+QWEN4_Q4 = int((22.04 + 10.73) * fit.GIB)
+QWEN4_IQ3 = int((16.11 + 10.73) * fit.GIB)
+
+
+def pc(vram: int, ram: int) -> HardwareInfo:
+    card = GPUInfo("RTX", "NVIDIA", vram * fit.GIB)
+    return HardwareInfo("Windows", "x64", "CPU", 8, 16, ram * fit.GIB, ram * fit.GIB, gpus=[card])
+
+
+@pytest.mark.parametrize(
+    ("vram", "ram", "size", "expected", "shared"),
+    [
+        (8, 16, QWEN4_IQ3, fit.PARTIAL, True),  # The 3-bit file on a small laptop
+        (8, 16, QWEN4_Q4, fit.TOO_BIG, True),
+        (8, 32, QWEN4_Q4, fit.PARTIAL, True),
+        (16, 32, QWEN4_Q4, fit.PARTIAL, True),
+        (24, 32, QWEN4_Q4, fit.GPU, False),  # 22 GiB of weights: the table isn't loaded
+    ],
+)
+def test_a_model_of_experts_keeps_only_experts_in_system_memory(
+    vram: int, ram: int, size: int, expected: str, shared: bool
+) -> None:
+    found = fit.estimate(size, pc(vram, ram), int(35e9), shape=QWEN4)
+    assert (found.fit, found.experts_in_ram) == (expected, shared)
+    assert found.gpu_memory <= fit.gpu_budget(pc(vram, ram))
+
+
+def test_the_same_size_without_experts_is_split_through_its_layers() -> None:
+    dense = replace(QWEN4, expert_params=0, table_params=0)
+    found = fit.estimate(QWEN4_IQ3, pc(8, 16), int(35e9), shape=dense)
+    assert (found.fit, found.experts_in_ram) == (fit.TOO_BIG, False)
+
+
+def test_more_graphics_memory_takes_more_experts() -> None:
+    small = fit.estimate(QWEN4_Q4, pc(8, 32), int(35e9), shape=QWEN4)
+    large = fit.estimate(QWEN4_Q4, pc(16, 32), int(35e9), shape=QWEN4)
+    assert small.ram_memory > large.ram_memory > 0
+    assert small.gpu_share < large.gpu_share < 1
+
+
+def test_layers_chosen_by_hand_split_a_model_of_experts_like_any_other() -> None:
+    # llama.cpp only moves experts by itself when the number of layers is left to it.
+    found = fit.estimate(QWEN4_Q4, pc(8, 32), int(35e9), shape=QWEN4, gpu_layers=10)
+    assert not found.experts_in_ram
+    assert found.gpu_share == pytest.approx(10 / 41, abs=0.001)
+
+
+def test_only_a_big_lookup_table_stays_on_the_disk() -> None:
+    assert fit.table_on_disk(QWEN4_Q4, QWEN4) == pytest.approx(10.73 * fit.GIB, rel=0.01)
+    small = replace(QWEN4, table_params=128 * 1_000_000)
+    assert fit.table_on_disk(QWEN4_Q4, small) == 0
+    assert fit.table_on_disk(QWEN4_Q4, None) == 0
+
+
+def test_experts_are_most_of_such_a_model() -> None:
+    # Measured in the Q4_K_M file: 87.5% of 22.04 GiB.
+    experts = fit.expert_memory(QWEN4_Q4, int(35.9e9), QWEN4)
+    assert experts == pytest.approx(0.875 * 22.04 * fit.GIB, rel=0.03)
+    # Without a parameter count it is a guess from the file's size, and never everything.
+    assert 0 < fit.expert_memory(QWEN4_Q4, None, QWEN4) <= 0.95 * 22.1 * fit.GIB

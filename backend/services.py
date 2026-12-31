@@ -114,6 +114,7 @@ class ModelSettings(BaseModel):
     gpu_layers: Optional[int] = Field(None, ge=0, le=10_000)
     small_cache: Optional[bool] = None  # 8 bits for the conversation cache, not 16
     pictures: Optional[bool] = None  # False leaves out the part that sees them
+    expert_cache: Optional[bool] = None  # Keeps the busiest experts on the graphics card
     temperature: Optional[float] = Field(None, ge=0, le=2)
     thinking: Optional[Literal["off", "brief", "long"]] = None
     max_tokens: Optional[int] = Field(None, ge=16, le=1_048_576)

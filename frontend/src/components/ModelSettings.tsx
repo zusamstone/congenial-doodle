@@ -9,7 +9,7 @@ import { FitBadge } from './FitBadge';
 import { useDialog } from './useDialog';
 
 const UNTOUCHED: ModelChoices = {
-  context: null, gpu_layers: null, small_cache: null, pictures: null, temperature: null,
+  context: null, gpu_layers: null, small_cache: null, pictures: null, expert_cache: null, temperature: null,
   thinking: null,
   max_tokens: null, top_p: null, top_k: null, min_p: null, repeat_penalty: null, seed: null,
   stop: null,
@@ -102,6 +102,7 @@ export function ModelSettings({ id, onClose }: { id: string; onClose: () => void
     (saved?.context !== draft?.context ||
       saved?.gpu_layers !== draft?.gpu_layers ||
       saved?.small_cache !== draft?.small_cache ||
+      saved?.expert_cache !== draft?.expert_cache ||
       saved?.pictures !== draft?.pictures);
 
   const save = async () => {
@@ -241,7 +242,7 @@ export function ModelSettings({ id, onClose }: { id: string; onClose: () => void
           </select>
         </Control>
 
-        <AdvancedSettings choices={choices} defaults={defaults} change={change} />
+        <AdvancedSettings choices={choices} defaults={defaults} hasExperts={settings.has_experts} change={change} />
 
         <section className="rounded-xl border bg-panel p-3 text-sm" aria-live="polite">
           <div className="flex flex-wrap items-center justify-between gap-2">

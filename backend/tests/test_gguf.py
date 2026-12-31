@@ -16,7 +16,9 @@ def header(**facts: Any) -> bytes:
     arch = entries[0][-int.from_bytes(entries[0][32:40], "little") :].decode()
     for key, value in facts.items():
         name = text(f"{arch}.{key.replace('__', '.')}")
-        if isinstance(value, list):
+        if isinstance(value, tuple):
+            body = struct.pack(f"<IIQ{len(value)}I", 9, 4, len(value), *value)
+        elif isinstance(value, list):
             body = struct.pack("<IIQ", 9, 7, len(value)) + bytes(value)
         else:
             body = struct.pack("<II", 4, value)
@@ -95,3 +97,24 @@ def test_skips_oversized_arrays_before_architecture_keys() -> None:
     data = b"GGUF" + struct.pack("<IQQ", 3, 1, len(entries)) + b"".join(entries)
     shape = read_shape(data)
     assert shape is not None and shape.layers == 32
+
+
+def test_counts_the_parameters_in_experts() -> None:
+    # Qwen3 30B A3B: 48 layers of 128 experts, which is 28.99 of its 30.5 billion parameters.
+    facts = {**LLAMA, "block_count": 48, "embedding_length": 2048, "expert_count": 128,
+             "expert_feed_forward_length": 768}
+    shape = read_shape(header(arch="qwen3moe", **facts))
+    assert shape is not None and shape.expert_params == 28_991_029_248
+    plain = read_shape(header(arch="llama", **LLAMA, feed_forward_length=14336))
+    assert plain is not None and (plain.expert_params, plain.table_params) == (0, 0)
+    # ggml-org/stories15M_MOE, built like Mixtral: its experts are as wide as a layer.
+    old = {**LLAMA, "block_count": 6, "embedding_length": 288, "feed_forward_length": 768,
+           "expert_count": 4}
+    shape = read_shape(header(arch="llama", **old))
+    assert shape is not None and shape.expert_params == 15_925_248
+
+
+def test_counts_the_rows_of_a_lookup_table() -> None:
+    facts = {**LLAMA, "embedding_length_per_layer_input": 128, "ple__head_vocab_sizes": (200, 100)}
+    shape = read_shape(header(arch="qwen4exp", **facts))
+    assert shape is not None and shape.table_params == 128 * 300

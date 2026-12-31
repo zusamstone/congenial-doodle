@@ -288,13 +288,13 @@ def test_each_model_keeps_its_own_settings(
     ).json()
     assert small["estimate"]["gpu_memory"] < start["estimate"]["gpu_memory"]
 
-    chosen = {"context": 4096, "gpu_layers": 10, "temperature": 0.2}
+    chosen = {"context": 4096, "gpu_layers": 10, "temperature": 0.2, "expert_cache": True}
     saved = client.put("/api/models/settings", json=chosen, **where).json()["chosen"]
     assert {name: value for name, value in saved.items() if value is not None} == chosen
     listed = {m["id"]: m for m in client.get("/api/models/").json()}
     assert listed[model]["gpu_share"] == round(10 / 32, 3)
     assert client.post("/api/models/load", json={"model": model}).is_success
-    assert engine.loaded_with == (4096, 10, False, True)
+    assert engine.loaded_with == (4096, 10, False, True, True)
     reply(client, new_chat(client), content="Hi")
     assert engine.sampling["temperature"] == 0.2
 
