@@ -269,9 +269,7 @@ class Engine:
             try:
                 self._projector = projector
                 try:
-                    await self._start(
-                        path, context, gpu_layers, small_cache, projector, expert_cache
-                    )
+                    await self._start(path, context, gpu_layers, small_cache, projector)
                 except EngineError:
                     if projector is None:
                         raise
@@ -279,9 +277,7 @@ class Engine:
                     logger.warning("Trying again without {}", projector.name)
                     await self._stop_process()
                     projector = None
-                    await self._start(
-                        path, context, gpu_layers, small_cache, None, expert_cache
-                    )
+                    await self._start(path, context, gpu_layers, small_cache, None)
                 self.sees_pictures = projector is not None
             except EngineError as error:
                 await self._stop()
@@ -304,7 +300,7 @@ class Engine:
 
     async def _start(
         self, path: Path, context: int, gpu_layers: Optional[int], small_cache: bool,
-        projector: Optional[Path], expert_cache: bool = False,
+        projector: Optional[Path],
     ) -> None:
         installed = runtime.installed()
         if installed is None:
@@ -329,7 +325,7 @@ class Engine:
             command += ["--mmproj", str(projector)]
         if small_cache:
             command += ["--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]
-        if expert_cache and await asyncio.to_thread(runtime.has_option, "--moe-cache-fit"):
+        if self.expert_cache and await asyncio.to_thread(runtime.has_option, "--moe-cache-fit"):
             # Keeps the experts that are asked for most on the card, in what it has left.
             command += ["--moe-cache-fit"]
         if gpu_layers is not None:
