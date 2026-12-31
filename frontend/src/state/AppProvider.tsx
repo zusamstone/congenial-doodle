@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import type { AttachedFile, Chat, ChatSummary, Download, EngineState, Hardware, LocalModel, Message } from '@/types';
+import type { AttachedFile, Chat, ChatSummary, Download, EngineState, Hardware, LocalModel, Message, Workspace } from '@/types';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { rememberModel } from '@/utils/recentModels';
 import { ApiError, api, errorText, streamReply, streamShortening } from '@/utils/api';
@@ -18,6 +18,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [offline, setOffline] = useState(false);
   const [messages, setMessages] = useState<Record<number, Message[]>>({});
   const [summaries, setSummaries] = useState<Record<number, ChatSummary[]>>({});
+  const [workspaces, setWorkspaces] = useState<Record<number, Workspace>>({});
   const [live, setLive] = useState<LiveReply | null>(null);
   const [unsent, setUnsent] = useState<Unsent | null>(null);
   const [warning, setWarning] = useState<{ text: string; answer: (load: boolean) => void } | null>(null);
@@ -159,7 +160,38 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  const refreshWorkspace = useCallback(async (id: number) => {
+    const workspace = await api.get<Workspace>(`/workspaces/${id}`);
+    setWorkspaces((all) => ({ ...all, [id]: workspace }));
+  }, []);
+
+  const chooseWorkspace = useCallback<AppState['chooseWorkspace']>(
+    async (id, path) => {
+      const workspace = await api.put<Workspace>(`/workspaces/${id}`, { path });
+      setWorkspaces((all) => ({ ...all, [id]: workspace }));
+      await refreshChats();
+    },
+    [refreshChats],
+  );
+
+  const decideChange = useCallback<AppState['decideChange']>(
+    async (chatId, id, action) => {
+      try {
+        const workspace = await api.post<Workspace>(
+          `/workspaces/${chatId}/changes/${id}/${action}`,
+        );
+        setWorkspaces((all) => ({ ...all, [chatId]: workspace }));
+      } catch (error) {
+        // The comparison may be with a newer file now.
+        await refreshWorkspace(chatId).catch(() => undefined);
+        throw error;
+      }
+    },
+    [refreshWorkspace],
+  );
+
   const openChat = useCallback(async (id: number) => {
+    refreshWorkspace(id).catch(() => undefined);
     const [loaded, shortened] = await Promise.all([
       api.get<Message[]>(`/chat/${id}/messages`),
       api.get<ChatSummary[]>(`/chat/${id}/summaries`),
@@ -168,7 +200,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (writing.current === id) return;
     setMessages((all) => ({ ...all, [id]: loaded }));
     setSummaries((all) => ({ ...all, [id]: shortened }));
-  }, []);
+  }, [refreshWorkspace]);
 
   const createChat = useCallback(async () => {
     const chat = await api.post<Chat>('/chat/');
@@ -236,7 +268,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   );
 
   /** Load what a chat needs, and say which model that is. */
-  const ensureModel = useCallback(async (chatId: number, wanted?: string) => {
+  const ensureModel = useCallback(async (chatId: number | null, wanted?: string) => {
     const own = chats.find((chat) => chat.id === chatId)?.model;
     // A message can be sent while the person's choice is still loading.
     const { current } = loadingNow;
@@ -366,6 +398,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
           } else if (event.type === 'shortened') {
             addSummary(chatId, event.summary);
             setLive((state) => state && { ...state, shortening: null });
+          } else if (event.type === 'step') {
+            setLive((state) => state && {
+              ...state, shortening: null, steps: [...(state.steps ?? []), event.step],
+            });
           } else if (event.type === 'done') {
             if (event.message) append(event.message);
             else reload = true;
@@ -386,6 +422,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         if (content && replaceFrom === undefined && !arrived) {
           setUnsent({ chatId, text: content, files: files ?? [] });
         }
+        await refreshWorkspace(chatId).catch(() => undefined);
         if (reload) await openChat(chatId).catch(() => undefined);
         if (controller.signal.aborted || error) {
           // The backend keeps what was written. Give it a moment to save that.
@@ -396,7 +433,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       }
       return arrived;
     },
-    [addSummary, ensureModel, messages, openChat, refreshChats],
+    [addSummary, ensureModel, messages, openChat, refreshChats, refreshWorkspace],
   );
   const reply = useCallback<AppState['reply']>(
     (chatId, content, replaceFrom, files) => write(chatId, content, replaceFrom, files),
@@ -417,18 +454,20 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const value = useMemo<AppState>(
     () => ({
-      chats, models, hardware, engine, downloads, offline, messages, summaries, live, unsent,
+      chats, models, hardware, engine, downloads, offline, messages, summaries, workspaces, live, unsent,
       refreshChats, refreshModels, refreshHardware, refreshDownloads, loadModel, unloadModel, installEngine,
       modelOf, chooseModel, stopOtherUse,
       openChat, createChat, updateChat, deleteChat, reply, retryWith, continueReply,
-      editReply, chooseVersion, copyChat, shorten, updateSummary, stop,
+      editReply, chooseVersion, copyChat, shorten, updateSummary,
+      chooseWorkspace, decideChange, ensureModel, stop,
     }),
     [
-      chats, models, hardware, engine, downloads, offline, messages, summaries, live, unsent,
+      chats, models, hardware, engine, downloads, offline, messages, summaries, workspaces, live, unsent,
       refreshChats, refreshModels, refreshHardware, refreshDownloads, loadModel, unloadModel, installEngine,
       modelOf, chooseModel, stopOtherUse,
       openChat, createChat, updateChat, deleteChat, reply, retryWith, continueReply,
-      editReply, chooseVersion, copyChat, shorten, updateSummary, stop,
+      editReply, chooseVersion, copyChat, shorten, updateSummary,
+      chooseWorkspace, decideChange, ensureModel, stop,
     ],
   );
   return (

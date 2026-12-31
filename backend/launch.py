@@ -27,6 +27,7 @@ import httpx
 import uvicorn
 from loguru import logger
 
+from utils import folder_dialog
 from utils.portable_paths import get_data_dir, get_interface_dir, get_logs_dir
 
 NAME = "Congenial Doodle"
@@ -242,6 +243,12 @@ def run_in_window(webview: Any, backend: Backend) -> None:
     )
     # The automated test reads this line.
     window.events.loaded += lambda: window_log.warning("Showing %s", window.get_current_url())
+
+    def ask_for_folder() -> Optional[str]:
+        chosen = window.create_file_dialog(webview.FileDialog.FOLDER)
+        return str(chosen[0]) if chosen else None
+
+    folder_dialog.ask = ask_for_folder
 
     def open_app() -> None:
         if backend.wait_until_ready():

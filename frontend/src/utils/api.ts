@@ -88,7 +88,9 @@ export function addModelFile(
 }
 
 /** Split a stream of bytes into one parsed event per line. */
-export async function* readEvents(body: ReadableStream<Uint8Array>): AsyncGenerator<ReplyEvent> {
+export async function* readEvents<Event = ReplyEvent>(
+  body: ReadableStream<Uint8Array>,
+): AsyncGenerator<Event> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
@@ -97,7 +99,7 @@ export async function* readEvents(body: ReadableStream<Uint8Array>): AsyncGenera
     buffer += done ? decoder.decode() : decoder.decode(value, { stream: true });
     const lines = buffer.split('\n');
     buffer = lines.pop() ?? '';
-    for (const line of lines) if (line) yield JSON.parse(line) as ReplyEvent;
+    for (const line of lines) if (line) yield JSON.parse(line) as Event;
     if (done) return;
   }
 }
@@ -124,6 +126,17 @@ export async function* streamShortening(
 ): AsyncGenerator<ReplyEvent> {
   const response = await send('POST', `/chat/${chatId}/compact`, { model }, signal);
   if (response.body) yield* readEvents(response.body);
+}
+
+export type CheckEvent =
+  | { type: 'task'; name: string; passed: boolean; of: number }
+  | { type: 'done' }
+  | { type: 'error'; error: string };
+
+/** Try a model on a few tasks with files. */
+export async function* streamCheck(model: string, signal: AbortSignal): AsyncGenerator<CheckEvent> {
+  const response = await send('POST', '/workspaces/check', { model }, signal);
+  if (response.body) yield* readEvents<CheckEvent>(response.body);
 }
 
 /** Model ids and repository names contain slashes, which must stay slashes. */

@@ -27,9 +27,9 @@ export const ABILITIES: AbilityInfo[] = [
     about: 'Works through a question before it answers. That is slower, but better for hard questions.',
   },
   {
-    value: 'tools', label: 'Uses tools', short: 'Tools', icon: Wrench, works: false, searchable: true,
+    value: 'tools', label: 'Uses tools', short: 'Tools', icon: Wrench, works: true, searchable: true,
     about:
-      "Trained to use tools, such as a web search. Chats here don't have tools yet, but other apps that use your models can give it some.",
+      'Trained to use tools. In a chat with a workspace, it can read your files and propose changes. Other apps that use your models can give it other tools.',
   },
   {
     value: 'sound', label: 'Hears sound', short: 'Sound', icon: AudioLines, works: false, searchable: false,

@@ -18,7 +18,17 @@ from sqlalchemy.exc import OperationalError
 from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from api.routes import chat, files, folders, hub, models, other_apps, system, system_prompts
+from api.routes import (
+    chat,
+    files,
+    folders,
+    hub,
+    models,
+    other_apps,
+    system,
+    system_prompts,
+    workspaces,
+)
 from database.db import close_db, init_db, why_not_saved
 from engine.server import stop_leftover_server
 from services import services
@@ -127,6 +137,7 @@ async def health() -> dict[str, str]:
 
 
 app.include_router(chat.router, prefix="/api/chat", tags=["chat"])
+app.include_router(workspaces.router, prefix="/api/workspaces", tags=["workspaces"])
 app.include_router(models.router, prefix="/api/models", tags=["models"])
 app.include_router(hub.router, prefix="/api/hub", tags=["hub"])
 app.include_router(files.router, prefix="/api/files", tags=["files"])

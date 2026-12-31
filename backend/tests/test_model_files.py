@@ -161,6 +161,19 @@ def test_puts_messages_in_turns() -> None:
     assert messages[1] == said("user", "One"), "The messages themselves were changed"
 
 
+def test_keeps_every_use_of_a_tool_apart() -> None:
+    """A model can use two tools at once, and each result belongs to one of them."""
+    calls = [{"id": name, "type": "function", "function": {}} for name in ("a", "b")]
+    messages = [
+        said("user", "Read both"),
+        said("assistant", "", tool_calls=calls),
+        said("tool", "one", tool_call_id="a"),
+        said("tool", "two", tool_call_id="b"),
+        said("assistant", "Done."),
+    ]
+    assert in_turns(messages) == messages
+
+
 def test_a_question_without_an_answer_does_not_block_the_chat(
     client: TestClient, engine: FakeEngine, monkeypatch: pytest.MonkeyPatch  # noqa: F811
 ) -> None:

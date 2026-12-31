@@ -4,6 +4,7 @@ import type { Message } from '@/types';
 import { modelName } from '@/utils/format';
 import { Markdown } from './Markdown';
 import { RetryWith } from './RetryWith';
+import { Steps } from './Steps';
 
 export function Thinking({ text, active }: { text: string; active: boolean }) {
   return (
@@ -130,7 +131,15 @@ export function MessageView({ message, chatId, busy, onEdit, onRegenerate, onRet
   return (
     <div className="group">
       {message.thinking_content && <Thinking text={message.thinking_content} active={false} />}
+      {message.extra?.steps && <Steps steps={message.extra.steps} />}
       <Markdown>{message.content}</Markdown>
+      {message.extra?.stopped && (
+        <p className="mt-1 text-sm text-warn">
+          {message.extra.stopped === 'stuck'
+            ? 'The model repeated the same step, so the app stopped it. Try to ask in smaller parts, or use a larger model.'
+            : 'The model took too many steps, so the app stopped it. Write "Go on" to let it continue.'}
+        </p>
+      )}
       <div className="mt-2 -ml-2 flex items-center">
         {versions > 1 && (
           <span className="mr-1 flex items-center text-xs text-muted">

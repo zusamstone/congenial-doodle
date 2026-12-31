@@ -107,14 +107,15 @@ it('recommends sizes, hides models that are too big, and sorts', async () => {
 it('says which abilities of a model work in chats here', async () => {
   RESPONSES['/api/hub/models/acme/split'] = {
     ...HUB_MODEL, id: 'acme/split', name: 'split', fit: 'gpu', gpu_share: 1, license: null,
-    url: 'https://huggingface.co/acme/split', variants: [], abilities: ['pictures', 'tools'],
+    url: 'https://huggingface.co/acme/split', variants: [], abilities: ['pictures', 'tools', 'sound'],
   };
   window.history.pushState({}, '', '/discover?model=acme%2Fsplit');
   render(<App />);
   const list = (await screen.findByRole('heading', { name: 'What it can do' })).parentElement!;
-  const [pictures, tools] = within(list).getAllByRole('listitem');
+  const [pictures, tools, sound] = within(list).getAllByRole('listitem');
   expect(pictures.textContent).not.toContain('Not in chats here yet');
-  expect(tools.textContent).toContain('Not in chats here yet');
+  expect(tools.textContent).not.toContain('Not in chats here yet');
+  expect(sound.textContent).toContain('Not in chats here yet');
 });
 
 it('asks before loading a model that does not fit', async () => {
@@ -564,6 +565,56 @@ it('shows where each model is on the disk', async () => {
   await userEvent.keyboard('{Control>}m{/Control}');
   expect(await screen.findByText(/in D:\\more/)).toBeTruthy();
   RESPONSES['/api/models/'] = [];
+});
+
+const CHANGE = {
+  id: 3, path: 'accounts.txt', new: false, kept: false, added: 1, removed: 2, cut: false, loses_most: true,
+  lines: [
+    { kind: 'removed', text: 'rent 700' }, { kind: 'removed', text: 'savings 1200' },
+    { kind: 'added', text: 'archived' },
+  ],
+};
+
+it('shows what a model wants to change, and writes it only when asked to', async () => {
+  const chat = { id: 9, title: 'House', created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z' };
+  RESPONSES['/api/chat/'] = [chat];
+  RESPONSES['/api/chat/9/messages'] = [
+    { id: 1, role: 'user', content: 'Tidy up', extra: null, created_at: chat.created_at },
+    {
+      id: 2, role: 'assistant', content: 'I tidied up.', created_at: chat.created_at,
+      extra: { steps: [{ tool: 'read_file', path: 'accounts.txt', ok: true }, { tool: 'write_file', path: 'accounts.txt', ok: true }] },
+    },
+  ];
+  RESPONSES['/api/chat/9/summaries'] = [];
+  RESPONSES['/api/workspaces/9'] = { path: 'C:\\Users\\Alec\\House', waiting: [CHANGE], kept: [] };
+  RESPONSES['/api/workspaces/9/changes/3/keep'] = {
+    path: 'C:\\Users\\Alec\\House', waiting: [], kept: [{ ...CHANGE, kept: true }],
+  };
+  window.history.pushState({}, '', '/chat/9');
+  render(<App />);
+  const review = await screen.findByRole('region', { name: 'Changes to your files' });
+  expect(review.textContent).toContain('1 file would change');
+  expect(review.textContent).toContain('This removes most of what is in the file.');
+  expect(within(review).getByText('savings 1200')).toBeTruthy();
+  expect(await screen.findByText('Worked in your files, 2 steps')).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Workspace: House' })).toBeTruthy();
+  expect(requests.some((url) => url.includes('/changes/'))).toBe(false);
+
+  await userEvent.click(within(review).getByRole('button', { name: 'Keep accounts.txt' }));
+  expect(await screen.findByText('You kept 1 change')).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Undo accounts.txt' })).toBeTruthy();
+  RESPONSES['/api/chat/'] = [];
+});
+
+it('chooses a workspace for a new chat', async () => {
+  RESPONSES['/api/workspaces/choosing'] = { dialog: false };
+  RESPONSES['/api/workspaces/allowed'] = { path: 'D:\\Garden' };
+  window.history.pushState({}, '', '/');
+  render(<App />);
+  await userEvent.click(screen.getByRole('button', { name: 'Choose a workspace' }));
+  await userEvent.type(screen.getByRole('textbox', { name: 'Folder' }), 'D:/Garden');
+  await userEvent.click(screen.getByRole('button', { name: 'Use this folder' }));
+  expect(await screen.findByRole('button', { name: 'Workspace: Garden' })).toBeTruthy();
 });
 
 it('loads the model of a chat again when another app replaced it', async () => {
