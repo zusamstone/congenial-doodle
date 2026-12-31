@@ -105,16 +105,16 @@ def list_models(
         split = _PART.search(path.name)
         if _NOT_A_MODEL.search(path.name) or (split and split.group(1) != "00001"):
             continue
-        # Such as a model for searching or for making pictures, whatever its name is. A
-        # file that doesn't say stays, and loading it tells.
-        if gguf.purpose_of_file(path) not in (gguf.CHAT, None):
-            continue
         if leave_out and path.is_relative_to(leave_out):
             continue
         try:
             size = size_of(path, True, root)
         except OSError:
             continue  # A part is missing, so the model can't load
+        # Such as a model for searching or for making pictures, whatever its name is. A
+        # file that doesn't say stays, and loading it tells.
+        if gguf.purpose_of_file(path) not in (gguf.CHAT, None):
+            continue
         model_id = prefix + path.relative_to(root).as_posix()
         own_context, gpu_layers, small, pictures = (chosen or {}).get(
             model_id, (None, None, False, True)
