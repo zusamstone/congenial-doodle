@@ -6,6 +6,8 @@ import { useApp } from '@/state/app';
 import type { Chat, ModelSettingsInfo, ReplyStyle } from '@/types';
 import { api, errorText } from '@/utils/api';
 import { modelName } from '@/utils/format';
+import { CREATIVITY, WordChoice, type WordChoices } from './WordChoice';
+import { Slider, SwitchRow } from './SettingControls';
 import { useDialog } from './useDialog';
 
 interface SavedInstructions {
@@ -16,8 +18,9 @@ interface SavedInstructions {
 }
 
 const USUAL: ReplyStyle = { temperature: null, thinking: null, max_tokens: null };
+const PARTS = ['temperature', 'thinking', 'max_tokens', 'top_k', 'top_p', 'min_p', 'repeat_penalty'] as const;
 const sameStyle = (a: ReplyStyle, b: ReplyStyle) =>
-  a.temperature === b.temperature && a.thinking === b.thinking && a.max_tokens === b.max_tokens;
+  PARTS.every((name) => (a[name] ?? null) === (b[name] ?? null));
 
 /** Choose saved instructions, save these for other chats, or delete saved ones. */
 function Saved({ text, style, onChoose, onError }: {
@@ -120,12 +123,12 @@ function Saved({ text, style, onChoose, onError }: {
   );
 }
 
-/** How replies are written in one chat. `model` writes the next reply, and the creativity is for it. */
+/** How replies are written in one chat. `model` writes the next reply, and how it picks words is for it. */
 function Style({ style, model, own, change }: {
   style: ReplyStyle;
   model: string | null;
-  /** The creativity that the model uses when this chat chooses none. */
-  own: number;
+  /** What the model uses where this chat chooses nothing. */
+  own: WordChoices & { temperature: number };
   change: (style: ReplyStyle) => void;
 }) {
   const field = (title: string, value: string, choices: [string, string][], set: (value: string) => void) => (
@@ -144,34 +147,23 @@ function Style({ style, model, own, change }: {
     </label>
   );
   const number = (value: string) => (value ? Number(value) : null);
+  const [advanced, setAdvanced] = useState(false);
+  const changed = PARTS.slice(3).filter((name) => (style[name] ?? null) !== null).length;
   return (
     <div className="mt-3 flex flex-wrap gap-3">
-      <div className="w-full space-y-1 text-sm">
-        <div className="flex items-baseline justify-between gap-3">
-          <span className="font-medium">Creativity</span>
-          <span className="text-muted">
-            {style.temperature === null ? `${own}, the model's own` : `${style.temperature}, for this chat`}
-          </span>
-        </div>
-        <input
-          type="range"
-          className="w-full accent-accent"
-          aria-label="Creativity"
+      <div className="w-full">
+        <Slider
+          title="Creativity"
+          value={style.temperature ?? own.temperature}
+          shown={style.temperature === null ? `${own.temperature}, the model's own` : `${style.temperature}, for this chat`}
           min={0}
           max={1.5}
           step={0.1}
-          value={style.temperature ?? own}
-          onChange={(event) => change({ ...style, temperature: Number(event.target.value) })}
+          yours={style.temperature !== null}
+          info={CREATIVITY}
+          undo={`Use the model's own (${own.temperature})`}
+          onChange={(temperature) => change({ ...style, temperature })}
         />
-        {style.temperature !== null && (
-          <button
-            type="button"
-            className="text-xs text-accent hover:underline"
-            onClick={() => change({ ...style, temperature: null })}
-          >
-            Use the model's own ({own})
-          </button>
-        )}
       </div>
       {field('Thinking', style.thinking ?? '', [
         ['', 'As usual'], ['off', 'Off'], ['brief', 'Brief'], ['long', 'Longer'],
@@ -179,10 +171,27 @@ function Style({ style, model, own, change }: {
       {field('Longest reply', `${style.max_tokens ?? ''}`, [
         ['', 'As usual'], ['300', 'A paragraph or two'], ['1000', 'About a page'], ['4000', 'Several pages'],
       ], (value) => change({ ...style, max_tokens: number(value) }))}
+      <div className="w-full space-y-3">
+        <SwitchRow
+          title="Advanced settings"
+          info="Finer settings for how the model picks its words. Most people never need them."
+          checked={advanced}
+          onChange={setAdvanced}
+        />
+        {!advanced && changed > 0 && <p className="text-xs text-muted">This chat has {changed} of its own.</p>}
+        {advanced && (
+          <WordChoice
+            chosen={style}
+            usual={own}
+            undo={(_, usual) => `Use the model's own (${usual})`}
+            change={(changes) => change({ ...style, ...changes })}
+          />
+        )}
+      </div>
       <p className="w-full text-xs text-muted">
         A reply stops at its longest length, also in the middle of a sentence. Thinking counts too.
         {model &&
-          ` Creativity is remembered for this chat and for ${modelName(model)}. Another model in this chat keeps its own.`}
+          ` Creativity and the advanced settings are remembered for this chat and for ${modelName(model)}. Another model in this chat keeps its own.`}
       </p>
     </div>
   );
@@ -206,12 +215,20 @@ function Instructions({ chat, onClose }: { chat?: Chat; onClose: () => void }) {
       .catch((caught) => setError(errorText(caught)));
   }, [id, forModel]);
   // Where the slider stands until this chat gets a creativity of its own.
-  const [own, setOwn] = useState(0.7);
+  const [own, setOwn] = useState<WordChoices & { temperature: number }>({ temperature: 0.7 });
   useEffect(() => {
     if (!forModel) return;
     api
       .get<ModelSettingsInfo>(`/models/settings${forModel}`)
-      .then((found) => setOwn(found.chosen?.temperature ?? found.defaults.temperature))
+      .then(({ chosen, defaults }) =>
+        setOwn({
+          temperature: chosen?.temperature ?? defaults.temperature,
+          top_k: chosen?.top_k ?? defaults.top_k,
+          top_p: chosen?.top_p ?? defaults.top_p,
+          min_p: chosen?.min_p ?? defaults.min_p,
+          repeat_penalty: chosen?.repeat_penalty ?? defaults.repeat_penalty,
+        }),
+      )
       .catch(() => undefined);
   }, [forModel]);
   const dialog = useDialog();
@@ -235,7 +252,7 @@ function Instructions({ chat, onClose }: { chat?: Chat; onClose: () => void }) {
       ref={dialog}
       onCancel={onClose}
       aria-labelledby="instructions-title"
-      className="m-auto w-full max-w-lg rounded-2xl border bg-raised p-5 text-text shadow-xl backdrop:bg-black/50"
+      className="m-auto max-h-[90dvh] w-full max-w-lg overflow-y-auto rounded-2xl border bg-raised p-5 text-text shadow-xl backdrop:bg-black/50"
     >
       <h2 id="instructions-title" className="font-semibold">
         Instructions for this chat

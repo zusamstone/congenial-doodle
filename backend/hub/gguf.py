@@ -54,6 +54,8 @@ class Shape:
     expert_params: int = 0
     # Parameters of a lookup table that the engine reads from the disk as it goes.
     table_params: int = 0
+    # Layers that guess the next words, for the engine to check. Few models have them.
+    guess_layers: int = 0
 
     def cache_size(self, context: int) -> int:
         """Bytes the conversation cache takes at a context length."""
@@ -303,6 +305,7 @@ def read_shape(data: bytes) -> Optional[Shape]:
     return Shape(
         expert_params=_expert_params(get, layers),
         table_params=_table_params(get),
+        guess_layers=_whole(get("nextn_predict_layers")),
         layers=layers,
         trained_context=trained if isinstance(trained, int) and trained > 0 else None,
         full_cells=sum(c for c, w in zip(cells, windowed, strict=False) if not w),

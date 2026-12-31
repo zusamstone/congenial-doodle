@@ -11,6 +11,7 @@ those of a folder that the person added have a prefix made from that folder's pa
 import hashlib
 import os
 import re
+from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -26,6 +27,18 @@ _PROJECTOR = re.compile("mmproj", re.IGNORECASE)
 _NOT_A_MODEL = re.compile(r"mmproj|imatrix|^mtp-|-draft|embed", re.IGNORECASE)
 # A colon can't be in the name of a file on Windows, so no path looks like this.
 _PREFIX = re.compile(rf"{lm_studio.PREFIX}|folder-[0-9a-f]{{8}}:/")
+
+
+@dataclass(frozen=True)
+class HowToRun:
+    """What the person chose about how a model runs. The rest is decided for them."""
+
+    context: Optional[int] = None
+    gpu_layers: Optional[int] = None
+    small_cache: bool = False
+    pictures: bool = True
+    gpu_free: Optional[int] = None  # GB to leave free on the graphics card
+    guess_ahead: bool = False
 
 
 def prefix_for(folder: Path) -> str:
@@ -61,33 +74,72 @@ def estimate(
     size: int,
     hardware: HardwareInfo,
     context: int,
-    gpu_layers: Optional[int] = None,
+    how: HowToRun = HowToRun(),  # noqa: B008  It can't be changed
     shape: Optional[gguf.Shape] = None,
-    small_cache: bool = False,
+    root: Optional[Path] = None,
 ) -> fit.Estimate:
-    """Say how a downloaded model would run on this PC."""
+    """
+    Say how a downloaded model would run on this PC. `context` counts, not the one in `how`,
+    which may be empty.
+    """
     params = fit.params_from_name(path.stem)
     shape = shape or gguf.shape_of_file(path)
-    return fit.estimate(size, hardware, params, context, shape, gpu_layers, small_cache)
+    helper = None
+    if how.guess_ahead:
+        if shape and shape.guess_layers:
+            helper = 0
+        elif file := guess_helper(path, root):
+            helper = file.stat().st_size
+    # The engine only leaves room when it decides about the layers itself.
+    chose_room = how.gpu_free is not None and how.gpu_layers is None
+    return fit.estimate(
+        size, hardware, params, context, shape, how.gpu_layers, how.small_cache,
+        reserve=(how.gpu_free or 0) * fit.GIB if chose_room else fit.GPU_RESERVE,
+        helper=helper,
+    )
+
+
+def _folders(path: Path, root: Optional[Path] = None) -> List[Path]:
+    """Where the files that belong to a model can be: beside it, or one folder up."""
+    if root is None:
+        return [path.parent, path.parent.parent]
+    base = root.resolve()
+    parent = path.resolve().parent
+    up = parent.parent
+    folders: List[Path] = []
+    if parent.is_relative_to(base):
+        folders.append(parent)
+    if up.is_relative_to(base) and up not in (base, base / "added"):
+        folders.append(up)
+    return folders
 
 
 def _helpers(path: Path, root: Optional[Path] = None) -> List[Path]:
     """The files beside a model that let it see or hear, whichever model they are for."""
-    if root is None:
-        folders = (path.parent, path.parent.parent)
-    else:
-        base = root.resolve()
-        parent = path.resolve().parent
-        up = parent.parent
-        candidates: List[Path] = []
-        if parent.is_relative_to(base):
-            candidates.append(parent)
-        if up.is_relative_to(base) and up not in (base, base / "added"):
-            candidates.append(up)
-        folders = tuple(candidates)
     return [
-        file for folder in folders for file in sorted(folder.glob("*.gguf"))
+        file for folder in _folders(path, root) for file in sorted(folder.glob("*.gguf"))
         if _PROJECTOR.search(file.name)
+    ]
+
+
+def guess_helper(path: Path, root: Optional[Path] = None) -> Optional[Path]:
+    """
+    The file that guesses ahead for a model, if there is one. It is where a projector would
+    be, or in a folder "MTP" there. It must have the model's name, because the wrong one
+    stops the engine.
+    """
+    for folder in _folders(path, root):
+        for file in _guess_files(folder):
+            if fit.helps(file.name, path.name):
+                return file
+    return None
+
+
+def _guess_files(folder: Path) -> List[Path]:
+    inner = [one for one in folder.iterdir() if one.name.lower() == "mtp" and one.is_dir()]
+    return [
+        file for place in (folder, *inner) for file in sorted(place.glob("*.gguf"))
+        if file.name.lower().startswith("mtp-")
     ]
 
 
@@ -114,14 +166,13 @@ def list_models(
     root: Path,
     hardware: HardwareInfo,
     context: int = fit.DEFAULT_CONTEXT,
-    chosen: Optional[Dict[str, Tuple[Optional[int], Optional[int], bool, bool]]] = None,
+    chosen: Optional[Dict[str, HowToRun]] = None,
     prefix: str = "",
     leave_out: Sequence[Path] = (),
 ) -> List[Dict[str, Any]]:
     """
-    List every complete model in a folder. `chosen` has the context length, the graphics
-    card layers, the cache and the use of pictures that the person set for a model. The ids
-    start with `prefix`, and anything in the folders `leave_out` is skipped.
+    List every complete model in a folder. `chosen` has what the person set for a
+    model. The ids start with `prefix`, and anything in the folders `leave_out` is skipped.
     """
     models = []
     for path in sorted(root.rglob("*.gguf")) if root.is_dir() else []:
@@ -139,13 +190,9 @@ def list_models(
         if gguf.purpose_of_file(path) not in (gguf.CHAT, None):
             continue
         model_id = prefix + path.relative_to(root).as_posix()
-        own_context, gpu_layers, small, pictures = (chosen or {}).get(
-            model_id, (None, None, False, True)
-        )
-        needed = size if pictures else size_of(path, False, root)
-        found = estimate(
-            path, needed, hardware, own_context or context, gpu_layers, small_cache=small
-        )
+        how = (chosen or {}).get(model_id, HowToRun())
+        needed = size if how.pictures else size_of(path, False, root)
+        found = estimate(path, needed, hardware, how.context or context, how, root=root)
         models.append(
             {
                 "id": model_id,
@@ -193,6 +240,7 @@ def delete_incomplete(root: Path, path: Path) -> None:
         for part in parts:
             part.unlink(missing_ok=True)
     _delete_unused_helpers(root, _helpers(path, root))
+    _delete_unused_guessers(root, _folders(path, root))
     _remove_empty(root, path.parent)
 
 
@@ -206,6 +254,18 @@ def _delete_unused_helpers(root: Path, helpers: List[Path]) -> None:
                 _remove_empty(root, helper.parent)
 
 
+def _delete_unused_guessers(root: Path, folders: List[Path]) -> None:
+    """What guesses ahead for a model is no use once the last model it is for is gone."""
+    for folder in folders:
+        if not folder.is_dir():
+            continue
+        models = [f for f in folder.rglob("*.gguf") if not _NOT_A_MODEL.search(f.name)]
+        for helper in _guess_files(folder):
+            if not any(fit.helps(helper.name, model.name) for model in models):
+                helper.unlink(missing_ok=True)
+                _remove_empty(root, helper.parent)
+
+
 def _remove_empty(root: Path, start: Path) -> None:
     for folder in (start, *start.parents):
         if folder == root.resolve() or not folder.is_dir() or any(folder.iterdir()):
@@ -215,8 +275,9 @@ def _remove_empty(root: Path, start: Path) -> None:
 
 def delete(root: Path, path: Path) -> None:
     """Delete a model's files, and the folders that leaves empty."""
-    helpers = _helpers(path, root)
+    helpers, folders = _helpers(path, root), _folders(path, root)
     for part in _parts(path):
         part.unlink(missing_ok=True)
     _delete_unused_helpers(root, helpers)
+    _delete_unused_guessers(root, folders)
     _remove_empty(root, path.parent)

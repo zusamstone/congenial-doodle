@@ -9,7 +9,7 @@ import library
 from engine.runtime import EngineError
 from engine.server import in_turns
 from hub import fit
-from tests.test_api import FakeEngine, client, engine, new_chat, reply  # noqa: F401
+from tests.test_api import FakeEngine, chosen_in, client, engine, new_chat, reply  # noqa: F401
 from tests.test_gguf import CHAT, fact, file_of
 from utils.hardware_detection import HardwareInfo
 from utils.portable_paths import get_models_dir
@@ -203,7 +203,7 @@ def test_a_chat_remembers_its_own_creativity_for_each_model(
     for chat, chosen in ((first, 0.9), (second, 0.6)):
         style = {"temperature": chosen, "thinking": None, "max_tokens": None}
         saved = client.put(f"/api/chat/{chat}/style", params={"model": gemma}, json=style)
-        assert saved.json() == style
+        assert chosen_in(saved.json()) == {"temperature": chosen}
     for chat, chosen in ((first, 0.9), (second, 0.6)):
         reply(client, chat, content="Hi")
         assert engine.sampling["temperature"] == chosen
@@ -214,16 +214,15 @@ def test_a_chat_remembers_its_own_creativity_for_each_model(
     assert client.post("/api/models/load", json={"model": other}).is_success
     reply(client, first, content="Hi")
     assert engine.sampling["temperature"] == 0.7
-    assert client.get(f"/api/chat/{first}/style", params={"model": other}).json() == {
-        "temperature": None, "thinking": None, "max_tokens": None,
-    }
+    shown = client.get(f"/api/chat/{first}/style", params={"model": other}).json()
+    assert chosen_in(shown) == {}
     # And gets its own in this chat, beside the first model's.
     style = {"temperature": 0.3, "thinking": "off", "max_tokens": None}
     client.put(f"/api/chat/{first}/style", params={"model": other}, json=style)
     reply(client, first, content="Hi")
     assert engine.sampling["temperature"] == 0.3
     shown = client.get(f"/api/chat/{first}/style", params={"model": gemma}).json()
-    assert shown == {"temperature": 0.9, "thinking": "off", "max_tokens": None}
+    assert chosen_in(shown) == {"temperature": 0.9, "thinking": "off"}
 
     # Back to what the maker recommends, which the engine reads from the file.
     client.put(f"/api/chat/{first}/style", params={"model": gemma},
@@ -240,10 +239,13 @@ def test_a_style_for_any_model_still_works(
     model = model_file("any", *CHAT, TEMPLATE)
     chat = new_chat(client)
     style = {"temperature": 0.2, "thinking": None, "max_tokens": 300}
-    assert client.put(f"/api/chat/{chat}/style", json=style).json() == style
+    wanted = chosen_in(style)
+    assert chosen_in(client.put(f"/api/chat/{chat}/style", json=style).json()) == wanted
     assert client.post("/api/models/load", json={"model": model}).is_success
-    assert client.get(f"/api/chat/{chat}/style", params={"model": model}).json() == style
+    shown = client.get(f"/api/chat/{chat}/style", params={"model": model}).json()
+    assert chosen_in(shown) == wanted
     reply(client, chat, content="Hi")
     assert engine.sampling["temperature"] == 0.2 and engine.sampling["max_tokens"] == 300
     copy = client.post(f"/api/chat/{chat}/copy", json={}).json()["id"]
-    assert client.get(f"/api/chat/{copy}/style", params={"model": model}).json() == style
+    copied = client.get(f"/api/chat/{copy}/style", params={"model": model}).json()
+    assert chosen_in(copied) == wanted

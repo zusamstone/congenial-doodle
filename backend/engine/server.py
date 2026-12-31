@@ -23,7 +23,10 @@ from utils.portable_paths import get_engine_dir, get_logs_dir
 
 LOAD_TIMEOUT = 600
 _MIB = 1024 * 1024
-_BUFFER = re.compile(r"\s(\S+)\s+(?:model|KV|RS|compute|output) buffer size\s*=\s*([\d.]+) MiB")
+_BUFFER = re.compile(
+    r"(\S*)\s+(\S+)\s+(model|KV|RS|compute|output) buffer size\s*=\s*([\d.]+) MiB"
+)
+_LOADS = "loading model tensors"
 _LAYERS = re.compile(r"offloaded (\d+)/(\d+) layers to GPU")
 
 
@@ -63,16 +66,28 @@ def _free_port() -> int:
         return probe.getsockname()[1]
 
 
-def measured_memory(log: str) -> Dict[str, int]:
-    """Add up the memory that llama.cpp reports it took, by where it is."""
-    # It also tries out smaller loads first. Only the last one is real.
-    log = log[log.rfind("loading model tensors") :]
+def measured_memory(log: str, models: int = 1) -> Dict[str, int]:
+    """
+    Add up the memory that llama.cpp reports it took, by where it is. `models` is how many
+    it loaded: a model, and maybe the helper that guesses ahead for it.
+    """
+    # It also tries out smaller loads first. Only the last ones are real.
+    loads = log.split(_LOADS)[-models:]
     memory = {"gpu": 0, "ram": 0, "gpu_layers": 0, "layers": 0}
-    for device, size in _BUFFER.findall(log):
-        place = "ram" if device.startswith("CPU") or device.endswith("_Host") else "gpu"
-        memory[place] += int(float(size) * _MIB)
+    for load in loads:
+        working: Dict[Tuple[str, str], str] = {}
+        found = []
+        for source, device, kind, size in _BUFFER.findall(load):
+            if kind == "compute":  # Told again when it changes
+                working[source, device] = size
+            else:
+                found.append((device, size))
+        found += [(device, size) for (_, device), size in working.items()]
+        for device, size in found:
+            place = "ram" if device.startswith("CPU") or device.endswith("_Host") else "gpu"
+            memory[place] += int(float(size) * _MIB)
     # Builds without graphics support also claim to have moved every layer.
-    if memory["gpu"] and (layers := _LAYERS.search(log)):
+    if memory["gpu"] and (layers := _LAYERS.search(loads[0])):
         memory["gpu_layers"], memory["layers"] = int(layers.group(1)), int(layers.group(2))
     return memory
 
@@ -104,6 +119,9 @@ class Engine:
         self.gpu_layers: Optional[int] = None  # None when llama.cpp decides
         self.small_cache = False
         self.expert_cache = False
+        self.gpu_free: Optional[int] = None  # GB, or None for the usual room
+        self.guess_ahead = False  # Whether it was asked for
+        self.guesses = False  # Whether the loaded model really does it
         self.last_model: Optional[str] = None  # Still known after it was unloaded
         self.error: Optional[str] = None
         self.memory: Optional[Dict[str, int]] = None
@@ -111,6 +129,7 @@ class Engine:
         self.sees_pictures = False
         # False when the file doesn't say how to format a chat, so that a common way is used
         self.chat_format: Optional[bool] = None
+        self._helper: Optional[Path] = None  # The file that guesses ahead
         self._projector: Optional[Path] = None  # What the model was loaded with, or tried to be
         self.received = 0
         self.total = 0
@@ -140,6 +159,7 @@ class Engine:
             "version": installed["version"] if installed else None,
             "backend": installed["backend"] if installed else None,
             "unused_gpu": self.unused_gpu,
+            "guesses": self.status == "ready" and self.guesses,
             "sees_pictures": self.status == "ready" and self.sees_pictures,
             "chat_format": self.chat_format if self.status == "ready" else None,
             "wanted": installed.get("wanted", "auto") if installed else "auto",
@@ -166,12 +186,15 @@ class Engine:
 
     def has_loaded(
         self, model_id: str, context: int, gpu_layers: Optional[int], small_cache: bool = False,
-        expert_cache: bool = False,
+        expert_cache: bool = False, gpu_free: Optional[int] = None, guess_ahead: bool = False,
     ) -> bool:
         """Whether this model is ready with these settings, so loading it changes nothing."""
-        wanted = (model_id, context, gpu_layers, small_cache, expert_cache)
+        wanted = (
+            model_id, context, gpu_layers, small_cache, expert_cache, gpu_free, guess_ahead
+        )
         current = (
-            self.model, self.context, self.gpu_layers, self.small_cache, self.expert_cache
+            self.model, self.context, self.gpu_layers, self.small_cache, self.expert_cache,
+            self.gpu_free, self.guess_ahead,
         )
         return self.status == "ready" and self._running() and current == wanted
 
@@ -276,6 +299,8 @@ class Engine:
         small_cache: bool = False,
         pictures: bool = True,
         expert_cache: bool = False,
+        gpu_free: Optional[int] = None,
+        guess_ahead: bool = False,
     ) -> None:
         """Load a model, installing llama.cpp first if this is the first time."""
         async with self._lock:
@@ -285,9 +310,13 @@ class Engine:
                 if parts and len(path.parents) >= len(parts) else None
             )
             projector = library.projector_of(path, root) if pictures else None
-            # The file for pictures may have been added since the model was loaded.
-            same = projector == self._projector
-            if same and self.has_loaded(model_id, context, gpu_layers, small_cache, expert_cache):
+            helper = await asyncio.to_thread(library.guess_helper, path, root)
+            helper = helper if guess_ahead else None
+            # These files may have been added since the model was loaded.
+            same = projector == self._projector and helper == self._helper
+            if same and self.has_loaded(
+                model_id, context, gpu_layers, small_cache, expert_cache, gpu_free, guess_ahead
+            ):
                 return
             await self._wait_until_idle()
             await self._stop()
@@ -295,18 +324,26 @@ class Engine:
             self.status, self.error = "loading", None
             self.model, self.context, self.gpu_layers = model_id, context, gpu_layers
             self.small_cache, self.expert_cache = small_cache, expert_cache
+            self.gpu_free, self.guess_ahead = gpu_free, guess_ahead
             try:
-                self._projector = projector
-                try:
-                    await self._start(path, context, gpu_layers, small_cache, projector)
-                except EngineError:
-                    if projector is None:
-                        raise
-                    # It may belong to another model, and the model works without it.
-                    logger.warning("Trying again without {}", projector.name)
-                    await self._stop_process()
-                    projector = None
-                    await self._start(path, context, gpu_layers, small_cache, None)
+                self._projector, self._helper = projector, helper
+                self.guesses = guess_ahead and await self._can_guess(path, helper)
+                while True:
+                    try:
+                        await self._start(path, context, gpu_layers, small_cache, projector)
+                        break
+                    except EngineError:
+                        # The model works without these. The first may need a newer engine
+                        # or more memory, and either may belong to another model.
+                        if self.guesses:
+                            logger.warning("Trying again without guessing ahead")
+                            self.guesses = False
+                        elif projector:
+                            logger.warning("Trying again without {}", projector.name)
+                            projector = None
+                        else:
+                            raise
+                        await self._stop_process()
                 await self._learn(projector is not None)
                 facts = await asyncio.to_thread(gguf.facts_of_file, path)
                 self.chat_format = facts.has_chat_format
@@ -329,6 +366,14 @@ class Engine:
             await self._wait_until_idle()
             await self._stop()
 
+    async def _can_guess(self, path: Path, helper: Optional[Path]) -> bool:
+        """Whether there is something to guess ahead with, and the engine knows how."""
+        if helper is None:
+            shape = await asyncio.to_thread(gguf.shape_of_file, path)
+            if shape is None or not shape.guess_layers:
+                return False
+        return await asyncio.to_thread(runtime.has_option, "--spec-type")
+
     async def _start(
         self, path: Path, context: int, gpu_layers: Optional[int], small_cache: bool,
         projector: Optional[Path],
@@ -338,9 +383,9 @@ class Engine:
             raise EngineError("The engine isn't installed.")
         self._port = _free_port()
         # The number of GPU layers is left out unless the person chose it. llama.cpp then
-        # measures free graphics memory and puts as many layers there as fit, leaving 1 GiB, so
-        # the driver never spills into slow shared memory. It doesn't check system
-        # memory, which is why the load route does.
+        # measures free graphics memory and puts as many layers there as fit. It leaves 1 GiB
+        # free, or what the person chose, so the driver never spills into slow shared memory.
+        # It doesn't check system memory, which is why the load route does.
         command = [
             installed["server"], "--model", str(path), "--host", "127.0.0.1",
             "--port", str(self._port), "--ctx-size", str(context), "--parallel", "1",
@@ -359,6 +404,15 @@ class Engine:
         if self.expert_cache and await asyncio.to_thread(runtime.has_option, "--moe-cache-fit"):
             # Keeps the experts that are asked for most on the card, in what it has left.
             command += ["--moe-cache-fit"]
+        if self.guesses:
+            command += ["--spec-type", "draft-mtp"]
+            if self._helper:
+                command += ["--model-draft", str(self._helper)]
+        if (
+            self.gpu_free is not None and gpu_layers is None
+            and await asyncio.to_thread(runtime.has_option, "--fit-target")
+        ):
+            command += ["--fit-target", str(self.gpu_free * 1024)]
         if gpu_layers is not None:
             # llama.cpp counts the output as one more layer.
             shape = gguf.shape_of_file(path)
@@ -403,7 +457,9 @@ class Engine:
                 response = await client.get("/health", timeout=5)
                 if response.status_code == 200:
                     log_text = log_path.read_text(encoding="utf-8", errors="replace")
-                    self.memory = measured_memory(log_text)
+                    self.memory = measured_memory(
+                        log_text, 2 if self.guesses and self._helper else 1
+                    )
                     return
             except httpx.HTTPError:
                 pass
@@ -443,7 +499,7 @@ class Engine:
 
     async def _stop(self) -> None:
         # Before the process ends, or `state` takes its end for a crash.
-        self.sees_pictures, self.chat_format = False, None
+        self.sees_pictures, self.chat_format, self.guesses = False, None, False
         self.status, self.model, self.context, self.error = "idle", None, None, None
         self.memory = self.gpu_layers = None
         self.unused_gpu = False
