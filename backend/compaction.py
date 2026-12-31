@@ -31,7 +31,7 @@ WORTH_SHARE = 0.15  # Shortening less than this isn't worth the wait
 MIN_PIECE = 400  # Characters
 FULL = 1.5  # How far notes may outgrow the room for a summary before they are condensed
 LONG_LINE = 200  # Characters, more than a note usually has
-OWN_WORDS = 400  # Characters. Longer messages are mostly pasted, and full of other numbers.
+OWN_WORDS = 250  # Characters. Longer messages are mostly pasted, and full of other numbers.
 
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
 _CODE = re.compile(r"`[^`\n]+`")
