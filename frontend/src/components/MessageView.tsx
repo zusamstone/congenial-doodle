@@ -3,6 +3,7 @@ import { Brain, Check, ChevronLeft, ChevronRight, Copy, FileText, GitBranch, Pen
 import type { Message } from '@/types';
 import { modelName } from '@/utils/format';
 import { Markdown } from './Markdown';
+import { RetryWith } from './RetryWith';
 
 export function Thinking({ text, active }: { text: string; active: boolean }) {
   return (
@@ -24,12 +25,13 @@ interface Props {
   onEdit: (text: string) => Promise<boolean> | void;
   /** Set on the last reply only. */
   onRegenerate?: () => void;
+  onRetryWith?: (model: string) => void;
   onContinue?: () => void;
   onBranch: () => void;
   onVersion: (version: number) => void;
 }
 
-export function MessageView({ message, chatId, busy, onEdit, onRegenerate, onContinue, onBranch, onVersion }: Props) {
+export function MessageView({ message, chatId, busy, onEdit, onRegenerate, onRetryWith, onContinue, onBranch, onVersion }: Props) {
   const [copied, setCopied] = useState(false);
   const [draft, setDraft] = useState<string | null>(null);
   const copy = async () => {
@@ -155,6 +157,7 @@ export function MessageView({ message, chatId, busy, onEdit, onRegenerate, onCon
         )}
         {copyButton}
         {onRegenerate && button('Try again', <RotateCcw className="size-4" />, onRegenerate)}
+        {onRetryWith && <RetryWith busy={busy} onChoose={onRetryWith} />}
         {onContinue && button('Continue this reply', <StepForward className="size-4" />, onContinue)}
         {message.content && button('Edit', <Pencil className="size-4" />, () => setDraft(message.content))}
         {button('Copy the chat up to here', <GitBranch className="size-4" />, onBranch)}

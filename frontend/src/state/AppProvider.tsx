@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { AttachedFile, Chat, ChatSummary, Download, EngineState, Hardware, LocalModel, Message } from '@/types';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
+import { rememberModel } from '@/utils/recentModels';
 import { ApiError, api, errorText, streamReply, streamShortening } from '@/utils/api';
 import { AppContext, type AppState, type LiveReply, type Unsent } from './app';
 
@@ -23,6 +24,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const abort = useRef<AbortController | null>(null);
   /** The chat whose messages a reply is changing right now. */
   const writing = useRef<number | null>(null);
+  const loadingNow = useRef<{ id: string; done: Promise<void> } | null>(null);
   const engineKind = useRef<string | null>(null);
 
   const refreshModels = useCallback(
@@ -100,7 +102,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     };
   }, [downloading, refreshDownloads, refreshModels]);
 
-  const loadModel = useCallback(async (id: string, context?: number) => {
+  const startLoading = useCallback(async (id: string, context?: number) => {
     setEngine((state) => state && { ...state, status: 'loading', model: id, error: null });
     const load = (force: boolean) =>
       api.post<EngineState>('/models/load', { model: id, context, force });
@@ -117,21 +119,35 @@ export function AppProvider({ children }: { children: ReactNode }) {
       });
       setEngine(loaded);
       localStorage.setItem(LAST_MODEL, id);
+      rememberModel(id);
     } catch (error) {
       setEngine(await api.get<EngineState>('/system/engine').catch(() => null));
       throw error;
     }
   }, []);
 
+  const loadModel = useCallback(
+    async (id: string, context?: number) => {
+      const loading = startLoading(id, context);
+      loadingNow.current = { id, done: loading };
+      try {
+        await loading;
+      } finally {
+        if (loadingNow.current?.done === loading) loadingNow.current = null;
+      }
+    },
+    [startLoading],
+  );
+
   const unloadModel = useCallback(
     async () => setEngine(await api.post<EngineState>('/models/unload')),
     [],
   );
 
-  const installEngine = useCallback(async () => {
+  const installEngine = useCallback<AppState['installEngine']>(async (wanted) => {
     setEngine((state) => state && { ...state, status: 'installing', error: null });
     try {
-      setEngine(await api.post<EngineState>('/system/engine/install'));
+      setEngine(await api.post<EngineState>('/system/engine/install', { wanted }));
     } catch (error) {
       setEngine(await api.get<EngineState>('/system/engine').catch(() => null));
       throw error;
@@ -175,14 +191,21 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [live?.chatId, stop],
   );
 
-  const ensureModel = useCallback(async () => {
+  const ensureModel = useCallback(async (wanted?: string) => {
+    // A message can be sent while the person's choice is still loading.
+    const { current } = loadingNow;
+    if (current && (!wanted || wanted === current.id)) return current.done;
+    if (wanted) {
+      if (engine?.status !== 'ready' || engine.model !== wanted) await loadModel(wanted);
+      return;
+    }
     // Bring back the model from last time, so reopening the app just works.
     if (engine?.status === 'ready') return;
     const last = localStorage.getItem(LAST_MODEL);
     const model = models.find((m) => m.id === last) ?? models[0];
     if (!model) throw new Error('Download a model first. Open Find models to choose one.');
     await loadModel(model.id);
-  }, [engine?.status, loadModel, models]);
+  }, [engine, loadModel, models]);
 
   const addSummary = useCallback(
     (chatId: number, summary: ChatSummary) =>
@@ -252,7 +275,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const write = useCallback(
     async (
       chatId: number, content?: string, replaceFrom?: number, files?: AttachedFile[],
-      continuing = false,
+      continuing = false, model?: string,
     ) => {
       if (abort.current) return false;
       const controller = new AbortController();
@@ -266,7 +289,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       let arrived = false;
       const unfinished = continuing ? messages[chatId]?.at(-1) : undefined;
       try {
-        await ensureModel();
+        await ensureModel(model);
         const request = {
           content,
           continue_reply: continuing,
@@ -339,6 +362,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
     (chatId, content, replaceFrom, files) => write(chatId, content, replaceFrom, files),
     [write],
   );
+  const retryWith = useCallback<AppState['retryWith']>(
+    async (chatId, model) => {
+      await write(chatId, undefined, undefined, undefined, false, model);
+    },
+    [write],
+  );
   const continueReply = useCallback<AppState['continueReply']>(
     async (chatId) => {
       await write(chatId, undefined, undefined, undefined, true);
@@ -350,13 +379,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
     () => ({
       chats, models, hardware, engine, downloads, offline, messages, summaries, live, unsent,
       refreshChats, refreshModels, refreshHardware, refreshDownloads, loadModel, unloadModel, installEngine,
-      openChat, createChat, updateChat, deleteChat, reply, continueReply,
+      openChat, createChat, updateChat, deleteChat, reply, retryWith, continueReply,
       editReply, chooseVersion, copyChat, shorten, updateSummary, stop,
     }),
     [
       chats, models, hardware, engine, downloads, offline, messages, summaries, live, unsent,
       refreshChats, refreshModels, refreshHardware, refreshDownloads, loadModel, unloadModel, installEngine,
-      openChat, createChat, updateChat, deleteChat, reply, continueReply,
+      openChat, createChat, updateChat, deleteChat, reply, retryWith, continueReply,
       editReply, chooseVersion, copyChat, shorten, updateSummary, stop,
     ],
   );

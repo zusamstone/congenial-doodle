@@ -15,6 +15,7 @@ import psutil
 from loguru import logger
 
 import library
+import lm_studio
 from engine import runtime
 from engine.runtime import EngineError
 from hub import gguf
@@ -112,6 +113,7 @@ class Engine:
             "backend": installed["backend"] if installed else None,
             "unused_gpu": self.unused_gpu,
             "sees_pictures": self.status == "ready" and self.sees_pictures,
+            "wanted": installed.get("wanted", "auto") if installed else "auto",
             "problem": installed.get("problem") if installed else None,
         }
 
@@ -177,12 +179,14 @@ class Engine:
                 raise EngineError("Stop the current reply before changing the loaded model.")
             await asyncio.sleep(0.05)
 
-    async def install(self, hardware: HardwareInfo) -> None:
-        """Install or update llama.cpp."""
+    async def install(
+        self, hardware: HardwareInfo, wanted: Optional[runtime.Wanted] = None
+    ) -> None:
+        """Install or update llama.cpp, for what the person wants models to run on."""
         async with self._lock:
             await self._wait_until_idle()
             await self._stop()
-            await self._install(hardware)
+            await self._install(hardware, wanted)
             self.status = "idle"
 
     def gpu_unusable(self) -> bool:
@@ -217,10 +221,12 @@ class Engine:
                     logger.warning("Kept the old engine: {}", error)
             self.status, self.error = "idle", None
 
-    async def _install(self, hardware: HardwareInfo) -> None:
+    async def _install(
+        self, hardware: HardwareInfo, wanted: Optional[runtime.Wanted] = None
+    ) -> None:
         self.status, self.error, self.received, self.total = "installing", None, 0, 0
         try:
-            await runtime.install(hardware, self._on_progress)
+            await runtime.install(hardware, self._on_progress, wanted)
         except EngineError as error:
             self._fail(str(error))
             raise
@@ -240,7 +246,7 @@ class Engine:
     ) -> None:
         """Load a model, installing llama.cpp first if this is the first time."""
         async with self._lock:
-            parts = PurePosixPath(model_id).parts
+            parts = PurePosixPath(model_id.removeprefix(lm_studio.PREFIX)).parts
             root = (
                 path.parents[len(parts) - 1]
                 if parts and len(path.parents) >= len(parts) else None
@@ -279,7 +285,8 @@ class Engine:
             self.status, self.last_model = "ready", model_id
             self._last_used = time.monotonic()
             on_gpu = self.memory is not None and self.memory["gpu"] > 0
-            self.unused_gpu = bool(hardware.gpus) and gpu_layers != 0 and not on_gpu
+            by_choice = gpu_layers == 0 or runtime.wanted() == "CPU"
+            self.unused_gpu = bool(hardware.gpus) and not by_choice and not on_gpu
             logger.info("Loaded {}", model_id)
 
     async def unload(self) -> None:

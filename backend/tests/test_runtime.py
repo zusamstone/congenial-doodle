@@ -144,6 +144,21 @@ def test_says_when_no_engine_can_use_the_card(
     assert Engine().gpu_unusable()
 
 
+def test_keeps_to_the_engine_that_the_person_chose(
+    laptop: HardwareInfo, answers: dict[str, str]
+) -> None:
+    answers["CUDA"] = VULKAN_WORKS.replace("Vulkan0", "CUDA0")
+
+    def install(choice: Any = None) -> tuple[Any, ...]:
+        info = asyncio.run(runtime.install(laptop, lambda *_: None, choice))
+        return info["backend"], info["wanted"], info["problem"], Engine().gpu_unusable()
+
+    assert install("Vulkan") == ("Vulkan", "Vulkan", None, False)
+    assert install() == ("Vulkan", "Vulkan", None, False)  # An update changes nothing
+    assert install("CPU") == ("CPU", "CPU", None, True)
+    assert install("auto") == ("CUDA", "auto", None, False)
+
+
 def test_repairs_a_cuda_engine_that_was_installed_wrongly(
     laptop: HardwareInfo, answers: dict[str, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:

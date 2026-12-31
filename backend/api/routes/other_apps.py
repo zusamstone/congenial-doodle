@@ -11,7 +11,6 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
-import library
 from api.routes import models
 from api.routes.chat import ClosingStream
 from database.db import get_db
@@ -31,7 +30,7 @@ def _refuse(status: int, message: str) -> JSONResponse:
 async def _models(services: Services, db: AsyncSession) -> List[str]:
     settings = await load_settings(db)
     found = await asyncio.to_thread(
-        library.list_models, settings.models_path(), await services.usable_hardware()
+        settings.list_models, await services.usable_hardware()
     )
     return [model["id"] for model in found]
 

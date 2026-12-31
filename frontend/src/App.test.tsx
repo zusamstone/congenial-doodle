@@ -31,6 +31,8 @@ const RESPONSES: Record<string, unknown> = {
 };
 const requests: string[] = [];
 const bodies: unknown[] = [];
+/** Set to hold back the answer to loading a model. */
+let gate: Promise<void> | null = null;
 
 beforeEach(() => {
   requests.length = 0;
@@ -43,9 +45,12 @@ beforeEach(() => {
   vi.stubGlobal('fetch', (url: string, init?: RequestInit) => {
     requests.push(url);
     if (init?.method === 'PUT' || init?.method === 'PATCH') bodies.push(JSON.parse(String(init.body)));
-    if (url === '/api/models/load' && !String(init?.body).includes('"force":true')) {
+    if (url === '/api/models/load') bodies.push(JSON.parse(String(init?.body)));
+    const fits = String(init?.body).includes('second-4B') || String(init?.body).includes('"force":true');
+    if (url === '/api/models/load' && !fits) {
       return Promise.resolve(Response.json({ detail: 'It needs 40 GB.' }, { status: 409 }));
     }
+    if (url === '/api/models/load' && gate) return gate.then(() => Response.json(RESPONSES[url]));
     const path = url.split('?')[0];
     const answer = RESPONSES[`${init?.method} ${path}`] ?? RESPONSES[path];
     // A stream has one event per line, each with a line end.
@@ -250,6 +255,97 @@ it('starts a message for someone who has no question yet', async () => {
   await userEvent.click(await screen.findByRole('button', { name: 'Ideas' }));
   await userEvent.type(screen.getByRole('textbox', { name: 'Message' }), 'a party');
   expect(screen.getByDisplayValue('Give me ten ideas for a party')).toBeTruthy();
+  RESPONSES['/api/models/'] = [];
+});
+
+const LOCAL = [
+  { id: 'a/b/first-1B.gguf', name: 'first-1B', quant: null, size: 1e9, params: null, fit: 'gpu', gpu_share: 1 },
+  { id: 'lm-studio:/c/d/second-4B.gguf', name: 'second-4B', quant: null, size: 3e9, params: null, fit: 'gpu', gpu_share: 1, from_lm_studio: true },
+];
+
+it('switches the model with the keyboard alone', async () => {
+  RESPONSES['/api/models/'] = LOCAL;
+  RESPONSES['/api/models/load'] = { status: 'ready', model: LOCAL[1].id };
+  window.history.pushState({}, '', '/');
+  render(<App />);
+  await waitFor(() => expect(requests).toContain('/api/models/'));
+  await userEvent.keyboard('{Control>}m{/Control}');
+  const search = await screen.findByRole('textbox', { name: 'Find one of your models' });
+  expect(document.activeElement).toBe(search);
+  expect(screen.getByText(/from LM Studio/)).toBeTruthy();
+  await userEvent.keyboard('sec 4b{enter}');
+  await waitFor(() => expect(bodies).toContainEqual({ model: LOCAL[1].id, force: false }));
+  expect(screen.queryByRole('textbox', { name: 'Find one of your models' })).toBeNull();
+});
+
+it('does not offer to delete a model of LM Studio', async () => {
+  RESPONSES['/api/models/'] = LOCAL;
+  window.history.pushState({}, '', '/library');
+  render(<App />);
+  expect(await screen.findByRole('button', { name: 'Delete first-1B' })).toBeTruthy();
+  expect(screen.getByText('From LM Studio')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Delete second-4B' })).toBeNull();
+});
+
+it('uses saved instructions with their style', async () => {
+  const chat = { id: 8, title: 'Tutor', pinned: false, folder_id: null, model: null, system_prompt: null, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z' };
+  RESPONSES['/api/chat/'] = [chat];
+  RESPONSES['/api/chat/8/messages'] = [];
+  RESPONSES['/api/chat/8/summaries'] = [];
+  RESPONSES['/api/chat/8/style'] = { temperature: null, thinking: null, max_tokens: null };
+  RESPONSES['/api/system-prompts/'] = [
+    { id: 1, name: 'Editor', prompt: 'Fix my text', default_settings: { temperature: 0.2, thinking: 'off', max_tokens: null } },
+  ];
+  window.history.pushState({}, '', '/chat/8');
+  render(<App />);
+  await userEvent.click(await screen.findByRole('button', { name: 'Instructions for this chat' }));
+  await userEvent.selectOptions(await screen.findByRole('combobox', { name: 'Saved instructions' }), 'Editor');
+  expect(screen.getByRole('combobox', { name: 'Creativity' })).toHaveProperty('value', '0.2');
+  await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+  await waitFor(() =>
+    expect(bodies).toContainEqual({ temperature: 0.2, thinking: 'off', max_tokens: null }),
+  );
+  RESPONSES['/api/chat/'] = [];
+});
+
+it('writes a reply again with another model', async () => {
+  const at = '2026-12-01T00:00:00Z';
+  RESPONSES['/api/models/'] = LOCAL;
+  RESPONSES['/api/models/load'] = { status: 'ready', model: LOCAL[1].id };
+  RESPONSES['/api/chat/9/messages'] = [
+    { id: 1, role: 'user', content: 'Hi', thinking_content: null, tokens: null, extra: null, created_at: at },
+    { id: 2, role: 'assistant', content: 'Hello', thinking_content: null, tokens: 2, extra: { model: LOCAL[0].id }, created_at: at },
+  ];
+  RESPONSES['/api/chat/9/summaries'] = [];
+  RESPONSES['/api/chat/9/reply'] = { type: 'done', message: null };
+  window.history.pushState({}, '', '/chat/9');
+  render(<App />);
+  await userEvent.click(await screen.findByRole('button', { name: 'Try another model' }));
+  await userEvent.click(screen.getByRole('button', { name: /second-4B/ }));
+  await waitFor(() => expect(requests).toContain('/api/chat/9/reply'));
+  expect(requests.indexOf('/api/models/load')).toBeLessThan(requests.indexOf('/api/chat/9/reply'));
+});
+
+it('waits for the chosen model when a message is sent while it loads', async () => {
+  let open = () => {};
+  gate = new Promise((resolve) => (open = resolve));
+  bodies.length = 0;
+  RESPONSES['/api/models/'] = LOCAL;
+  RESPONSES['/api/models/load'] = { status: 'ready', model: LOCAL[1].id };
+  RESPONSES['/api/chat/7/reply'] = { type: 'done', message: null };
+  window.history.pushState({}, '', '/');
+  render(<App />);
+  await waitFor(() => expect(requests).toContain('/api/models/'));
+  await userEvent.keyboard('{Control>}m{/Control}');
+  await userEvent.click(await screen.findByRole('button', { name: /second-4B/ }));
+  await userEvent.type(screen.getByRole('textbox', { name: 'Message' }), 'Hi{enter}');
+  await waitFor(() => expect(requests).toContain('/api/chat/'));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(requests).not.toContain('/api/chat/7/reply');
+  open();
+  await waitFor(() => expect(requests).toContain('/api/chat/7/reply'));
+  expect(bodies.filter((body) => JSON.stringify(body).includes('"force"'))).toHaveLength(1);
+  gate = null;
   RESPONSES['/api/models/'] = [];
 });
 

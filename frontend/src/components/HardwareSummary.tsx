@@ -19,7 +19,7 @@ function advice(hardware: Hardware): string {
 }
 
 export function HardwareSummary() {
-  const { hardware, refreshHardware } = useApp();
+  const { hardware, engine, refreshHardware } = useApp();
   useEffect(() => {
     refreshHardware().catch(() => undefined);
   }, [refreshHardware]);
@@ -34,7 +34,16 @@ export function HardwareSummary() {
         <p className="font-medium">
           {gpus.length ? gpus.join(' + ') : hardware.cpu_name} and {formatMemory(hardware.ram_total)} of memory
         </p>
-        {hardware.gpu_unusable && (
+        {hardware.gpu_unusable && engine?.wanted === 'CPU' && (
+          <p className="mt-0.5 text-muted">
+            You chose to run models on the processor, in{' '}
+            <Link className="underline" to="/settings">
+              Settings
+            </Link>
+            .
+          </p>
+        )}
+        {hardware.gpu_unusable && engine?.wanted !== 'CPU' && (
           <p className="mt-0.5 text-warn">
             The engine can't use your graphics card, so models run on the processor. The reason is in{' '}
             <Link className="underline" to="/settings">

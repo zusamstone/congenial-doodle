@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import library
+import lm_studio
 from database.db import get_db
 from engine.runtime import EngineError
 from hub import fit, gguf
@@ -34,7 +35,7 @@ class LoadRequest(BaseModel):
 
 
 def _find(settings: AppSettings, model_id: str) -> Path:
-    path = library.resolve(settings.models_path(), model_id)
+    path = settings.find_model(model_id)
     if path is None:
         raise HTTPException(404, "That model isn't in your models folder.")
     return path
@@ -105,7 +106,7 @@ async def _describe(
 ) -> Dict[str, Any]:
     """Everything the settings panel shows for these choices."""
     settings = await load_settings(db)
-    root = settings.models_path()
+    root = settings.folder_of(model_id)
     path = _find(settings, model_id)
     estimate, warning, shape = await _estimate(
         services, root, path, chosen.context or settings.context, chosen
@@ -161,15 +162,10 @@ async def put_model_settings(
 async def list_models(
     services: Services = Depends(get_services), db: AsyncSession = Depends(get_db)
 ) -> List[Dict[str, Any]]:
-    """List the models in the models folder."""
+    """List the models on this PC."""
     settings = await load_settings(db)
-    chosen = {
-        model: (own.context, own.gpu_layers, bool(own.small_cache), own.pictures is not False)
-        for model, own in (await all_model_settings(db)).items()
-    }
     return await asyncio.to_thread(
-        library.list_models, settings.models_path(), await services.usable_hardware(),
-        settings.context, chosen,
+        settings.list_models, await services.usable_hardware(), await all_model_settings(db)
     )
 
 
@@ -179,7 +175,7 @@ async def load(
 ) -> None:
     """Load a model with its own settings, unless it is a bad idea and not forced."""
     settings = await load_settings(db)
-    root = settings.models_path()
+    root = settings.folder_of(model_id)
     path = _find(settings, model_id)
     chosen = await load_model_settings(db, model_id)
     context = context or chosen.context or settings.context
@@ -270,6 +266,8 @@ async def delete_model(
     db: AsyncSession = Depends(get_db),
 ) -> None:
     """Delete a model's files from the PC."""
+    if model_id.startswith(lm_studio.PREFIX):
+        raise HTTPException(409, "This model belongs to LM Studio. Delete it there.")
     settings = await load_settings(db)
     path = _find(settings, model_id)
     if services.engine.model == model_id:

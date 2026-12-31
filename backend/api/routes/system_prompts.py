@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from database.db import get_db
 from database.models import SystemPrompt, utcnow
+from services import ReplyStyle
 
 router = APIRouter()
 
@@ -41,7 +42,7 @@ class SystemPromptCreate(BaseModel):
     prompt: str = Field(..., min_length=1)
     tags: Optional[List[str]] = None
     icon: Optional[str] = None
-    default_settings: Optional[dict] = None
+    default_settings: Optional[ReplyStyle] = None
 
 
 class SystemPromptUpdate(BaseModel):
@@ -51,7 +52,7 @@ class SystemPromptUpdate(BaseModel):
     prompt: Optional[str] = Field(None, min_length=1)
     tags: Optional[List[str]] = None
     icon: Optional[str] = None
-    default_settings: Optional[dict] = None
+    default_settings: Optional[ReplyStyle] = None
 
 
 @router.get("/", response_model=List[SystemPromptResponse])

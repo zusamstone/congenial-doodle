@@ -9,6 +9,7 @@ import re
 from pathlib import Path, PureWindowsPath
 from typing import Any, Dict, List, Optional, Tuple
 
+import lm_studio
 from hub import fit, gguf
 from utils.hardware_detection import HardwareInfo
 from utils.safe_paths import inside
@@ -16,7 +17,8 @@ from utils.safe_paths import inside
 _PART = re.compile(r"-(\d{5})-of-(\d{5})\.gguf$", re.IGNORECASE)
 _FORBIDDEN = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 _PROJECTOR = re.compile("mmproj", re.IGNORECASE)
-_NOT_A_MODEL = re.compile(r"mmproj|imatrix|^mtp-|-draft", re.IGNORECASE)
+# The last ones turn text into numbers for searching, and can't answer.
+_NOT_A_MODEL = re.compile(r"mmproj|imatrix|^mtp-|-draft|embed", re.IGNORECASE)
 
 
 def _parts(path: Path) -> List[Path]:
@@ -82,21 +84,26 @@ def list_models(
     hardware: HardwareInfo,
     context: int = fit.DEFAULT_CONTEXT,
     chosen: Optional[Dict[str, Tuple[Optional[int], Optional[int], bool, bool]]] = None,
+    prefix: str = "",
+    leave_out: Optional[Path] = None,
 ) -> List[Dict[str, Any]]:
     """
-    List every complete model in the models folder. `chosen` has the context length, the
-    graphics card layers, the cache and the use of pictures that the person set for a model.
+    List every complete model in a folder. `chosen` has the context length, the graphics
+    card layers, the cache and the use of pictures that the person set for a model. The ids
+    start with `prefix`, and anything in the folder `leave_out` is skipped.
     """
     models = []
     for path in sorted(root.rglob("*.gguf")) if root.is_dir() else []:
         split = _PART.search(path.name)
         if _NOT_A_MODEL.search(path.name) or (split and split.group(1) != "00001"):
             continue
+        if leave_out and path.is_relative_to(leave_out):
+            continue
         try:
             size = size_of(path, True, root)
         except OSError:
             continue  # A part is missing, so the model can't load
-        model_id = path.relative_to(root).as_posix()
+        model_id = prefix + path.relative_to(root).as_posix()
         own_context, gpu_layers, small, pictures = (chosen or {}).get(
             model_id, (None, None, False, True)
         )
@@ -112,6 +119,7 @@ def list_models(
                 "size": size,
                 "params": fit.params_from_name(path.stem),
                 "pictures": projector_of(path, root) is not None,
+                "from_lm_studio": prefix == lm_studio.PREFIX,
                 **found.to_dict(),
             }
         )

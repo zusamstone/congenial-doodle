@@ -18,7 +18,18 @@ import zipfile
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Collection, Dict, Iterator, List, Optional, Tuple
+from typing import (
+    Any,
+    Callable,
+    Collection,
+    Dict,
+    Iterator,
+    List,
+    Literal,
+    Optional,
+    Tuple,
+    get_args,
+)
 
 import httpx
 from loguru import logger
@@ -30,6 +41,11 @@ from utils.portable_paths import get_engine_dir, get_logs_dir
 RELEASES_URL = "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=10"
 SERVER_NAME = "llama-server.exe" if sys.platform == "win32" else "llama-server"
 Progress = Callable[[int, int], None]
+# What the person wants models to run on, and the builds which that rules out.
+Wanted = Literal["auto", "Vulkan", "CPU"]
+_RULED_OUT: Dict[str, Tuple[str, ...]] = {
+    "auto": (), "Vulkan": ("CUDA",), "CPU": ("CUDA", "Vulkan"),
+}
 CHECK_TIMEOUT = 120  # A virus scanner may read hundreds of megabytes on the first start
 _DEVICE = re.compile(r"^\s+(\w+\d*): .+\(\d+ MiB", re.MULTILINE)
 _CUDA_ERROR = re.compile(r"failed to initialize CUDA: (.+)")
@@ -243,6 +259,12 @@ def installed() -> Optional[Dict[str, Any]]:
         return None
 
 
+def wanted() -> Wanted:
+    """What the person chose to run models on."""
+    chosen = (installed() or {}).get("wanted")
+    return chosen if chosen in get_args(Wanted) else "auto"
+
+
 def _extract(archive: Path, folder: Path) -> None:
     if archive.suffix == ".zip":
         with zipfile.ZipFile(archive) as bundle:
@@ -284,16 +306,23 @@ async def _download(
 
 
 async def install(
-    hardware: HardwareInfo, progress: Progress, skip: Collection[str] = ()
+    hardware: HardwareInfo, progress: Progress, choice: Optional[Wanted] = None
 ) -> Dict[str, Any]:
     """
     Download the newest llama.cpp build for this PC and make it the current one. If a
     build can't use the graphics card after all, the next best one takes its place.
+    Without a `choice` the earlier one stays.
     """
+    choice = choice or wanted()
+    skip: Collection[str] = _RULED_OUT[choice]
     problem: Optional[str] = None
     while True:
         info = await _install_build(hardware, progress, skip)
+        info["wanted"] = choice
         if not hardware.gpus:
+            break
+        if choice == "CPU" and info["backend"] == "CPU":
+            info["devices"], info["problem"] = [], None
             break
         server = Path(info["server"])
         info["devices"], output = await asyncio.to_thread(find_devices, server)

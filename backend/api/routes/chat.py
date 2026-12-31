@@ -29,10 +29,13 @@ from engine.runtime import EngineError
 from engine.server import ContextFullError
 from services import (
     AppSettings,
+    ReplyStyle,
     Services,
     get_services,
     load_model_settings,
     load_settings,
+    load_style,
+    save_style,
 )
 
 router = APIRouter()
@@ -349,8 +352,27 @@ async def update_chat(
 async def delete_chat(chat_id: int, db: AsyncSession = Depends(get_db)) -> None:
     await _get_chat(db, chat_id)
     await db.execute(delete(Chat).where(Chat.id == chat_id))
+    # A later chat can get the same number, and must not get this one's style.
+    await save_style(db, chat_id, ReplyStyle())
     await db.commit()
     await _prune_unused_blobs(db)
+
+
+@router.get("/{chat_id}/style")
+async def get_style(chat_id: int, db: AsyncSession = Depends(get_db)) -> ReplyStyle:
+    """How replies in this chat are written. What is left out follows the model's settings."""
+    await _get_chat(db, chat_id)
+    return await load_style(db, chat_id)
+
+
+@router.put("/{chat_id}/style")
+async def put_style(
+    chat_id: int, style: ReplyStyle, db: AsyncSession = Depends(get_db)
+) -> ReplyStyle:
+    await _get_chat(db, chat_id)
+    await save_style(db, chat_id, style)
+    await db.commit()
+    return style
 
 
 @router.get("/{chat_id}/messages", response_model=List[MessageResponse])
@@ -375,6 +397,7 @@ async def copy_chat(
     )
     db.add(copy)
     await db.flush()
+    await save_style(db, copy.id, await load_style(db, chat_id))
     new_ids: Dict[int, int] = {}
     for message in messages:
         new = Message(
@@ -701,7 +724,7 @@ async def reply(
         raise HTTPException(409, "Load a model first.")
     settings = await load_settings(db)
     chosen = await load_model_settings(db, services.engine.model or "")
-    sampling = chosen.for_reply(settings)
+    sampling = chosen.with_style(await load_style(db, chat_id)).for_reply(settings)
 
     raw_files = [file.model_dump(exclude_none=True) for file in request.files or []]
     files = await asyncio.to_thread(attachments.store_files, raw_files)
