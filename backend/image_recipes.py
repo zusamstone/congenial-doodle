@@ -142,20 +142,22 @@ FAMILIES: List[Family] = [
         needs=("clip-l", "t5", "flux-vae"), fast=True,
     ),
     Family(
-        "FLUX.1 dev", "sentences", 
+        "FLUX.1 dev", "sentences",
         r"flux[-_.]?1?[-_.]?(krea[-_.]?)?dev(?!.*(kontext|fill|canny|depth))",
         _square(1024, 20, 1, "euler", "simple"),
         _EXAMPLES + "flux_dev_full_text_to_image.json", (18, 50), (1, 1), by_maker=False,
         needs=("clip-l", "t5", "flux-vae"),
     ),
+    # ComfyUI's example takes res_multistep. The maker takes Euler, which works in every app,
+    # while the other gave noise in stable-diffusion.cpp.
     Family(
         "Z-Image Turbo", "sentences", r"z[-_ ]?image[-_ ]?turbo",
-        _square(1024, 8, 1, "res_multistep", "simple"),
+        _square(1024, 8, 1, "euler", "simple"),
         _HUB + "Tongyi-MAI/Z-Image-Turbo", (6, 12), (1, 1), sides=(512, 2048),
         needs=("qwen3-4b", "flux-vae"), fast=True,
     ),
     Family(
-        "Z-Image", "sentences", r"z[-_ ]?image", _square(1024, 30, 4, "res_multistep", "simple"),
+        "Z-Image", "sentences", r"z[-_ ]?image", _square(1024, 30, 4, "euler", "simple"),
         _HUB + "Tongyi-MAI/Z-Image", (25, 50), (3, 5), sides=(512, 2048),
         needs=("qwen3-4b", "flux-vae"),
     ),

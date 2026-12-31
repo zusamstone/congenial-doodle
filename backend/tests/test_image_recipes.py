@@ -24,7 +24,7 @@ from image_recipes import _PIECES, FAMILIES, advice, differences, files_of
     ("flux-2-klein-4b.safetensors", "FLUX.2 klein 4B", 1024, 4, 1, "euler"),
     ("flux-2-klein-base-9b-fp8.safetensors", "FLUX.2 klein base 9B", 1024, 50, 4, "euler"),
     ("flux3-image-klein-int8.safetensors", "FLUX.3 klein", 1024, 15, 1, "er_sde"),
-    ("z_image_turbo_bf16.safetensors", "Z-Image Turbo", 1024, 8, 1, "res_multistep"),
+    ("z_image_turbo_bf16.safetensors", "Z-Image Turbo", 1024, 8, 1, "euler"),
     ("qwen_image_2512_fp8.safetensors", "Qwen-Image", 1328, 50, 4, "euler"),
     ("qwen_image_edit_2511.safetensors", None, 1024, 25, 4, "euler"),
 ])
