@@ -5,6 +5,8 @@ import type { ModelChoices, ModelSettingsInfo } from '@/types';
 interface Props {
   choices: ModelChoices;
   defaults: ModelSettingsInfo['defaults'];
+  /** Whether the model has experts that the graphics card could keep. */
+  hasExperts?: boolean;
   recommended: NonNullable<ModelSettingsInfo['recommended']>;
   change: (changes: Partial<ModelChoices>) => void;
 }
@@ -12,7 +14,7 @@ interface Props {
 type NumberName = 'max_tokens' | 'top_p' | 'top_k' | 'min_p' | 'repeat_penalty' | 'seed';
 
 /** Everything most people never need, folded away. An empty field is decided for them. */
-export function AdvancedSettings({ choices, defaults, recommended, change }: Props) {
+export function AdvancedSettings({ choices, defaults, recommended, hasExperts, change }: Props) {
   /** What applies while a field is empty. */
   const usual = (name: 'top_p' | 'top_k' | 'min_p' | 'repeat_penalty', otherwise: string) =>
     recommended[name] === undefined ? otherwise : `${recommended[name]}, recommended by the model's maker`;
@@ -65,6 +67,25 @@ export function AdvancedSettings({ choices, defaults, recommended, change }: Pro
             few models don't load with it.
           </span>
         </label>
+        {hasExperts && (
+          <label className="block space-y-1">
+            <span className="flex items-center gap-2 text-sm font-medium">
+              <input
+                type="checkbox"
+                className="size-4 accent-accent"
+                checked={choices.expert_cache ?? false}
+                onChange={(event) => change({ expert_cache: event.target.checked || null })}
+              />
+              Keep the busiest experts on the graphics card (experimental)
+            </span>
+            <span className="block text-xs text-muted">
+              This model is made of many small experts, and each word uses a few. The engine
+              then keeps the ones that are asked for most on the card, in the memory that is
+              left. Replies can get faster. The engine must be recent, or nothing changes. Turn
+              it off if the model stops loading or gets slower.
+            </span>
+          </label>
+        )}
         {number('max_tokens', 'Longest reply', 'In tokens. A token is about three quarters of a word. Thinking counts too.', 'No limit', { min: 16, max: 1048576, step: 1 })}
         {number('top_p', 'Top P', 'Only picks from the likeliest words that together reach this chance. Lower is safer.', usual('top_p', `${defaults.top_p}`), { min: 0.01, max: 1, step: 0.01 })}
         {number('top_k', 'Top K', 'Only picks from this many of the likeliest words. 0 turns it off.', usual('top_k', 'Decided by the engine'), { min: 0, max: 1000, step: 1 })}

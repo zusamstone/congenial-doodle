@@ -8,6 +8,8 @@ export interface Estimate {
   gpu_share: number;
   /** Whether a split chosen by hand asks too much of the graphics card. */
   over_gpu?: boolean;
+  /** Whether only the model's experts wait in system memory, which costs less speed. */
+  experts_in_ram?: boolean;
 }
 
 /** What the person chose for one model. Null is decided for them. */
@@ -18,6 +20,8 @@ export interface ModelChoices {
   small_cache: boolean | null;
   /** False leaves out the part of the model that sees pictures. */
   pictures: boolean | null;
+  /** Whether the engine keeps the experts that are used most on the graphics card. */
+  expert_cache: boolean | null;
   temperature: number | null;
   thinking: 'off' | 'brief' | 'long' | null;
   max_tokens: number | null;
@@ -46,6 +50,8 @@ export interface ModelSettingsInfo {
   layers: number | null;
   max_context: number | null;
   sees_pictures?: boolean;
+  /** Whether the model is a mixture of experts, on a PC with a graphics card. */
+  has_experts?: boolean;
 }
 
 /** How replies in one chat are written. Null follows the model's settings. */

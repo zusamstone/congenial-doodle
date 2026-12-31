@@ -101,6 +101,7 @@ class Engine:
         self.context: Optional[int] = None
         self.gpu_layers: Optional[int] = None  # None when llama.cpp decides
         self.small_cache = False
+        self.expert_cache = False
         self.last_model: Optional[str] = None  # Still known after it was unloaded
         self.error: Optional[str] = None
         self.memory: Optional[Dict[str, int]] = None
@@ -162,11 +163,14 @@ class Engine:
         return time.monotonic() - self._last_used
 
     def has_loaded(
-        self, model_id: str, context: int, gpu_layers: Optional[int], small_cache: bool = False
+        self, model_id: str, context: int, gpu_layers: Optional[int], small_cache: bool = False,
+        expert_cache: bool = False,
     ) -> bool:
         """Whether this model is ready with these settings, so loading it changes nothing."""
-        wanted = (model_id, context, gpu_layers, small_cache)
-        current = (self.model, self.context, self.gpu_layers, self.small_cache)
+        wanted = (model_id, context, gpu_layers, small_cache, expert_cache)
+        current = (
+            self.model, self.context, self.gpu_layers, self.small_cache, self.expert_cache
+        )
         return self.status == "ready" and self._running() and current == wanted
 
     def ram_in_use(self) -> int:
@@ -269,6 +273,7 @@ class Engine:
         gpu_layers: Optional[int] = None,
         small_cache: bool = False,
         pictures: bool = True,
+        expert_cache: bool = False,
     ) -> None:
         """Load a model, installing llama.cpp first if this is the first time."""
         async with self._lock:
@@ -280,14 +285,14 @@ class Engine:
             projector = library.projector_of(path, root) if pictures else None
             # The file for pictures may have been added since the model was loaded.
             same = projector == self._projector
-            if same and self.has_loaded(model_id, context, gpu_layers, small_cache):
+            if same and self.has_loaded(model_id, context, gpu_layers, small_cache, expert_cache):
                 return
             await self._wait_until_idle()
             await self._stop()
             await self._prepare(hardware)
             self.status, self.error = "loading", None
             self.model, self.context, self.gpu_layers = model_id, context, gpu_layers
-            self.small_cache = small_cache
+            self.small_cache, self.expert_cache = small_cache, expert_cache
             try:
                 self._projector = projector
                 try:
@@ -349,6 +354,9 @@ class Engine:
             command += ["--mmproj", str(projector)]
         if small_cache:
             command += ["--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]
+        if self.expert_cache and await asyncio.to_thread(runtime.has_option, "--moe-cache-fit"):
+            # Keeps the experts that are asked for most on the card, in what it has left.
+            command += ["--moe-cache-fit"]
         if gpu_layers is not None:
             # llama.cpp counts the output as one more layer.
             shape = gguf.shape_of_file(path)

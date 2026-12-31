@@ -135,7 +135,7 @@ it('previews memory, warns, and saves settings for one model', async () => {
   RESPONSES['/api/models/'] = [model];
   const estimate = { fit: 'gpu', gpu_memory: 6 * GIB, ram_memory: 0, gpu_share: 1 };
   const chosen = {
-    context: null, gpu_layers: null, small_cache: null, pictures: null, temperature: null,
+    context: null, gpu_layers: null, small_cache: null, pictures: null, expert_cache: null, temperature: null,
   thinking: null,
     max_tokens: null, top_p: null, top_k: null, min_p: null, repeat_penalty: null, seed: null,
     stop: null,
@@ -422,7 +422,7 @@ it('keeps an edited user message open when no model can load', async () => {
 it('skips the initial duplicate preview and resets Creativity individually', async () => {
   const model = { id: 'a/b/m.gguf', name: 'm', quant: null, size: 4e9, params: null, fit: 'gpu', gpu_share: 1 };
   const chosen = {
-    context: null, gpu_layers: null, small_cache: null, pictures: null, temperature: 0.2,
+    context: null, gpu_layers: null, small_cache: null, pictures: null, expert_cache: null, temperature: 0.2,
     thinking: null, max_tokens: null, top_p: null, top_k: null, min_p: null,
     repeat_penalty: null, seed: null, stop: null,
   };

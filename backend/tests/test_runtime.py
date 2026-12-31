@@ -1,4 +1,5 @@
 import asyncio
+import subprocess
 import sys
 from dataclasses import replace
 from pathlib import Path
@@ -205,3 +206,39 @@ def test_asks_an_engine_for_its_devices(tmp_path: Path) -> None:
     server.chmod(0o755)
     assert runtime.find_devices(server)[0] == ["Vulkan0"]
     assert runtime.find_devices(tmp_path / "missing")[0] == []
+
+
+HELP = """----- common params -----
+
+-h,    --help, --usage                  print usage and exit
+-ncmoe, --n-cpu-moe N                   keep the Mixture of Experts weights of the first N layers
+--moe-cache-fit                         pick the MoE cache arguments that are not given
+-fit,  --fit [on|off]                   whether to adjust unset arguments (see --fit-target)
+"""
+
+
+def test_asks_the_engine_once_which_options_it_knows(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked = []
+
+    def run(command: list[str], **_how: Any) -> Any:
+        asked.append(command[1:])
+        return subprocess.CompletedProcess(command, 0, HELP.encode())
+
+    monkeypatch.setattr(runtime.subprocess, "run", run)
+    (runtime.get_engine_dir() / "current.json").unlink(missing_ok=True)
+    assert not runtime.has_option("--moe-cache-fit")  # No engine yet
+    runtime._remember(_engine("CUDA"))
+    assert runtime.has_option("--moe-cache-fit") and runtime.has_option("--fit")
+    assert not runtime.has_option("--moe-cache") and not runtime.has_option("--spec-type")
+    assert asked == [["--help"]]
+
+
+def test_an_engine_that_cannot_be_asked_knows_no_new_options(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def run(command: list[str], **_how: Any) -> Any:
+        raise OSError("gone")
+
+    monkeypatch.setattr(runtime.subprocess, "run", run)
+    runtime._remember(_engine("CPU"))
+    assert not runtime.has_option("--moe-cache-fit")

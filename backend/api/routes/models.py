@@ -128,6 +128,8 @@ async def _describe(
         # Without a graphics card, or for a file it can't read, there is nothing to split.
         "layers": shape.layers if shape and hardware.used_gpus else None,
         "sees_pictures": library.projector_of(path, root) is not None,
+        # Only a model with experts can keep some of them on the card.
+        "has_experts": bool(shape and shape.expert_params and hardware.used_gpus),
         "max_context": shape.trained_context if shape else None,
     }
 
@@ -189,8 +191,9 @@ async def load(
     shape = await asyncio.to_thread(gguf.shape_of_file, path)
     context = fit.usable_context(context or chosen.context or settings.context, shape)
     how = (context, chosen.gpu_layers, bool(chosen.small_cache))
+    expert_cache = bool(chosen.expert_cache)
     try:
-        if not force and not services.engine.has_loaded(model_id, *how):
+        if not force and not services.engine.has_loaded(model_id, *how, expert_cache):
             await _refuse_if_too_big(services, root, path, context, chosen)
             before = services.engine.gpu_unusable()
             await services.engine.prepare(await services.hardware())
@@ -198,7 +201,8 @@ async def load(
                 # The model runs somewhere else than the first answer was about.
                 await _refuse_if_too_big(services, root, path, context, chosen)
         await services.engine.load(
-            model_id, path, await services.hardware(), *how, chosen.pictures is not False
+            model_id, path, await services.hardware(), *how, chosen.pictures is not False,
+            expert_cache,
         )
     except EngineError as error:
         raise HTTPException(502, str(error)) from error
