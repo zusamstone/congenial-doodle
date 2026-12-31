@@ -96,6 +96,10 @@ async def _both_fit(services: Services) -> bool:
     )
 
 
+async def _nothing_after() -> None:
+    """The graphics card goes back inside the stream."""
+
+
 @router.post("/{chat_id}/picture")
 async def make_picture(
     chat_id: int,
@@ -171,27 +175,32 @@ async def make_picture(
 
     async def stream() -> AsyncGenerator[str, None]:
         yield _event("user", title=title, message=sent.model_dump(mode="json") if sent else None)
-        lent = False
+        lent = leaves = False
+
+        async def release() -> None:
+            services.image_note = await app.release(leaves)
+
         try:
             description = request.description or existing[-1].content
             if settings.describe and not request.description:
-                await services.card.returned()
-                if services.engine.state()["status"] == "ready":
-                    yield _event("picture", stage="describing", progress=None)
-                    try:
-                        async with services.card.chatting():
-                            description = await describe(services, existing) or description
-                    except EngineError as error:
-                        # The person's own words do as well.
-                        logger.warning("Couldn't describe a picture: {}", error)
+                yield _event("picture", stage="describing", progress=None)
+                turn = await services.card.take("chat", "Describing a picture")
+                try:
+                    if services.engine.state()["status"] == "ready":
+                        description = await describe(services, existing) or description
+                except EngineError as error:
+                    # The person's own words do as well.
+                    logger.warning("Couldn't describe a picture: {}", error)
+                finally:
+                    turn.release()
             leaves = settings.make_room and not await _both_fit(services)
             yield _event("picture", stage="making_room", progress=None)
-            lent = True
-            async with services.card.lend(app.name, lambda: app.release(leaves), leaves):
+            async with services.lend_card("Making a picture", leaves, release) as turn:
+                lent = True
                 picture: Optional[bytes] = None
                 whole = ", ".join(filter(None, [description, settings.style.strip()]))
                 async with aclosing(app.make(whole, settings, workflow)) as steps:
-                    async for step in steps:
+                    while step := await turn.run(anext(steps, None)):
                         if "picture" in step:
                             picture = step["picture"]
                         else:
@@ -209,4 +218,4 @@ async def make_picture(
             if not lent:
                 await app.close()
 
-    return ClosingStream(stream(), media_type="application/x-ndjson")
+    return ClosingStream(stream(), _nothing_after, media_type="application/x-ndjson")

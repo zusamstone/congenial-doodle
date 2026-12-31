@@ -301,7 +301,9 @@ export function SettingsPage() {
                 </code>
                 <span className="mt-1 block text-xs text-muted">
                   If it asks for a key, any text works. A model that the app names gets loaded if it
-                  is one of yours. Any other name uses the model you have loaded.
+                  is one of yours. Any other name uses the model you have loaded. Your chats go first and
+                  keep their models, so an app that needs another model waits until 2 minutes after your
+                  last reply.
                 </span>
               </p>
             )}

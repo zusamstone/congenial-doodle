@@ -12,9 +12,11 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 import image_apps
+from card import GraphicsCard, Stopped
 from image_apps import ImageAppError, ImageSettings, basic_workflow, fill_workflow, find_prompt
 from tests.test_api import FakeEngine, client, engine, messages, new_chat, reply  # noqa: F401
 
+GIB = 1024**3
 PNG = b"\x89PNG\r\n\x1a\n fox"
 
 
@@ -28,6 +30,7 @@ class FakeApp:
         self.error: str | None = None
         self.jobs: dict[str, dict[str, Any]] = {}
         self.stopped = threading.Event()
+        self.held = 0  # Graphics memory of its model
         app = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -68,7 +71,9 @@ class FakeApp:
 
     def comfy(self, method: str, path: str, data: Any) -> Any:
         if path == "/system_stats":
-            return {"system": {"comfyui_version": "0.50.0"}, "devices": [{"type": "cpu"}]}
+            card = {"type": "cuda", "torch_vram_total": self.held, "vram_free": 6 * GIB - self.held}
+            devices = [card if self.held else {"type": "cpu"}]
+            return {"system": {"comfyui_version": "0.50.0"}, "devices": devices}
         if path == "/models/checkpoints":
             return ["sd_turbo.safetensors", "sdxl.safetensors"]
         if path == "/prompt":
@@ -124,7 +129,14 @@ def app(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeApp]:
 
 
 @pytest.fixture
-def connected(client: TestClient, app: FakeApp) -> Iterator[TestClient]:  # noqa: F811
+def connected(
+    client: TestClient, app: FakeApp, engine: FakeEngine,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> Iterator[TestClient]:
+    async def load(_services: Any, _db: Any, model: str, *_: Any, **_named: Any) -> None:
+        await engine.load(model, None, None)
+
+    monkeypatch.setattr("api.routes.models.load", load)  # There is no file of this model
     images = {"url": app.url, "describe": False}
     client.patch("/api/system/settings", json={"images": images}).raise_for_status()
     yield client
@@ -306,3 +318,59 @@ async def test_says_when_an_app_cannot_free_the_card(app: FakeApp) -> None:
     app.kind = "nothing"  # stable-diffusion.cpp has no address for it
     note = await made.release(free=True)
     assert note and "can't free the graphics card" in note
+
+
+async def test_waits_until_the_memory_is_free(
+    app: FakeApp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app.held = 5 * GIB
+    made = await image_apps.connect(app.url)
+    releasing = asyncio.create_task(made.release(free=True))
+    await asyncio.sleep(0.3)
+    assert "/free" in app.paths() and not releasing.done()
+    app.held = GIB // 2
+    assert await releasing is None
+
+    monkeypatch.setattr(image_apps, "FREE_TIMEOUT", 0.05)
+    app.held = 5 * GIB
+    note = await (await image_apps.connect(app.url)).release(free=True)
+    assert note and "still holds graphics memory" in note
+
+
+def test_brings_the_chat_model_back(
+    connected: TestClient, app: FakeApp, engine: FakeEngine,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    order: list[str] = []
+
+    async def load(_services: Any, _db: Any, model: str, *_: Any, **_named: Any) -> None:
+        order.append("/free" if "/free" in app.paths() else "too early")
+        await engine.load(model, None, None)
+
+    monkeypatch.setattr("api.routes.models.load", load)
+    asked = connected.get("/api/system/engine").json()
+    assert asked["card"] is None
+    chat = new_chat(connected)
+    make(connected, chat, content="A fox")
+    # A message that comes while the model is away waits for it.
+    reply(connected, chat, content="Hello")
+    assert order == ["/free"] and engine.model == asked["model"]
+
+    app.error = "It broke"
+    make(connected, chat, content="A cat")
+    reply(connected, chat, content="Hello")
+    assert len(order) == 2 and engine.status == "ready"
+
+
+async def test_stop_in_the_note_ends_the_picture(app: FakeApp) -> None:
+    app.endless = True
+    made = await image_apps.connect(app.url)
+    card = GraphicsCard()
+    turn = await card.take("job", "Making a picture")
+    asyncio.get_running_loop().call_later(0.2, card.stop)
+    steps = made.make("A fox", ImageSettings(), None)
+    with pytest.raises(Stopped):
+        while await turn.run(anext(steps, None)):
+            pass
+    await made.release(free=False)
+    assert "/interrupt" in app.paths()

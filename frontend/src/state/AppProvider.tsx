@@ -25,6 +25,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   /** The chat whose messages a reply is changing right now. */
   const writing = useRef<number | null>(null);
   const loadingNow = useRef<{ id: string; done: Promise<void> } | null>(null);
+  /** The model the person used last, which new chats get. */
+  const [lastModel, setLastModel] = useState(() => localStorage.getItem(LAST_MODEL));
   const engineKind = useRef<string | null>(null);
 
   const refreshModels = useCallback(
@@ -61,7 +63,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [refreshChats, refreshModels, refreshDownloads, refreshHardware]);
 
   // Follow the engine closely while it is busy, and loosely otherwise.
-  const busy = engine?.status === 'installing' || engine?.status === 'loading';
+  const silent = live?.running && !live.text && !live.thinking && !live.picture;
+  const busy =
+    engine?.status === 'installing' || engine?.status === 'loading' || engine?.card?.kind === 'job' || silent;
   useEffect(() => {
     let cancelled = false;
     const poll = async () => {
@@ -119,6 +123,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       });
       setEngine(loaded);
       localStorage.setItem(LAST_MODEL, id);
+      setLastModel(id);
       rememberModel(id);
     } catch (error) {
       setEngine(await api.get<EngineState>('/system/engine').catch(() => null));
@@ -180,6 +185,45 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [refreshChats],
   );
 
+  const modelOf = useCallback<AppState['modelOf']>(
+    (chatId) => {
+      const own = chats.find((chat) => chat.id === chatId)?.model;
+      // Another app may have loaded something else meanwhile, so the loaded one comes later.
+      const known = [own, lastModel].find((id) => id && models.some((model) => model.id === id));
+      return known ?? (engine?.status === 'ready' ? engine.model : null) ?? models[0]?.id ?? null;
+    },
+    [chats, engine, lastModel, models],
+  );
+
+  const chooseModel = useCallback<AppState['chooseModel']>(
+    async (chatId, id) => {
+      const before = chats.find((chat) => chat.id === chatId)?.model;
+      const keep = (model: string | null) => {
+        setChats((all) => all.map((chat) => (chat.id === chatId ? { ...chat, model } : chat)));
+        return api.patch<Chat>(`/chat/${chatId}`, { model });
+      };
+      // At once, so that a message sent while it loads gets this model.
+      if (chatId) await keep(id);
+      if (abort.current) {
+        // The reply that is being written ends with its own model. The next one loads this.
+        setLastModel(id);
+        return;
+      }
+      try {
+        await loadModel(id);
+      } catch (error) {
+        if (chatId) await keep(before ?? null).catch(() => undefined);
+        throw error;
+      }
+    },
+    [chats, loadModel],
+  );
+
+  const stopOtherUse = useCallback(async () => {
+    await api.post('/system/card/stop');
+    setEngine(await api.get<EngineState>('/system/engine'));
+  }, []);
+
   const stop = useCallback(() => abort.current?.abort(), []);
 
   const deleteChat = useCallback(
@@ -191,21 +235,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [live?.chatId, stop],
   );
 
-  const ensureModel = useCallback(async (wanted?: string) => {
+  /** Load what a chat needs, and say which model that is. */
+  const ensureModel = useCallback(async (chatId: number, wanted?: string) => {
+    const own = chats.find((chat) => chat.id === chatId)?.model;
     // A message can be sent while the person's choice is still loading.
     const { current } = loadingNow;
-    if (current && (!wanted || wanted === current.id)) return current.done;
-    if (wanted) {
-      if (engine?.status !== 'ready' || engine.model !== wanted) await loadModel(wanted);
-      return;
-    }
-    // Bring back the model from last time, so reopening the app just works.
-    if (engine?.status === 'ready') return;
-    const last = localStorage.getItem(LAST_MODEL);
-    const model = models.find((m) => m.id === last) ?? models[0];
+    const model = wanted ?? (current && !own ? current.id : modelOf(chatId));
     if (!model) throw new Error('Download a model first. Open Find models to choose one.');
-    await loadModel(model.id);
-  }, [engine, loadModel, models]);
+    if (current?.id === model) await current.done;
+    else if (engine?.status !== 'ready' || engine.model !== model) await loadModel(model);
+    return model;
+  }, [chats, engine, loadModel, modelOf]);
 
   const addSummary = useCallback(
     (chatId: number, summary: ChatSummary) =>
@@ -231,8 +271,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setLive({ ...start, shortening: 0 });
       let error: string | null = null;
       try {
-        await ensureModel();
-        for await (const event of streamShortening(chatId, controller.signal)) {
+        const model = await ensureModel(chatId);
+        for await (const event of streamShortening(chatId, model, controller.signal)) {
           if (event.type === 'shortening') setLive({ ...start, shortening: event.progress });
           else if (event.type === 'shortened') addSummary(chatId, event.summary);
           else if (event.type === 'error') error = event.error;
@@ -289,9 +329,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       let arrived = false;
       const unfinished = continuing ? messages[chatId]?.at(-1) : undefined;
       try {
-        // A picture works without a chat model, and doesn't load one just for its description.
-        if (!picture) await ensureModel(model);
         const request = {
+          // A picture works without a chat model, and doesn't load one just for its description.
+          model: picture ? undefined : await ensureModel(chatId, model),
           content,
           continue_reply: continuing,
           replace_from: replaceFrom,
@@ -391,12 +431,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
     () => ({
       chats, models, hardware, engine, downloads, offline, messages, summaries, live, unsent,
       refreshChats, refreshModels, refreshHardware, refreshDownloads, loadModel, unloadModel, installEngine,
+      modelOf, chooseModel, stopOtherUse,
       openChat, createChat, updateChat, deleteChat, reply, makePicture, retryWith, continueReply,
       editReply, chooseVersion, copyChat, shorten, updateSummary, stop,
     }),
     [
       chats, models, hardware, engine, downloads, offline, messages, summaries, live, unsent,
       refreshChats, refreshModels, refreshHardware, refreshDownloads, loadModel, unloadModel, installEngine,
+      modelOf, chooseModel, stopOtherUse,
       openChat, createChat, updateChat, deleteChat, reply, makePicture, retryWith, continueReply,
       editReply, chooseVersion, copyChat, shorten, updateSummary, stop,
     ],

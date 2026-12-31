@@ -20,13 +20,15 @@ const STARTERS = [
 interface Props {
   starters?: boolean;
   running: boolean;
+  /** What writes the next reply. */
+  model: string | null;
   /** Comes back into the field, so that it doesn't have to be written again. */
   unsent?: Unsent | null;
   onSend: (text: string, files: AttachedFile[], picture: boolean) => void;
   onStop: () => void;
 }
 
-export function Composer({ starters = false, running, unsent = null, onSend, onStop }: Props) {
+export function Composer({ starters = false, running, model, unsent = null, onSend, onStop }: Props) {
   const { engine } = useApp();
   const [text, setText] = useState(unsent?.text ?? '');
   const [files, setFiles] = useState<AttachedFile[]>(unsent?.files ?? []);
@@ -99,11 +101,13 @@ export function Composer({ starters = false, running, unsent = null, onSend, onS
     setProblem(null);
   };
 
+  // Another app may have loaded a different model, which says nothing about this chat.
+  const loaded = engine?.status === 'ready' && engine.model === model ? engine : null;
   const tokens = files.reduce((sum, file) => sum + file.tokens, 0);
   const blind =
-    !picture && engine?.status === 'ready' && !engine.sees_pictures && files.some((file) => file.picture);
+    !picture && loaded && !loaded.sees_pictures && files.some((file) => file.picture);
   // The backend decides this exactly, and says so with the reply.
-  const tooLong = engine?.context && tokens > engine.context * 0.5 ? engine.context : null;
+  const tooLong = loaded?.context && tokens > loaded.context * 0.5 ? loaded.context : null;
 
   const box = (
     <div
@@ -182,6 +186,9 @@ export function Composer({ starters = false, running, unsent = null, onSend, onS
             {imageApp.problem ? 'Picture settings' : 'Connect one'}
           </Link>
         </p>
+      )}
+      {picture && imageApp?.note && (
+        <p role="status" className="px-5 pt-2 text-xs text-muted">{imageApp.note}</p>
       )}
       <div className="flex items-end gap-1 p-2">
         <button

@@ -43,6 +43,12 @@ export interface AppState {
   refreshHardware: () => Promise<void>;
   refreshDownloads: () => Promise<void>;
   loadModel: (id: string, context?: number) => Promise<void>;
+  /** The model that writes the next reply in a chat, or in a new one. */
+  modelOf: (chatId: number | null) => string | null;
+  /** Use another model, and keep it for this chat. */
+  chooseModel: (chatId: number | null, id: string) => Promise<void>;
+  /** Stop another app or a job that is using the graphics card. */
+  stopOtherUse: () => Promise<void>;
   unloadModel: () => Promise<void>;
   /** Set up or update the engine, and change what it runs models on. */
   installEngine: (wanted?: EngineChoice) => Promise<void>;

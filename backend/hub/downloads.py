@@ -280,13 +280,13 @@ class DownloadManager:
             client.http_client() as http,
             http.stream("GET", url, headers=headers) as response,
         ):
-            if response.status_code in (401, 403):
+            if client.needs_login(response):
                 raise DownloadError(
                     "This model needs a Hugging Face login. Accept its terms on huggingface.co, "
                     "then paste your access token in Settings (or add HF_TOKEN=... to "
                     f"{settings_file()})."
                 )
-            if response.status_code == 404:
+            if response.status_code in (401, 404):
                 raise DownloadError("The file is no longer on Hugging Face.")
             response.raise_for_status()
             if offset and response.status_code != 206:

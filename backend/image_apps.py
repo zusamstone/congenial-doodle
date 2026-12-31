@@ -12,20 +12,19 @@ import random
 import re
 import uuid
 from contextlib import suppress
-from typing import Any, AsyncGenerator, Dict, Iterator, List, Optional, Tuple
+from typing import Any, AsyncGenerator, Awaitable, Callable, Dict, Iterator, List, Optional, Tuple
 from urllib.parse import urlparse
 
 import httpx
 from loguru import logger
 from pydantic import BaseModel, Field, field_validator
 
-from graphics_card import wait_for_memory
-
 # Where these apps are found unless the person changed it.
 USUAL_PORTS = (8188, 8000, 7860, 7861, 8368, 1234)
 _LOCAL = {"localhost": "127.0.0.1", "127.0.0.1": "127.0.0.1", "::1": "[::1]"}
 MAX_PICTURE = 60 * 1024 * 1024
 STOP_TIMEOUT = 120  # Some apps only stop after the step or picture they are at
+FREE_TIMEOUT = 20  # The driver gives memory back a moment after the app let go of it
 CHECK_EVERY = 0.5
 _KEEPS = 1024**3  # What a program keeps on the card for itself, even without a model
 
@@ -38,6 +37,18 @@ _SMALL = re.compile(
 
 class ImageAppError(Exception):
     """A problem with the image app, worded for the person."""
+
+
+async def _wait_for_memory(
+    wanted: int, measure: Callable[[], Awaitable[Optional[int]]], timeout: float
+) -> bool:
+    """Wait until this much graphics memory is free. True as well if nobody can measure it."""
+    deadline = asyncio.get_running_loop().time() + timeout
+    while (free := await measure()) is not None and free < wanted:
+        if asyncio.get_running_loop().time() >= deadline:
+            return False
+        await asyncio.sleep(CHECK_EVERY)
+    return True
 
 
 def local_address(value: str) -> str:
@@ -271,7 +282,7 @@ class ImageApp:
                 async def measure() -> Optional[int]:
                     return (await self._memory())[1]
 
-                if not await wait_for_memory(before + (held - _KEEPS) // 2, measure, 20):
+                if not await _wait_for_memory(before + (held - _KEEPS) // 2, measure, FREE_TIMEOUT):
                     return f"{self.name} still holds graphics memory, so replies may be slower."
             return None
         except ImageAppError as error:

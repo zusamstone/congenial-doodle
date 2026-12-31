@@ -7,7 +7,7 @@ import { Layout } from './Layout';
 
 it('closes the model menu with Escape without stopping the reply', async () => {
   const stop = vi.fn();
-  const app = { stop, chats: [], models: [], messages: {}, summaries: {}, engine: null };
+  const app = { stop, chats: [], models: [], messages: {}, summaries: {}, engine: null, live: null, modelOf: () => null };
   render(
     <AppContext value={app as unknown as AppState}>
       <MemoryRouter>

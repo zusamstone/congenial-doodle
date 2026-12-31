@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 import image_apps
 from database.db import get_db
 from image_apps import ComfyUI, ImageAppError
-from services import load_settings, load_workflow, save_workflow
+from services import Services, get_services, load_settings, load_workflow, save_workflow
 
 router = APIRouter()
 
@@ -19,6 +19,7 @@ class ImageAppState(BaseModel):
     connected: bool
     name: Optional[str] = None
     problem: Optional[str] = None
+    note: Optional[str] = None  # What went wrong when it gave the graphics card back
     models: List[str] = []
     takes_workflows: bool = False
     has_workflow: bool = False
@@ -26,7 +27,9 @@ class ImageAppState(BaseModel):
 
 
 @router.get("/")
-async def state(db: AsyncSession = Depends(get_db)) -> ImageAppState:
+async def state(
+    services: Services = Depends(get_services), db: AsyncSession = Depends(get_db)
+) -> ImageAppState:
     """Look whether the chosen image app is open."""
     settings = (await load_settings(db)).images
     has_workflow = await load_workflow(db) is not None
@@ -36,7 +39,7 @@ async def state(db: AsyncSession = Depends(get_db)) -> ImageAppState:
         app = await image_apps.connect(settings.url)
         try:
             return ImageAppState(
-                connected=True, name=app.name, models=await app.models(),
+                connected=True, name=app.name, note=services.image_note, models=await app.models(),
                 takes_workflows=isinstance(app, ComfyUI), has_workflow=has_workflow,
                 recipe=image_apps.recipe_for(await app.with_model(settings)),
             )
