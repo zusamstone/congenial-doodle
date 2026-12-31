@@ -174,7 +174,8 @@ def _add(summary: Optional[str], written: str) -> str:
 def _with_lost_facts(notes: str, condensed: str, longest: int) -> str:
     """
     Put back the lines whose code, numbers or names went missing, the newest first, as long
-    as they fit. Of long lines, only the sentences that are concerned. They go in front, because the later one of two notes counts.
+    as they fit. Of long lines, only the sentences that are concerned. They go in front,
+    because the later one of two notes counts.
     """
     sentences = [
         part for line in notes.splitlines()
