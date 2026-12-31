@@ -297,6 +297,11 @@ async def details(
             variant.size += projector["size"]
         variant.estimate = fit.estimate(variant.size, hardware, params, context, shape)
     best = fit.recommend(variants)
+    # A download takes this exact version, so a repository that changes meanwhile can't
+    # give it files that no longer match their checksums.
+    if isinstance(raw.get("sha"), str) and re.fullmatch(r"[0-9a-f]{6,64}", raw["sha"]):
+        for variant in variants:
+            variant.files = [{**file, "revision": raw["sha"]} for file in variant.files]
     # The model fits if there is a version worth suggesting. This is what the search
     # guessed from the model's size, now decided from its real files.
     overall = best.estimate if best else fit.Estimate(fit.TOO_BIG if variants else fit.UNKNOWN)

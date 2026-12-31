@@ -141,6 +141,7 @@ class DownloadManager:
             if (existing.repo_id, existing.variant) == (repo_id, variant):
                 if existing.status in ACTIVE:
                     return existing
+                self._forget_changed(existing, files)
                 del self.downloads[existing.id]
         for file in files:
             safe_target(root, repo_id, file["path"])
@@ -149,6 +150,21 @@ class DownloadManager:
         download.task = asyncio.create_task(self._run(download))
         self._write_notes()
         return download
+
+    @staticmethod
+    def _forget_changed(earlier: Download, files: List[Dict[str, Any]]) -> None:
+        """
+        Delete what is there of files that Hugging Face has replaced since. Going on with
+        them would join two different files, which shows only after the whole download.
+        """
+        now = {file["path"]: file for file in files}
+        for file in earlier.files:
+            new = now.get(file["path"])
+            same = new and (new["size"], new.get("sha256")) == (file["size"], file.get("sha256"))
+            if not same:
+                _part_of(safe_target(earlier.root, earlier.repo_id, file["path"])).unlink(
+                    missing_ok=True
+                )
 
     async def pause(self, download_id: str) -> bool:
         """Stop a download. What is there already stays, to continue later."""
@@ -235,7 +251,9 @@ class DownloadManager:
             return
         target.parent.mkdir(parents=True, exist_ok=True)
         part = _part_of(target)
-        url = f"{client.HUB_URL}/{download.repo_id}/resolve/main/{quote(file['path'])}"
+        # The exact version that the size and checksum are of, when that is known.
+        revision = quote(str(file.get("revision") or "main"), safe="")
+        url = f"{client.HUB_URL}/{download.repo_id}/resolve/{revision}/{quote(file['path'])}"
 
         attempt = 0
         while not part.exists() or part.stat().st_size < file["size"]:
