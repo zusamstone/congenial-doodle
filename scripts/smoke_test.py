@@ -164,7 +164,15 @@ def check(client: httpx.Client) -> None:
     ok(client.post("/api/models/unload"))
     answer = ok(client.post("/v1/chat/completions", json=ask)).json()
     print("For another app:", answer["choices"][0]["message"]["content"])
+    # The local server has a port of its own, which closes with it.
+    server = "http://127.0.0.1:8001/v1/models"
+    assert ok(httpx.get(server, trust_env=False)).json()["data"], "No models on the local server"
     ok(client.patch("/api/system/settings", json={"other_apps": False}))
+    try:
+        httpx.get(server, trust_env=False)
+        raise AssertionError("The local server still answers")
+    except httpx.ConnectError:
+        pass
 
     # Shortening a chat, with a first message that is far longer than any summary.
     story = "The garden has beans, peas and twelve tomato plants. Anna waters it daily. " * 80

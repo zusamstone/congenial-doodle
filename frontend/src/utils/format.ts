@@ -3,6 +3,10 @@ export function formatSize(bytes: number): string {
   return `${Math.max(1, Math.round(bytes / 1e6))} MB`;
 }
 
+/** For small files, such as a log. */
+export const formatFileSize = (bytes: number) =>
+  bytes < 1e6 ? `${Math.max(1, Math.round(bytes / 1000))} KB` : `${(bytes / 1e6).toFixed(1)} MB`;
+
 /** Memory is sold in binary units, so 8 GiB is shown as 8 GB. */
 export const formatMemory = (bytes: number) => `${Math.round(bytes / 1024 ** 3)} GB`;
 

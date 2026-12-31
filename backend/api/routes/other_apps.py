@@ -19,7 +19,7 @@ from services import Services, get_services, load_settings
 
 router = APIRouter()
 
-OFF = "Turn on \"Let other apps use your models\" in Congenial Doodle's settings first."
+OFF = "Start the server first, on the page Local server in Congenial Doodle."
 
 
 def _refuse(status: int, message: str) -> JSONResponse:

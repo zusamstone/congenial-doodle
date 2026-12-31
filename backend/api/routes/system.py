@@ -12,6 +12,8 @@ import report
 from database.db import get_db
 from engine.runtime import EngineError, Wanted
 from hub import fit
+from local_server import PortTakenError, local_server
+from server_log import server_log
 from services import AppSettings, Services, get_services, load_settings, save_settings
 from utils.config import settings as config_settings
 
@@ -126,7 +128,12 @@ async def update_settings(
         before = await load_settings(db)
         after = AppSettings.model_validate({**before.model_dump(), **changes})
         await asyncio.to_thread(_check_folders, before, after, changes)
+        if {"other_apps", "server_port"} & changes.keys():
+            await local_server.apply(after)
         settings = await save_settings(db, changes)
+        server_log.record = settings.server_log
+    except PortTakenError as error:
+        raise HTTPException(409, str(error)) from error
     except ValidationError as error:
         message = error.errors()[0]["msg"].removeprefix("Value error, ")
         raise HTTPException(422, message) from error

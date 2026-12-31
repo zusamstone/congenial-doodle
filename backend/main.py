@@ -18,10 +18,22 @@ from sqlalchemy.exc import OperationalError
 from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from api.routes import chat, files, folders, hub, models, other_apps, system, system_prompts
-from database.db import close_db, init_db, why_not_saved
+from api.routes import (
+    chat,
+    files,
+    folders,
+    hub,
+    models,
+    other_apps,
+    server,
+    system,
+    system_prompts,
+)
+from database.db import async_session_maker, close_db, init_db, why_not_saved
 from engine.server import stop_leftover_server
-from services import services
+from local_server import local_server
+from server_log import Watched, server_log
+from services import load_settings, services
 from utils.config import settings
 from utils.portable_paths import ensure_data_directories, get_interface_dir, get_logs_dir
 from utils.safe_paths import inside
@@ -40,10 +52,15 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     )
     await init_db()
     await asyncio.to_thread(stop_leftover_server)
+    async with async_session_maker() as db:
+        chosen = await load_settings(db)
+    server_log.record = chosen.server_log
+    await local_server.start_with_app(chosen)
     detection = asyncio.create_task(services.hardware())
     logger.info("Congenial Doodle {} is ready", settings.VERSION)
     idle = asyncio.create_task(services.unload_when_idle())
     yield
+    await local_server.stop()
     idle.cancel()
     detection.cancel()
     await services.shutdown()
@@ -103,6 +120,8 @@ class OnlyLocal:
 
 
 app.add_middleware(OnlyLocal)
+# Outside of the other, so that the person also sees which apps were refused.
+app.add_middleware(Watched, is_on=lambda: local_server.on)
 
 
 @app.exception_handler(OperationalError)
@@ -132,8 +151,18 @@ app.include_router(hub.router, prefix="/api/hub", tags=["hub"])
 app.include_router(files.router, prefix="/api/files", tags=["files"])
 app.include_router(system.router, prefix="/api/system", tags=["system"])
 app.include_router(other_apps.router, prefix="/v1", tags=["other apps"])
+app.include_router(server.router, prefix="/api/server", tags=["server"])
 app.include_router(folders.router, prefix="/api/folders", tags=["folders"])
 app.include_router(system_prompts.router, prefix="/api/system-prompts", tags=["system-prompts"])
+
+# The port for other apps has only their routes, so nothing there reaches chats or settings.
+for_other_apps = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+for_other_apps.include_router(other_apps.router, prefix="/v1")
+for_other_apps.add_middleware(OnlyLocal)
+for_other_apps.add_middleware(Watched, is_on=lambda: local_server.on)
+for_other_apps.add_exception_handler(OperationalError, storage_error)  # type: ignore[arg-type]
+for_other_apps.add_exception_handler(Exception, unexpected_error)
+local_server.app = for_other_apps
 
 if (FRONTEND / "assets").is_dir():
     app.mount("/assets", StaticFiles(directory=FRONTEND / "assets"), name="assets")

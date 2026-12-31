@@ -501,3 +501,46 @@ it('shows where each model is on the disk', async () => {
   expect(await screen.findByText(/in D:\\more/)).toBeTruthy();
   RESPONSES['/api/models/'] = [];
 });
+
+it('starts the local server, and records and deletes requests only when asked', async () => {
+  const settings = { other_apps: false, server_port: 8001, server_log: 'off' };
+  const server = { running: false, error: null, current: [], log_path: 'C:\\logs\\local-server.jsonl', log_size: 0 };
+  RESPONSES['/api/system/settings'] = settings;
+  RESPONSES['/api/server/'] = server;
+  RESPONSES['/api/server/log'] = [];
+  window.history.pushState({}, '', '/server');
+  render(<App />);
+  expect(await screen.findByText('Stopped')).toBeTruthy();
+  expect(screen.getByText('http://127.0.0.1:8001/v1')).toBeTruthy();
+  expect(screen.getByRole('radio', { name: /Don't record/ })).toHaveProperty('checked', true);
+  expect(screen.getByRole('button', { name: 'Delete log' })).toHaveProperty('disabled', true);
+
+  RESPONSES['PATCH /api/system/settings'] = { ...settings, other_apps: true };
+  RESPONSES['/api/server/'] = {
+    ...server, running: true, log_size: 300,
+    current: [{ id: 1, app: 'Zed', path: '/v1/chat/completions', model: 'a/b/small.gguf', writing: true, seconds: 3.2 }],
+  };
+  RESPONSES['/api/server/log'] = [{
+    time: 1798689211, seconds: 2.5, app: 'My editor', path: '/v1/chat/completions', model: null, status: 200,
+    stopped: false, tokens: 12, error: null, question: 'Why?', answer: 'Because.',
+  }];
+  await userEvent.click(screen.getByRole('button', { name: 'Start' }));
+  expect(bodies.at(-1)).toEqual({ other_apps: true });
+  expect(await screen.findByText('Running')).toBeTruthy();
+  expect(await screen.findByText('Zed')).toBeTruthy();
+  expect(await screen.findByText('Because.')).toBeTruthy();
+
+  await userEvent.click(screen.getByRole('radio', { name: /Requests only/ }));
+  expect(bodies.at(-1)).toEqual({ server_log: 'requests' });
+
+  const port = screen.getByRole('textbox', { name: 'Port' });
+  await userEvent.clear(port);
+  await userEvent.type(port, '80');
+  expect(screen.getByRole('button', { name: 'Change' })).toHaveProperty('disabled', true);
+  expect(screen.getByText('Enter a number from 1024 to 65535.')).toBeTruthy();
+
+  await userEvent.click(screen.getByRole('button', { name: 'Delete log' }));
+  await userEvent.click(screen.getByRole('button', { name: 'Delete' }));
+  await waitFor(() => expect(requests.filter((url) => url === '/api/server/log').length).toBeGreaterThan(1));
+  delete RESPONSES['PATCH /api/system/settings'];
+});

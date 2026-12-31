@@ -18,6 +18,7 @@ from engine.server import Engine
 from hub import client
 from hub.downloads import DownloadManager
 from hub.fit import DEFAULT_CONTEXT
+from server_log import Record
 from utils.hardware_detection import HardwareInfo, get_hardware_info
 from utils.portable_paths import get_data_dir, get_models_dir
 
@@ -55,6 +56,8 @@ class AppSettings(BaseModel):
     compact_prompt: str = Field("", max_length=10_000)  # Empty for the app's own
     unload_after: Optional[int] = Field(30, ge=1, le=1440)  # Minutes, or never
     other_apps: bool = False  # Whether other programs on this PC may use the loaded model
+    server_port: int = Field(8001, ge=1024, le=65535)  # Where other programs find the models
+    server_log: Record = "off"  # What is kept of their requests
     lm_studio: bool = True  # Whether to use the models that LM Studio has on this PC
     hf_token: str = Field("", max_length=500)  # Optional token for gated Hugging Face models
 

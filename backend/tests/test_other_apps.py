@@ -26,7 +26,7 @@ def test_is_off_until_turned_on(
     assert client.get("/v1/models").status_code == 403
     refused = client.post("/v1/chat/completions", json=ASK)
     assert refused.status_code == 403
-    assert "settings" in refused.json()["error"]["message"]
+    assert "Local server" in refused.json()["error"]["message"]
 
     assert client.patch("/api/system/settings", json={"other_apps": True}).status_code == 200
     assert client.get("/v1/models").json()["object"] == "list"
