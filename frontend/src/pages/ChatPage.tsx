@@ -7,12 +7,18 @@ import { ContextUse, SummaryNote } from '@/components/ContextUse';
 import { Doodle } from '@/components/Doodle';
 import { MessageView, Thinking } from '@/components/MessageView';
 import { useApp } from '@/state/app';
-import type { AttachedFile, Message } from '@/types';
+import type { AttachedFile, Message, PictureStage } from '@/types';
 import { errorText } from '@/utils/api';
+
+const STAGES: Record<PictureStage, string> = {
+  describing: 'Writing the description',
+  making_room: 'Making room on the graphics card',
+  making: 'Making the picture',
+};
 
 export function ChatPage() {
   const chatId = Number(useParams().chatId) || null;
-  const { chats, messages, summaries, live, unsent, models, engine, openChat, createChat, reply, retryWith, continueReply, editReply, chooseVersion, copyChat, stop } = useApp();
+  const { chats, messages, summaries, live, unsent, models, engine, openChat, createChat, reply, makePicture, retryWith, continueReply, editReply, chooseVersion, copyChat, stop } = useApp();
   const [problem, setProblem] = useState<{ chatId: number | null; text: string } | null>(null);
   const navigate = useNavigate();
   const scroller = useRef<HTMLDivElement>(null);
@@ -40,13 +46,14 @@ export function ChatPage() {
     document.title = title ? `${title} - Congenial Doodle` : 'Congenial Doodle';
   }, [chats, chatId]);
 
-  const send = async (text: string, files: AttachedFile[]) => {
+  const send = async (text: string, files: AttachedFile[], picture: boolean) => {
     following.current = true;
     setProblem(null);
     try {
       const id = chatId ?? (await createChat()).id;
       if (!chatId) navigate(`/chat/${id}`);
-      await reply(id, text, undefined, files.length ? files : undefined);
+      if (picture) await makePicture(id, text);
+      else await reply(id, text, undefined, files.length ? files : undefined);
     } catch (caught) {
       setProblem({ chatId, text: errorText(caught) });
     }
@@ -57,7 +64,7 @@ export function ChatPage() {
       starters={!chatId && models.length > 0}
       running={running}
       unsent={unsent?.chatId === chatId ? unsent : null}
-      onSend={(text, files) => void send(text, files)}
+      onSend={(text, files, picture) => void send(text, files, picture)}
       onStop={stop}
     />
   );
@@ -90,7 +97,16 @@ export function ChatPage() {
   }
 
   const edit = async (message: Message, text: string): Promise<boolean> => {
-    if (message.role === 'user') return reply(chatId, text, message.id);
+    if (message.role === 'user') {
+      const answer = shown?.[shown.indexOf(message) + 1];
+      return answer?.extra?.made_with
+        ? makePicture(chatId, text, message.id)
+        : reply(chatId, text, message.id);
+    }
+    if (message.extra?.made_with) {
+      void makePicture(chatId, undefined, undefined, text);
+      return true;
+    }
     try {
       await editReply(chatId, message.id, text);
       return true;
@@ -109,8 +125,10 @@ export function ChatPage() {
 
   const lastReply = shown?.findLast((message) => message.role === 'assistant');
   const newestSummary = summaries[chatId]?.at(-1);
-  const waiting =
-    typeof current?.shortening === 'number'
+  const making = current?.picture;
+  const waiting = making
+    ? STAGES[making.stage] + (making.progress ? ` (${Math.round(making.progress * 100)}%)` : '')
+    : typeof current?.shortening === 'number'
       ? `Shortening the chat, so that it keeps fitting the model (${Math.round(current.shortening * 100)}%)`
       : engine?.status === 'installing'
       ? 'Setting up the engine. This happens once.'
@@ -141,13 +159,17 @@ export function ChatPage() {
                   )
                 }
                 onBranch={() => void branch(message.id)}
-                onRegenerate={message === lastReply ? () => void reply(chatId) : undefined}
+                onRegenerate={
+                  message === lastReply
+                    ? () => void (message.extra?.made_with ? makePicture(chatId) : reply(chatId))
+                    : undefined
+                }
                 onRetryWith={
-                  message === lastReply && models.length > 1
+                  message === lastReply && models.length > 1 && !message.extra?.made_with
                     ? (model) => void retryWith(chatId, model)
                     : undefined
                 }
-                onContinue={message === shown.at(-1) ? () => void continueReply(chatId) : undefined}
+                onContinue={message === shown.at(-1) && !message.extra?.made_with ? () => void continueReply(chatId) : undefined}
               />
               {newestSummary?.until === message.id && (
                 <SummaryNote key={newestSummary.id} chatId={chatId} summary={newestSummary} busy={running} />
@@ -173,7 +195,7 @@ export function ChatPage() {
             <div role="alert" className="rounded-xl border border-bad/40 bg-bad/10 p-4 text-sm">
               <p>{error}</p>
               {shown?.at(-1)?.role === 'user' && (
-                <button className="btn-plain mt-3" disabled={running} onClick={() => void reply(chatId)}>
+                <button className="btn-plain mt-3" disabled={running} onClick={() => void (making ? makePicture(chatId) : reply(chatId))}>
                   Try again
                 </button>
               )}

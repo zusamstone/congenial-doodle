@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react';
-import { Brain, Check, ChevronLeft, ChevronRight, Copy, FileText, GitBranch, Pencil, RotateCcw, StepForward } from 'lucide-react';
+import { Brain, Check, ChevronLeft, ChevronRight, Copy, Download, FileText, GitBranch, Pencil, RotateCcw, StepForward } from 'lucide-react';
 import type { Message } from '@/types';
 import { modelName } from '@/utils/format';
 import { Markdown } from './Markdown';
@@ -58,7 +58,7 @@ export function MessageView({ message, chatId, busy, onEdit, onRegenerate, onRet
           onChange={(event) => setDraft(event.target.value)}
         />
         <div className="flex items-center justify-end gap-2">
-          <span className="mr-auto text-xs text-muted">{reply ? 'The model will take this as its own words.' : 'Later messages will be replaced.'}</span>
+          <span className="mr-auto text-xs text-muted">{message.extra?.made_with ? 'Makes another picture from exactly these words.' : reply ? 'The model will take this as its own words.' : 'Later messages will be replaced.'}</span>
           <button className="btn-plain" onClick={() => setDraft(null)}>
             Cancel
           </button>
@@ -71,7 +71,7 @@ export function MessageView({ message, chatId, busy, onEdit, onRegenerate, onRet
               });
             }}
           >
-            {reply ? 'Save' : 'Send'}
+            {message.extra?.made_with ? 'Make it' : reply ? 'Save' : 'Send'}
           </button>
         </div>
       </div>
@@ -127,10 +127,25 @@ export function MessageView({ message, chatId, busy, onEdit, onRegenerate, onRet
   const version = message.extra?.version ?? 0;
   const leftOut = message.extra?.left_out;
   const speed = message.extra?.tokens_per_second;
+  const madeWith = message.extra?.made_with;
+  const pictureUrl = `/api/chat/${chatId}/messages/${message.id}/pictures/0?v=${version}`;
   return (
     <div className="group">
       {message.thinking_content && <Thinking text={message.thinking_content} active={false} />}
-      <Markdown>{message.content}</Markdown>
+      {madeWith ? (
+        <figure>
+          <a href={pictureUrl} target="_blank" rel="noreferrer" title="Open in full size">
+            <img
+              className="max-h-[32rem] max-w-full rounded-2xl border"
+              src={pictureUrl}
+              alt={message.content}
+            />
+          </a>
+          <figcaption className="mt-2 text-sm text-muted">{message.content}</figcaption>
+        </figure>
+      ) : (
+        <Markdown>{message.content}</Markdown>
+      )}
       <div className="mt-2 -ml-2 flex items-center">
         {versions > 1 && (
           <span className="mr-1 flex items-center text-xs text-muted">
@@ -156,13 +171,24 @@ export function MessageView({ message, chatId, busy, onEdit, onRegenerate, onRet
           </span>
         )}
         {copyButton}
+        {madeWith && (
+          <a
+            className="btn-icon"
+            aria-label="Save the picture"
+            title="Save the picture"
+            href={pictureUrl}
+            download={message.extra?.files?.[0]?.name ?? 'picture.png'}
+          >
+            <Download className="size-4" />
+          </a>
+        )}
         {onRegenerate && button('Try again', <RotateCcw className="size-4" />, onRegenerate)}
         {onRetryWith && <RetryWith busy={busy} onChoose={onRetryWith} />}
         {onContinue && button('Continue this reply', <StepForward className="size-4" />, onContinue)}
-        {message.content && button('Edit', <Pencil className="size-4" />, () => setDraft(message.content))}
+        {message.content && (!madeWith || onRegenerate) && button(madeWith ? 'Edit the description' : 'Edit', <Pencil className="size-4" />, () => setDraft(message.content))}
         {button('Copy the chat up to here', <GitBranch className="size-4" />, onBranch)}
         <span className="ml-2 truncate text-xs text-muted">
-          {message.extra?.model && modelName(message.extra.model)}
+          {madeWith ? `Made with ${madeWith}` : message.extra?.model && modelName(message.extra.model)}
           {speed ? `, ${speed.toFixed(1)} tokens per second` : ''}
           {message.extra?.edited && ', edited'}
         </span>

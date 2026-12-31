@@ -42,20 +42,22 @@ EARLIER_CHARACTERS = 600  # Of each message. What a picture shows is rarely furt
 DESCRIBE = """\
 You write descriptions for an image generator. It knows nothing about the conversation and \
 only sees your description.
-Describe the picture that the person asks for last, in one paragraph of at most 80 words: what \
-is in it, how it looks, the setting, the light and the style. Keep everything the person \
-asked for, and what still counts from earlier pictures. Put text that must be readable in the \
-picture in quotation marks. Write in English. Write only the description."""
+Describe the picture that the person asks for last, in two or three sentences: what is in it, how \
+it looks, the setting, the light and the style. Keep everything the person asked for, and what \
+still counts from earlier pictures. Write in English. Write only the description, without a list \
+of keywords."""
 
 
 class PictureRequest(BaseModel):
     """
     Ask for a picture. Without `content` the last one is made again as another version.
-    `replace_from` first removes that message and every later one.
+    `replace_from` first removes that message and every later one. With `description` the
+    image app gets exactly these words, which is how a description is edited.
     """
 
     content: Optional[str] = Field(None, min_length=1, max_length=20_000)
     replace_from: Optional[int] = None
+    description: Optional[str] = Field(None, min_length=1, max_length=20_000)
 
 
 async def describe(services: Services, messages: List[Message]) -> Optional[str]:
@@ -171,8 +173,8 @@ async def make_picture(
         yield _event("user", title=title, message=sent.model_dump(mode="json") if sent else None)
         lent = False
         try:
-            description = existing[-1].content
-            if settings.describe:
+            description = request.description or existing[-1].content
+            if settings.describe and not request.description:
                 await services.card.returned()
                 if services.engine.state()["status"] == "ready":
                     yield _event("picture", stage="describing", progress=None)
@@ -187,7 +189,8 @@ async def make_picture(
             lent = True
             async with services.card.lend(app.name, lambda: app.release(leaves), leaves):
                 picture: Optional[bytes] = None
-                async with aclosing(app.make(description, settings, workflow)) as steps:
+                whole = ", ".join(filter(None, [description, settings.style.strip()]))
+                async with aclosing(app.make(whole, settings, workflow)) as steps:
                     async for step in steps:
                         if "picture" in step:
                             picture = step["picture"]

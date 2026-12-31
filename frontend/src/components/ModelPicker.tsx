@@ -9,6 +9,7 @@ import { ModelSettings } from './ModelSettings';
 import { useClosing } from './useClosing';
 
 function label(engine: EngineState | null): string {
+  if (engine?.lent_to && !engine.model) return `Making room for ${engine.lent_to}`;
   if (engine?.status === 'installing') {
     const percent = engine.total ? Math.round((engine.received / engine.total) * 100) : 0;
     return `Setting up the engine, ${percent}%`;
@@ -72,6 +73,9 @@ export function ModelPicker() {
               This model runs on your processor, not on your graphics card, so replies are slower.{' '}
               {engine.problem}
             </p>
+          )}
+          {engine?.card_problem && (
+            <p className="px-3 pt-1 text-xs text-warn">{engine.card_problem}</p>
           )}
           <div className="mt-1 flex items-center justify-between border-t px-1 pt-1.5">
             <Link className="btn text-accent hover:bg-hover" to="/discover" onClick={() => setOpen(false)}>

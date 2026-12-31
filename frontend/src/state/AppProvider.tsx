@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import type { AttachedFile, Chat, ChatSummary, Download, EngineState, Hardware, LocalModel, Message } from '@/types';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { rememberModel } from '@/utils/recentModels';
-import { ApiError, api, errorText, streamReply, streamShortening } from '@/utils/api';
+import { ApiError, api, errorText, streamPicture, streamReply, streamShortening } from '@/utils/api';
 import { AppContext, type AppState, type LiveReply, type Unsent } from './app';
 
 const LAST_MODEL = 'last-model';
@@ -275,7 +275,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const write = useCallback(
     async (
       chatId: number, content?: string, replaceFrom?: number, files?: AttachedFile[],
-      continuing = false, model?: string,
+      continuing = false, model?: string, picture = false, description?: string,
     ) => {
       if (abort.current) return false;
       const controller = new AbortController();
@@ -289,14 +289,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
       let arrived = false;
       const unfinished = continuing ? messages[chatId]?.at(-1) : undefined;
       try {
-        await ensureModel(model);
+        // A picture works without a chat model, and doesn't load one just for its description.
+        if (!picture) await ensureModel(model);
         const request = {
           content,
           continue_reply: continuing,
           replace_from: replaceFrom,
           files: files?.map(({ name, text, picture }) => ({ name, text, picture })),
         };
-        for await (const event of streamReply(chatId, request, controller.signal)) {
+        const events = picture
+          ? streamPicture(chatId, { content, replace_from: replaceFrom, description }, controller.signal)
+          : streamReply(chatId, request, controller.signal);
+        for await (const event of events) {
           if (event.type === 'user') {
             arrived = true;
             setUnsent((message) => (message?.chatId === chatId ? null : message));
@@ -326,6 +330,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
           } else if (event.type === 'shortened') {
             addSummary(chatId, event.summary);
             setLive((state) => state && { ...state, shortening: null });
+          } else if (event.type === 'picture') {
+            const { stage, progress } = event;
+            setLive((state) => state && { ...state, picture: { stage, progress } });
           } else if (event.type === 'done') {
             if (event.message) append(event.message);
             else reload = true;
@@ -344,7 +351,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         abort.current = null;
         writing.current = null;
         if (content && replaceFrom === undefined && !arrived) {
-          setUnsent({ chatId, text: content, files: files ?? [] });
+          setUnsent({ chatId, text: content, files: files ?? [], picture });
         }
         if (reload) await openChat(chatId).catch(() => undefined);
         if (controller.signal.aborted || error) {
@@ -352,7 +359,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           await new Promise((resolve) => setTimeout(resolve, 250));
           await openChat(chatId).catch(() => undefined);
         }
-        setLive(error ? { chatId, text: '', thinking: '', error, running: false } : null);
+        setLive(error ? { chatId, text: '', thinking: '', error, running: false, picture: picture ? { stage: 'making', progress: null } : undefined } : null);
       }
       return arrived;
     },
@@ -360,6 +367,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
   );
   const reply = useCallback<AppState['reply']>(
     (chatId, content, replaceFrom, files) => write(chatId, content, replaceFrom, files),
+    [write],
+  );
+  const makePicture = useCallback<AppState['makePicture']>(
+    (chatId, content, replaceFrom, description) =>
+      write(chatId, content, replaceFrom, undefined, false, undefined, true, description),
     [write],
   );
   const retryWith = useCallback<AppState['retryWith']>(
@@ -379,13 +391,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
     () => ({
       chats, models, hardware, engine, downloads, offline, messages, summaries, live, unsent,
       refreshChats, refreshModels, refreshHardware, refreshDownloads, loadModel, unloadModel, installEngine,
-      openChat, createChat, updateChat, deleteChat, reply, retryWith, continueReply,
+      openChat, createChat, updateChat, deleteChat, reply, makePicture, retryWith, continueReply,
       editReply, chooseVersion, copyChat, shorten, updateSummary, stop,
     }),
     [
       chats, models, hardware, engine, downloads, offline, messages, summaries, live, unsent,
       refreshChats, refreshModels, refreshHardware, refreshDownloads, loadModel, unloadModel, installEngine,
-      openChat, createChat, updateChat, deleteChat, reply, retryWith, continueReply,
+      openChat, createChat, updateChat, deleteChat, reply, makePicture, retryWith, continueReply,
       editReply, chooseVersion, copyChat, shorten, updateSummary, stop,
     ],
   );

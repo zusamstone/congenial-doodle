@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  ArrowUp, Code, FileText, Lightbulb, LoaderCircle, Paperclip, PenLine, Square, Telescope, X,
+  ArrowUp, Code, FileText, Image as ImageIcon, Lightbulb, LoaderCircle, Paperclip, PenLine, Square, Telescope, X,
 } from 'lucide-react';
 import clsx from 'clsx';
+import { Link } from 'react-router-dom';
 import { useApp, type Unsent } from '@/state/app';
-import type { AttachedFile } from '@/types';
-import { errorText, readFile } from '@/utils/api';
+import type { AttachedFile, ImageAppState } from '@/types';
+import { api, errorText, readFile } from '@/utils/api';
 import { describeContext } from '@/utils/format';
 
 /** Beginnings of a message, for someone who doesn't know what to ask yet. */
@@ -21,7 +22,7 @@ interface Props {
   running: boolean;
   /** Comes back into the field, so that it doesn't have to be written again. */
   unsent?: Unsent | null;
-  onSend: (text: string, files: AttachedFile[]) => void;
+  onSend: (text: string, files: AttachedFile[], picture: boolean) => void;
   onStop: () => void;
 }
 
@@ -29,12 +30,16 @@ export function Composer({ starters = false, running, unsent = null, onSend, onS
   const { engine } = useApp();
   const [text, setText] = useState(unsent?.text ?? '');
   const [files, setFiles] = useState<AttachedFile[]>(unsent?.files ?? []);
+  /** Whether the message asks the image app for a picture. */
+  const [picture, setPicture] = useState(unsent?.picture ?? false);
+  const [imageApp, setImageApp] = useState<ImageAppState | null>(null);
   const [seen, setSeen] = useState(unsent);
   if (unsent !== seen) {
     setSeen(unsent);
     if (unsent && !text && !files.length) {
       setText(unsent.text);
       setFiles(unsent.files);
+      setPicture(unsent.picture ?? false);
     }
   }
   const [reading, setReading] = useState(0);
@@ -49,6 +54,23 @@ export function Composer({ starters = false, running, unsent = null, onSend, onS
     area.current.style.height = 'auto';
     area.current.style.height = `${Math.min(area.current.scrollHeight, 240)}px`;
   }, [text]);
+
+  // It may have been opened or closed since the last time.
+  useEffect(() => {
+    if (!picture) return;
+    let current = true;
+    const look = () =>
+      api
+        .get<ImageAppState>('/images/')
+        .then((state) => current && setImageApp(state))
+        .catch(() => undefined);
+    void look();
+    const timer = window.setInterval(look, 5000);
+    return () => {
+      current = false;
+      window.clearInterval(timer);
+    };
+  }, [picture]);
 
   const attach = async (chosen: File[]) => {
     setProblem(null);
@@ -66,10 +88,12 @@ export function Composer({ starters = false, running, unsent = null, onSend, onS
     area.current?.focus();
   };
 
-  const ready = text.trim() !== '' && !running && reading === 0;
+  const ready =
+    text.trim() !== '' && !running && reading === 0 &&
+    (!picture || (imageApp?.connected === true && files.length === 0));
   const send = () => {
     if (!ready) return;
-    onSend(text.trim(), files);
+    onSend(text.trim(), files, picture);
     setText('');
     setFiles([]);
     setProblem(null);
@@ -77,7 +101,7 @@ export function Composer({ starters = false, running, unsent = null, onSend, onS
 
   const tokens = files.reduce((sum, file) => sum + file.tokens, 0);
   const blind =
-    engine?.status === 'ready' && !engine.sees_pictures && files.some((file) => file.picture);
+    !picture && engine?.status === 'ready' && !engine.sees_pictures && files.some((file) => file.picture);
   // The backend decides this exactly, and says so with the reply.
   const tooLong = engine?.context && tokens > engine.context * 0.5 ? engine.context : null;
 
@@ -146,6 +170,19 @@ export function Composer({ starters = false, running, unsent = null, onSend, onS
           about the whole text, choose a longer conversation length in the model's settings.
         </p>
       )}
+      {picture && files.length > 0 && (
+        <p role="status" className="px-5 pt-2 text-xs text-warn">
+          Files can't go along with a picture yet. Remove them, or turn off the picture button.
+        </p>
+      )}
+      {picture && imageApp && !imageApp.connected && (
+        <p role="status" className="px-5 pt-2 text-xs text-warn">
+          {imageApp.problem ?? 'Pictures come from an image app on this PC, such as ComfyUI or Forge.'}{' '}
+          <Link className="underline" to="/settings#pictures">
+            {imageApp.problem ? 'Picture settings' : 'Connect one'}
+          </Link>
+        </p>
+      )}
       <div className="flex items-end gap-1 p-2">
         <button
           className="btn-icon size-10 shrink-0"
@@ -154,6 +191,18 @@ export function Composer({ starters = false, running, unsent = null, onSend, onS
           onClick={() => picker.current?.click()}
         >
           <Paperclip className="size-4.5" />
+        </button>
+        <button
+          className={clsx('btn-icon size-10 shrink-0', picture && 'bg-accent/15 text-accent')}
+          aria-label="Make a picture"
+          aria-pressed={picture}
+          title="Make a picture with your image app"
+          onClick={() => {
+            setPicture(!picture);
+            area.current?.focus();
+          }}
+        >
+          <ImageIcon className="size-4.5" />
         </button>
         <input
           ref={picker}
@@ -172,7 +221,7 @@ export function Composer({ starters = false, running, unsent = null, onSend, onS
           rows={1}
           value={text}
           aria-label="Message"
-          placeholder={files.length > 0 ? 'Ask about your files' : 'Ask anything'}
+          placeholder={picture ? 'Describe a picture' : files.length > 0 ? 'Ask about your files' : 'Ask anything'}
           className="max-h-60 min-w-0 flex-1 resize-none bg-transparent py-2 outline-none"
           onChange={(event) => setText(event.target.value)}
           onPaste={(event) => {

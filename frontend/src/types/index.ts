@@ -89,6 +89,8 @@ export interface Message {
     version?: number;
     /** Names of files that were too long, so the model saw parts of them. */
     partly_read?: string[];
+    /** The image app that made the picture in this reply. */
+    made_with?: string;
   } | null;
   created_at: string;
 }
@@ -110,9 +112,13 @@ export interface AttachedFile {
   tokens: number;
 }
 
+/** What happens on the way to a picture. */
+export type PictureStage = 'describing' | 'making_room' | 'making';
+
 export type ReplyEvent =
   | { type: 'user'; title: string; message: Message | null }
   | { type: 'text' | 'thinking'; text: string }
+  | { type: 'picture'; stage: PictureStage; progress: number | null }
   | { type: 'shortening'; progress: number }
   | { type: 'shortened'; summary: ChatSummary }
   | { type: 'done'; message: Message | null }
@@ -140,6 +146,39 @@ export interface EngineState {
   sees_pictures?: boolean;
   /** Why the best engine for this PC can't use its graphics card. */
   problem?: string | null;
+  /** The image app that has the graphics card, so the chat model made room. */
+  lent_to?: string | null;
+  /** What went wrong when the chat model came back. */
+  card_problem?: string | null;
+}
+
+/** How pictures are made. Null is decided by the app. */
+export interface ImageSettings {
+  url: string | null;
+  /** Empty for the one that is chosen in the image app. */
+  model: string;
+  width: number | null;
+  height: number | null;
+  steps: number | null;
+  guidance: number | null;
+  /** Goes along with every description. */
+  style: string;
+  /** What pictures shouldn't have. */
+  avoid: string;
+  /** Whether the chat model writes the description. */
+  describe: boolean;
+  make_room: boolean;
+}
+
+/** Whether pictures can be made right now, and with what. */
+export interface ImageAppState {
+  connected: boolean;
+  name: string | null;
+  problem: string | null;
+  models: string[];
+  takes_workflows: boolean;
+  has_workflow: boolean;
+  recipe: { width: number; height: number; steps: number; guidance: number } | null;
 }
 
 export interface Gpu {
@@ -252,6 +291,7 @@ export interface Settings {
   /** Minutes, or null to keep models loaded. */
   unload_after: number | null;
   other_apps: boolean;
+  images?: ImageSettings;
   lm_studio?: boolean;
   /** LM Studio's models folder. Null when it isn't on this PC, or is the models folder. */
   lm_studio_path?: string | null;

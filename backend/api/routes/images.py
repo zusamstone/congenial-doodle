@@ -38,7 +38,7 @@ async def state(db: AsyncSession = Depends(get_db)) -> ImageAppState:
             return ImageAppState(
                 connected=True, name=app.name, models=await app.models(),
                 takes_workflows=isinstance(app, ComfyUI), has_workflow=has_workflow,
-                recipe=image_apps.recipe_for(settings),
+                recipe=image_apps.recipe_for(await app.with_model(settings)),
             )
         finally:
             await app.close()

@@ -62,6 +62,8 @@ class ImageSettings(BaseModel):
     height: Optional[int] = Field(None, ge=256, le=4096, multiple_of=8)
     steps: Optional[int] = Field(None, ge=1, le=150)
     guidance: Optional[float] = Field(None, ge=0, le=30)
+    style: str = Field("", max_length=2000)  # Goes along with every description
+    avoid: str = Field("", max_length=2000)  # What pictures shouldn't have
     describe: bool = True  # Whether the chat model writes the description
     make_room: bool = True  # Whether the chat model leaves the graphics card if needed
 
@@ -100,12 +102,12 @@ def _picture(data: bytes) -> bytes:
 # Workflows of ComfyUI
 
 
-def basic_workflow(model: str, recipe: Recipe) -> Dict[str, Any]:
+def basic_workflow(model: str, recipe: Recipe, avoid: str = "") -> Dict[str, Any]:
     """The simplest workflow, for models that are one file, such as SDXL."""
     return {
         "1": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": model}},
         "2": {"class_type": "CLIPTextEncode", "inputs": {"text": "", "clip": ["1", 1]}},
-        "3": {"class_type": "CLIPTextEncode", "inputs": {"text": "", "clip": ["1", 1]}},
+        "3": {"class_type": "CLIPTextEncode", "inputs": {"text": avoid, "clip": ["1", 1]}},
         "4": {
             "class_type": "EmptyLatentImage",
             "inputs": {"width": recipe.width, "height": recipe.height, "batch_size": 1},
@@ -224,6 +226,10 @@ class ImageApp:
     async def models(self) -> List[str]:
         raise NotImplementedError
 
+    async def with_model(self, settings: ImageSettings) -> ImageSettings:
+        """The settings with the name of the model that will be used, as far as it is known."""
+        raise NotImplementedError
+
     def make(
         self, prompt: str, settings: ImageSettings, workflow: Optional[Dict[str, Any]]
     ) -> AsyncGenerator[Dict[str, Any], None]:
@@ -286,6 +292,10 @@ class ComfyUI(ImageApp):
     async def models(self) -> List[str]:
         return [str(name) for name in await self._get("/models/checkpoints")]
 
+    async def with_model(self, settings: ImageSettings) -> ImageSettings:
+        model = settings.model or next(iter(await self.models()), "")
+        return settings.model_copy(update={"model": model})
+
     async def last_workflow(self) -> Dict[str, Any]:
         """The newest workflow that made a picture, in the form that ComfyUI runs."""
         history = await self._get("/history", params={"max_items": 30})
@@ -302,14 +312,13 @@ class ComfyUI(ImageApp):
         self, prompt: str, settings: ImageSettings, workflow: Optional[Dict[str, Any]]
     ) -> AsyncGenerator[Dict[str, Any], None]:
         if workflow is None:
-            model = settings.model or next(iter(await self.models()), "")
-            if not model:
+            settings = await self.with_model(settings)
+            if not settings.model:
                 raise ImageAppError(
                     "ComfyUI has no model that is one file. Make a picture there first, and "
                     "take its workflow over in this app's settings."
                 )
-            settings = settings.model_copy(update={"model": model})
-            workflow = basic_workflow(model, recipe_for(settings))
+            workflow = basic_workflow(settings.model, recipe_for(settings), settings.avoid)
         filled = fill_workflow(workflow, prompt, random.randrange(2**48))
         # Chosen here, so that the job can be stopped even if the answer never arrives.
         self._job = str(uuid.uuid4())
@@ -423,21 +432,25 @@ class WebUI(ImageApp):
     async def models(self) -> List[str]:
         return [str(model["title"]) for model in await self._get("/sdapi/v1/sd-models")]
 
+    async def with_model(self, settings: ImageSettings) -> ImageSettings:
+        if settings.model:
+            return settings
+        with suppress(ImageAppError, AttributeError):
+            options = await self._get("/sdapi/v1/options")
+            chosen = str(options.get("sd_model_checkpoint") or "")
+            return settings.model_copy(update={"model": chosen})
+        return settings
+
     async def make(
         self, prompt: str, settings: ImageSettings, workflow: Optional[Dict[str, Any]]
     ) -> AsyncGenerator[Dict[str, Any], None]:
         # Some keep an unloaded model in system memory and fail unless told to put it back.
         # Others do that by themselves and don't know this address.
         await self._ask("POST", "/sdapi/v1/reload-checkpoint", timeout=600)
-        named = settings
-        if not settings.model:
-            with suppress(ImageAppError):
-                options = await self._get("/sdapi/v1/options")
-                chosen = str(options.get("sd_model_checkpoint") or "")
-                named = settings.model_copy(update={"model": chosen})
-        recipe = recipe_for(named)
+        recipe = recipe_for(await self.with_model(settings))
         body: Dict[str, Any] = {
-            "prompt": prompt, "width": recipe.width, "height": recipe.height,
+            "prompt": prompt, "negative_prompt": settings.avoid,
+            "width": recipe.width, "height": recipe.height,
             "steps": recipe.steps, "cfg_scale": recipe.guidance, "seed": -1,
             "sampler_name": "Euler", "batch_size": 1, "n_iter": 1,
             "force_task_id": self._id,
