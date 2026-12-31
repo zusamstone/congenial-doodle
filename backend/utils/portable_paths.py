@@ -53,27 +53,15 @@ def get_models_dir() -> Path:
     return models_dir
 
 
-def get_vector_store_dir() -> Path:
-    """
-    Get the vector store directory path (ChromaDB)
-    """
-    vector_dir = Path(settings.VECTOR_STORE_DIR)
-    
-    if not vector_dir.is_absolute():
-        vector_dir = get_data_dir() / "vector_store"
-    
-    return vector_dir
-
-
 def get_database_dir() -> Path:
     """
     Get the database directory path
     """
     db_dir = Path(settings.DATABASE_DIR)
-    
+
     if not db_dir.is_absolute():
         db_dir = get_data_dir() / "database"
-    
+
     return db_dir
 
 
@@ -91,16 +79,11 @@ def get_engine_dir() -> Path:
     return get_data_dir() / "engine"
 
 
-def get_uploads_dir() -> Path:
+def get_attachments_dir() -> Path:
     """
-    Get the uploads directory path
+    Get the directory that holds externalized chat attachment blobs
     """
-    uploads_dir = Path(settings.UPLOADS_DIR)
-    
-    if not uploads_dir.is_absolute():
-        uploads_dir = get_data_dir() / "uploads"
-    
-    return uploads_dir
+    return get_data_dir() / "attachments"
 
 
 def get_logs_dir() -> Path:
@@ -128,16 +111,15 @@ def ensure_data_directories() -> None:
     directories = [
         get_data_dir(),
         get_models_dir(),
-        get_vector_store_dir(),
         get_database_dir(),
-        get_uploads_dir(),
+        get_attachments_dir(),
         get_engine_dir(),
         get_logs_dir(),
     ]
-    
+
     for directory in directories:
         ensure_directory(directory)
-    
+
     logger.info("All data directories verified")
 
 
@@ -146,13 +128,6 @@ def get_model_path(model_filename: str) -> Path:
     Get full path for a model file
     """
     return get_models_dir() / model_filename
-
-
-def get_upload_path(filename: str) -> Path:
-    """
-    Get full path for an uploaded file
-    """
-    return get_uploads_dir() / filename
 
 
 def is_portable_mode() -> bool:

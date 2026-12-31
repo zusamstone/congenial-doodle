@@ -36,3 +36,19 @@ def test_only_files_that_do_not_fit_are_searched() -> None:
 
 def test_other_alphabets_take_more_room() -> None:
     assert attachments.about_tokens("豆" * 300) > 2 * attachments.about_tokens("b" * 300)
+
+
+def test_ranks_frequent_topic_words_above_fifty_percent_df() -> None:
+    sections = [
+        f"Section {i}: this lease mentions rent once. " + "notes " * 140
+        for i in range(6)
+    ]
+    sections[3] = "Section 3: rent rent rent rent rent due on the first! " + "notes " * 140
+    # 4 more plain sections so "rent" appears in 6/10 = 60% of chunks (> 50% cliff)
+    for i in range(6, 10):
+        sections.append(f"Section {i}: quiet appendix. " + "notes " * 140)
+    doc = "\n\n".join(sections)
+    found = passages.find([File("lease.txt", doc)], ["What does this say about rent?"], 350)
+    assert "due on the first" in found
+    summary = passages.find([File("lease.txt", doc)], ["Summarize this"], 700)
+    assert "Section 0:" in summary and "[...]" in summary

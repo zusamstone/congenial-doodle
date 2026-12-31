@@ -71,3 +71,89 @@ def test_uses_the_usual_port_again_right_after_closing(monkeypatch: pytest.Monke
             connection.close()  # The side that closes first keeps the port waiting
             page.recv(1)
     assert launch.choose_port() == port
+
+
+async def test_sqlite_wal_and_column_migration(tmp_path: object) -> None:
+    from pathlib import Path
+
+    from sqlalchemy import text
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    from database.db import _configure_sqlite, _migrate_schema
+    from database.models import Base
+
+    assert isinstance(tmp_path, Path)
+    db_file = tmp_path / "legacy.db"
+    test_engine = create_async_engine(f"sqlite+aiosqlite:///{db_file}")
+    from sqlalchemy import event
+
+    event.listen(test_engine.sync_engine, "connect", _configure_sqlite)
+    try:
+        async with test_engine.begin() as conn:
+            mode = (await conn.execute(text("PRAGMA journal_mode"))).scalar()
+            assert str(mode).lower() == "wal"
+            # Simulate an older schema missing newer columns.
+            await conn.execute(
+                text(
+                    "CREATE TABLE chats (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                    "title VARCHAR(255) NOT NULL, "
+                    "created_at DATETIME NOT NULL, updated_at DATETIME NOT NULL)"
+                )
+            )
+            await conn.execute(
+                text(
+                    "INSERT INTO chats (title, created_at, updated_at) "
+                    "VALUES ('Old chat', '2026-01-01', '2026-01-01')"
+                )
+            )
+            await conn.run_sync(Base.metadata.create_all)
+            await conn.run_sync(_migrate_schema)
+            info = await conn.execute(text("PRAGMA table_info('chats')"))
+            cols = {row[1] for row in info.fetchall()}
+            assert {"folder_id", "pinned", "archived", "model", "system_prompt"} <= cols
+            row = (
+                await conn.execute(text("SELECT title, pinned, archived FROM chats"))
+            ).fetchone()
+            assert row == ("Old chat", 0, 0)
+    finally:
+        await test_engine.dispose()
+
+
+async def test_engine_refuses_unload_while_replying(monkeypatch: pytest.MonkeyPatch) -> None:
+    from engine.runtime import EngineError
+
+    eng = Engine()
+    eng.status = "ready"
+    monkeypatch.setattr(eng, "_running", lambda: True)
+    with eng._in_use():
+        with pytest.raises(EngineError, match="Stop the current reply"):
+            await eng._wait_until_idle(timeout=0.05)
+
+
+async def test_engine_forward_holds_slot_until_stream_closes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import httpx
+
+    eng = Engine()
+    eng.status = "ready"
+    monkeypatch.setattr(eng, "_running", lambda: True)
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        async def body() -> object:
+            yield b"data: ok\n\n"
+
+        return httpx.Response(200, content=body())  # type: ignore[arg-type]
+
+    eng._client = httpx.AsyncClient(
+        transport=httpx.MockTransport(handler), base_url="http://127.0.0.1:9999"
+    )
+    try:
+        status, _kind, content = await eng.forward(b'{"messages":[]}')
+        assert status == 200
+        assert eng.is_replying() and eng._slot.locked()
+        chunks = [piece async for piece in content]
+        assert chunks == [b"data: ok\n\n"]
+        assert not eng.is_replying() and not eng._slot.locked()
+    finally:
+        await eng._client.aclose()
