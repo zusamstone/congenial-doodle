@@ -188,6 +188,12 @@ export function MessageView({ message, chatId, busy, onEdit, onRegenerate, onRet
           question, not everything.
         </p>
       )}
+      {message.extra?.not_shortened && (
+        <p className="mt-1 text-xs text-muted">
+          This chat has become long, but the model didn't manage to sum up its older messages. Your
+          messages are all still here. Another model may do better.
+        </p>
+      )}
       {!!leftOut && (
         <p className="mt-1 text-xs text-muted">
           This chat is longer than the model can look back on, so it didn't see the oldest{' '}

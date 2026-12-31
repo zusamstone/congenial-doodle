@@ -702,7 +702,10 @@ async def _shorten_if_long(
     services: Services, chat_id: int, turns: List[Turn], earlier: Optional[str],
     system: str, settings: AppSettings,
 ) -> AsyncGenerator[Dict[str, Any], None]:
-    """Shorten the chat when it has reached the length that the person chose."""
+    """
+    Shorten the chat when it has reached the length that the person chose. Yields
+    {progress}, then {saved}, or {failed} if the model didn't manage to.
+    """
     context = services.engine.context
     if not settings.compact or not context or len(turns) < 2:
         return
@@ -733,6 +736,7 @@ async def _shorten_if_long(
     except EngineError as error:
         # The reply still works without it, by leaving out the oldest messages.
         logger.warning("Couldn't shorten chat {}: {}", chat_id, error)
+        yield {"failed": True}
 
 
 @router.post("/{chat_id}/compact")
@@ -907,6 +911,7 @@ async def _reply(
         saved: Optional[MessageResponse] = None
         steps: List[Dict[str, Any]] = []
         stopped: Optional[str] = None
+        not_shortened = False
 
         async def store_changes() -> None:
             if root and workspace:
@@ -944,6 +949,7 @@ async def _reply(
                     "partly_read": partly_read,
                     **({"steps": steps} if steps else {}),
                     **({"stopped": stopped} if stopped else {}),
+                    **({"not_shortened": True} if not_shortened else {}),
                 }
                 session.add(message)
                 await session.commit()
@@ -963,6 +969,9 @@ async def _reply(
             shortening = _shorten_if_long(services, chat_id, turns, earlier, system, settings)
             async with aclosing(shortening):
                 async for piece in shortening:
+                    if "failed" in piece:
+                        not_shortened = True
+                        continue
                     if "saved" in piece:
                         summary = piece["saved"].text
                         recent = [turn for turn in turns if turn.id > piece["saved"].until]

@@ -2,6 +2,7 @@
 Shortens long chats: the model sums up the older messages, and from then on sees the
 summary in their place. The messages themselves stay in the chat.
 """
+import re
 from contextlib import aclosing
 from dataclasses import dataclass
 from typing import Any, AsyncGenerator, Dict, List, Optional, Protocol, Tuple
@@ -28,6 +29,23 @@ Write in the language of the notes."""
 KEEP_SHARE = 0.25  # How much of the trigger the newest messages may fill, word for word
 WORTH_SHARE = 0.15  # Shortening less than this isn't worth the wait
 MIN_PIECE = 400  # Characters
+FULL = 1.5  # How far notes may outgrow the room for a summary before they are condensed
+LONG_LINE = 200  # Characters, more than a note usually has
+OWN_WORDS = 250  # Characters. Longer messages are mostly pasted, and full of other numbers.
+
+_SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
+_CODE = re.compile(r"`[^`\n]+`")
+_WORD = re.compile(r"[\w/.:-]*\w")
+
+
+def _lacks(notes: str, sentence: str) -> bool:
+    """Whether code, a number or a name of this sentence is missing in the notes."""
+    words = _WORD.findall(sentence)
+    # The first word has a capital anyway.
+    exact = {word for word in words[1:] if word[0].isupper() and len(word) > 1}
+    exact |= {word for word in words if any(character.isdigit() for character in word)}
+    code = _CODE.findall(sentence)
+    return not exact <= set(_WORD.findall(notes)) or any(part not in notes for part in code)
 
 
 class CannotShorten(EngineError):
@@ -98,29 +116,50 @@ def split(turns: List[Turn], keep: int) -> Tuple[List[Turn], List[Turn]]:
     return turns[:start], turns[start:]
 
 
-async def _ask(engine: ChatEngine, request: str, tokens: int) -> str:
+def _whole(text: str) -> str:
+    """Without the end that was cut off, since half a fact can be a wrong one."""
+    text = text.strip()
+    if "\n" in text:
+        return text.rpartition("\n")[0].strip()
+    sentences = _SENTENCE_END.split(text)
+    return text if len(sentences) == 1 else text[: text.rindex(sentences[-1])].strip()
+
+
+async def _ask(
+    engine: ChatEngine, request: str, tokens: int
+) -> AsyncGenerator[Dict[str, Any], None]:
+    """Yields {share} of the longest answer that was written so far, then {text, cut}."""
+    # Some models think even when asked not to. They get room for a little of that, or it
+    # would use up the space for the summary. A piece of an answer is about one token.
+    thinking = min(500, (engine.context or 4096) // 8)
     sampling = {
-        "temperature": 0.3, "max_tokens": tokens,
-        # Thinking would use up the space for the summary.
-        **NO_THINKING,
+        "temperature": 0.3, "max_tokens": tokens + thinking, **NO_THINKING,
+        "thinking_budget_tokens": thinking,
+        "reasoning_budget_message": "\n\nThat is enough thinking. I will write it now.\n",
     }
-    text, cut = "", False
+    text, count, cut = "", 0, False
     pieces = engine.chat([{"role": "user", "content": request}], sampling)
     async with aclosing(pieces):
         async for part in pieces:
-            text += part.get("text", "")
             cut = cut or part.get("stats", {}).get("cut", False)
-    if cut and "\n" in text.strip():
-        text = text.strip().rpartition("\n")[0]  # Half a fact can be a wrong one
-    return text.strip()
+            if part.get("text"):
+                text += part["text"]
+                count += 1
+                if count >= tokens:
+                    cut = True
+                    break
+                yield {"share": count / tokens}
+    yield {"text": _whole(text) if cut else text.strip(), "cut": cut}
 
 
-async def _write(engine: ChatEngine, prompt: str, piece: str, tokens: int) -> str:
+def _write(
+    engine: ChatEngine, prompt: str, piece: str, tokens: int
+) -> AsyncGenerator[Dict[str, Any], None]:
     request = (
         f"{prompt}\n\n<conversation>\n{piece}\n</conversation>\n\n"
         f"Write only the summary, in at most {tokens // 2} words."
     )
-    return await _ask(engine, request, tokens)
+    return _ask(engine, request, tokens)
 
 
 def _add(summary: Optional[str], written: str) -> str:
@@ -133,14 +172,78 @@ def _add(summary: Optional[str], written: str) -> str:
     return "\n".join(dict.fromkeys(line for line in lines if line))
 
 
-async def _merge(engine: ChatEngine, summary: str, tokens: int) -> str:
-    """Shorten a summary that has grown too long. Keeps it if that doesn't work."""
+def _with_lost_facts(notes: str, condensed: str, longest: int) -> str:
+    """
+    Put back the lines whose code, numbers or names went missing, the newest first, as long
+    as they fit. Of long lines, only the sentences that are concerned. They go in front,
+    because the later one of two notes counts.
+    """
+    sentences = [
+        part for line in notes.splitlines()
+        for part in (_SENTENCE_END.split(line) if len(line) > LONG_LINE else [line])
+    ]
+    room, back = longest - len(condensed), []
+    seen = condensed
+    for sentence in reversed(sentences):
+        if len(sentence) < room and _lacks(seen, sentence):
+            back.append(sentence)
+            seen += f"\n{sentence}"
+            room -= len(sentence) + 1
+    return "\n".join([*reversed(back), condensed])
+
+
+def _left_out(messages: List[str], notes: str, longest: int) -> str:
+    """
+    What the person said in their own words, but the notes lack, as quotes. Small models
+    often leave out a change, and then go on with how it was before.
+    """
+    quotes: List[str] = []
+    for message in reversed(messages):
+        if len(message) > OWN_WORDS:
+            continue
+        for sentence in reversed(_SENTENCE_END.split(" ".join(message.split()))):
+            quote = f'- The person said: "{sentence}"'
+            if sentence.endswith("?") or len(quote) >= longest or not _lacks(notes, sentence):
+                continue
+            quotes.append(quote)
+            notes += f"\n{sentence}"
+            longest -= len(quote) + 1
+    return "\n".join(reversed(quotes))
+
+
+def _newest(notes: str, longest: int) -> str:
+    """The last lines that fit."""
+    kept: List[str] = []
+    room = longest
+    for line in reversed(notes.splitlines()):
+        room -= len(line) + 1
+        if room < 0:
+            break
+        kept.append(line)
+    return "\n".join(reversed(kept)) or notes[-longest:]
+
+
+async def _condense(
+    engine: ChatEngine, notes: str, tokens: int, characters_per_token: float
+) -> AsyncGenerator[Dict[str, Any], None]:
+    """Shorten notes that have grown too long. Yields {share}, then {text}."""
+    longest = int(tokens * characters_per_token)
     request = (
-        f"{MERGE_PROMPT}\n\n<notes>\n{summary}\n</notes>\n\n"
+        f"{MERGE_PROMPT}\n\n<notes>\n{notes}\n</notes>\n\n"
         f"Write only the notes, in at most {tokens // 2} words."
     )
-    merged = await _ask(engine, request, tokens)
-    return merged if merged and len(merged) < len(summary) else summary
+    answer: Dict[str, Any] = {}
+    # Room for as much as there is, since what is cut off at the end would be lost.
+    async for answer in _ask(engine, request, int(len(notes) / characters_per_token) + 1):
+        if "share" in answer:
+            yield answer
+    condensed = answer["text"]
+    if answer["cut"] or not condensed or len(condensed) >= len(notes):
+        condensed = notes  # It copied them, got stuck or wrote nothing
+    else:
+        condensed = _with_lost_facts(notes, condensed, longest)
+    # The chat itself needs room too, however little the model managed to leave out.
+    yield {"text": _newest(condensed, 2 * longest)}
 
 
 async def shorten(
@@ -158,21 +261,32 @@ async def shorten(
     room = max(128, min(1500, context // 6))
     # With "Person:" in front of messages, small models go on in that style and retell them.
     tags = {"user": "person", "assistant": "answer"}
-    text = "\n\n".join(
-        "<{0}>\n{1}\n</{0}>".format(tags.get(turn.role, turn.role), turn.content) for turn in turns
-    )
+    text = ""
+    said: List[Tuple[int, str]] = []  # Where the person's messages end, and what they say
+    for turn in turns:
+        text += "\n\n" if text else ""
+        text += "<{0}>\n{1}\n</{0}>".format(tags.get(turn.role, turn.role), turn.content)
+        if turn.role == "user":
+            said.append((len(text), turn.content))
     original = len(text) + len(earlier or "")
     size = max(MIN_PIECE, int(context * 0.55 * characters_per_token))
     summary, at = earlier, 0
     while at < len(text):
-        yield {"progress": at / len(text)}
         # A small rest goes along with the last piece.
         end = len(text) if len(text) - at < size * 1.25 else at + size
         if end < len(text):
             # Rather not in the middle of a sentence.
             end = max(text.rfind("\n", at + size // 2, end) + 1, 0) or end
+        yield {"progress": at / len(text)}
+        written = ""
         try:
-            written = await _write(engine, prompt, text[at:end], room)
+            async with aclosing(_write(engine, prompt, text[at:end], room)) as answers:
+                async for answer in answers:
+                    if "share" in answer:
+                        done = at + (end - at) * answer["share"]
+                        yield {"progress": done / len(text)}
+                    else:
+                        written = answer["text"]
         except ContextFullError:
             size //= 2
             if size < MIN_PIECE:
@@ -180,9 +294,22 @@ async def shorten(
             continue
         if not written:
             raise CannotShorten("The model didn't write a summary.")
-        summary, at = _add(summary, written), end
-        if len(summary) > room * 1.5 * characters_per_token:
-            summary = await _merge(engine, summary, room)
+        # In front of what the model wrote, because the later one of two notes counts.
+        quotes = _left_out(
+            [content for place, content in said if at < place <= end],
+            _add(summary, written), int(room * characters_per_token / 3),
+        )
+        written = _add(quotes, written)
+        notes = _add(summary, written)
+        if summary and len(notes) > room * FULL * characters_per_token:
+            # Only the older ones. The newest are kept as they were written.
+            async with aclosing(
+                _condense(engine, summary, room, characters_per_token)
+            ) as answers:
+                async for answer in answers:
+                    if "text" in answer:
+                        notes = _add(answer["text"], written)
+        summary, at = notes, end
     if not summary or len(summary) >= original:
         raise CannotShorten("This chat is still too short for that.")
     yield {"summary": summary}

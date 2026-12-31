@@ -140,6 +140,13 @@ def test_a_failed_summary_does_not_stop_the_reply(
     assert engine.asked
     assert messages(client, chat)[-1] == ("assistant", "Hello there")
     assert client.get(f"/api/chat/{chat}/summaries").json() == []
+    # The person is told, on the replies that were affected.
+    told = [
+        bool(message["extra"].get("not_shortened"))
+        for message in client.get(f"/api/chat/{chat}/messages").json()
+        if message["role"] == "assistant"
+    ]
+    assert told[0] is False and told[-1] is True
 
 
 async def test_works_in_pieces_and_refuses_to_make_it_longer() -> None:
@@ -176,28 +183,101 @@ async def test_a_model_that_gets_stuck_leaves_clean_notes() -> None:
     assert results[-1]["summary"] == "- No stairs.\n- Eat out."
 
 
-async def test_a_summary_that_grew_too_long_is_shortened() -> None:
-    class Merging(Summarizer):
-        merged = "- Everything in short."
+class Condenser(Summarizer):
+    """Answers a request to condense notes with `condensed`, one word at a time."""
 
+    condensed = "- Everything in short."
+    cut = False
+
+    async def chat(
+        self, sent: list[dict[str, str]], sampling: dict[str, Any]
+    ) -> AsyncGenerator[dict[str, Any], None]:
+        if "<notes>" not in sent[-1]["content"]:
+            async for piece in super().chat(sent, sampling):
+                yield piece
+            return
+        for word in self.condensed.split(" "):
+            yield {"text": f"{word} "}
+        if self.cut:
+            yield {"stats": {"cut": True}}
+
+
+THINGS = ["sea", "sun", "tiles", "trams", "trains", "hills", "bread", "music", "markets", "parks"]
+LONG_NOTES = "\n".join(
+    f"- They like the {one} more than {two}." for one in THINGS for two in THINGS
+)
+
+
+async def condense(engine: Condenser, earlier: str) -> str:
+    turns = [Turn(1, "user", "word " * 200)]
+    results = [p async for p in compaction.shorten(engine, turns, earlier, "Sum up.", 4)]
+    return results[-1]["summary"]
+
+
+async def test_condensing_keeps_the_newest_notes_word_for_word() -> None:
+    engine = Condenser()
+    engine.summary = "- The flight home is now on May 25.\n- Car or train is still open."
+    assert await condense(engine, LONG_NOTES) == f"- Everything in short.\n{engine.summary}"
+
+
+async def test_condensing_puts_back_lost_codes_and_names() -> None:
+    engine = Condenser()
+    engine.condensed = "- Everything in short, for 3600 euros."
+    facts = "- Budget: 3600 euros.\n- Hotel code PZ-2048.\n- They ruled out the Algarve."
+    summary = await condense(engine, f"{facts}\n{LONG_NOTES}")
+    assert summary == (
+        "- Hotel code PZ-2048.\n- They ruled out the Algarve.\n"
+        f"{engine.condensed}\n{engine.summary}"
+    )
+
+
+@pytest.mark.parametrize("condensed, cut", [("", False), ("- Half of it and then", True)])
+async def test_condensing_that_fails_loses_no_new_notes(condensed: str, cut: bool) -> None:
+    engine = Condenser()
+    engine.condensed, engine.cut = condensed, cut
+    summary = await condense(engine, LONG_NOTES)
+    lines = summary.splitlines()
+    assert lines[-1] == engine.summary and "Half of it" not in summary
+    assert lines[:-1] == LONG_NOTES.splitlines()[-len(lines) + 1:]
+    # It can't grow forever either: the oldest notes go when there are far too many.
+    assert len(await condense(engine, LONG_NOTES * 20)) < 1000 * 4 / 2
+
+
+async def test_quotes_what_the_person_said_and_the_model_left_out() -> None:
+    engine = Summarizer()  # noqa: F811
+    engine.summary = "- Dana plans a trip. The budget is 4200 euros."
+    turns = [
+        Turn(1, "user", "Hi, I'm Dana. Our budget is 4200 euros. Is 17 days too long?"),
+        Turn(2, "assistant", "It is fine for 99 reasons."),
+        Turn(3, "user", "It got expensive. The budget is now 3600 euros, not 4200."),
+        Turn(4, "user", "I read this: " + "In 1755 there was an earthquake. " * 20),
+    ]
+    results = [p async for p in compaction.shorten(engine, turns, None, "Sum up.", 4)]
+    assert results[-1]["summary"] == (
+        '- The person said: "The budget is now 3600 euros, not 4200."\n' + engine.summary
+    )
+
+
+async def test_a_model_that_always_thinks_gets_room_and_progress_is_shown() -> None:
+    class Thinker(Summarizer):
         async def chat(
             self, sent: list[dict[str, str]], sampling: dict[str, Any]
         ) -> AsyncGenerator[dict[str, Any], None]:
-            if "<notes>" in sent[-1]["content"]:
-                yield {"text": self.merged}
-                return
-            async for piece in super().chat(sent, sampling):
-                yield piece
+            budget = sampling["thinking_budget_tokens"]
+            assert 0 < budget < sampling["max_tokens"]
+            for _ in range(budget):
+                yield {"thinking": "Hm. "}
+            # More than was asked for, to see that it is stopped.
+            for number in range(sampling["max_tokens"]):
+                yield {"text": f"- Fact {number}\n"}
 
-    engine = Merging()  # noqa: F811
-    turns = [Turn(1, "user", "word " * 200)]
-    earlier = "\n".join(f"- Fact {number}" for number in range(100))
-    results = [p async for p in compaction.shorten(engine, turns, earlier, "Sum up.", 4)]
-    assert results[-1]["summary"] == "- Everything in short."
-    # Nothing is lost when the model writes nothing.
-    engine.merged = ""
-    results = [p async for p in compaction.shorten(engine, turns, earlier, "Sum up.", 4)]
-    assert results[-1]["summary"] == f"{earlier}\n{engine.summary}"
+    engine = Thinker()
+    turns = [Turn(1, "user", "word " * 400)]
+    results = [p async for p in compaction.shorten(engine, turns, None, "Sum up.", 4)]
+    progress = [result["progress"] for result in results[:-1]]
+    assert progress == sorted(progress) and 0.4 < progress[len(progress) // 2] < 0.6
+    lines = results[-1]["summary"].splitlines()
+    assert lines[0] == "- Fact 0" and len(lines) < 1000 // 6
 
 
 def test_leaves_room_for_a_reply() -> None:
