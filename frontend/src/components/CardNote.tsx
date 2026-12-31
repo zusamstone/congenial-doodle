@@ -17,7 +17,7 @@ export function CardNote() {
         <>
           <span className="min-w-0">
             {holder.kind === 'app'
-              ? `Another app is using ${holder.model ? modelName(holder.model) : 'the model'}.`
+              ? `${holder.label} is using ${holder.model ? modelName(holder.model) : 'the model'}.`
               : `${holder.label}.`}
             {messageWaits && ' Your message is next.'}
           </span>
@@ -30,7 +30,7 @@ export function CardNote() {
       ) : (
         other?.model && (
           <span className="min-w-0">
-            Another app is waiting for {modelName(other.model)}. It gets its turn 2 minutes after your last reply.
+            {other.label} is waiting for {modelName(other.model)}. It gets its turn 2 minutes after your last reply.
           </span>
         )
       )}

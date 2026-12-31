@@ -16,11 +16,12 @@ from card import Gone, Stopped, Turn, unless_gone
 from database.db import get_db
 from engine.runtime import EngineError
 from other_app_requests import MAX_BYTES, BadRequest, for_engine, read
+from server_log import app_name, waiting
 from services import Services, get_services, load_settings
 
 router = APIRouter()
 
-OFF = "Turn on \"Let other apps use your models\" in Congenial Doodle's settings first."
+OFF = "Start the server first, on the page Local server in Congenial Doodle."
 
 
 def _refuse(status: int, message: str) -> JSONResponse:
@@ -93,9 +94,11 @@ async def chat_completions(
         return bool(named) and engine.state()["status"] == "ready" and engine.model != named
 
     try:
-        turn = await unless_gone(
-            request, services.card.take("app", "Another app", model=named, replaces_model=replaces)
-        )
+        name = app_name(request.headers)
+        with waiting(request.scope):
+            turn = await unless_gone(
+                request, services.card.take("app", name, model=named, replaces_model=replaces)
+            )
     except Gone:
         return Response(status_code=204)
     try:

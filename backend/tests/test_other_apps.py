@@ -33,7 +33,7 @@ def test_is_off_until_turned_on(
     assert client.get("/v1/models").status_code == 403
     refused = client.post("/v1/chat/completions", json=ASK)
     assert refused.status_code == 403
-    assert "settings" in refused.json()["error"]["message"]
+    assert "Local server" in refused.json()["error"]["message"]
 
     assert client.patch("/api/system/settings", json={"other_apps": True}).status_code == 200
     assert client.get("/v1/models").json()["object"] == "list"
@@ -103,13 +103,15 @@ def test_a_chat_keeps_its_model(
 
     answers: list[Any] = []
     ask = threading.Thread(target=lambda: answers.append(
-        client.post("/v1/chat/completions", json={**ASK, "model": theirs})
+        client.post(
+            "/v1/chat/completions", json={**ASK, "model": theirs}, headers={"X-Title": "Editor"}
+        )
     ))
     ask.start()
     deadline = time.monotonic() + 3
     while not (state := client.get("/api/system/engine").json())["waiting"]:
         assert time.monotonic() < deadline
-    assert state["waiting"] == [{"kind": "app", "label": "Another app", "model": theirs}]
+    assert state["waiting"] == [{"kind": "app", "label": "Editor", "model": theirs}]
     assert state["card"] is None and engine.model == mine
     ask.join(5)
     assert answers[0].is_success and engine.model == theirs

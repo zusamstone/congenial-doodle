@@ -13,7 +13,7 @@ Chat with AI models that run on your own PC. Nothing you type leaves it.
 - **Already use LM Studio?** Its models show up here too, without downloading them again
 - **Compare models**: write a reply again with another one, and switch with Ctrl + M
 - **Adjust each model** with settings in plain words that show the memory they need, and warn before a choice won't fit
-- **Other apps** on your PC can use your models through an OpenAI-style address, if you turn that on
+- **Other apps** on your PC can use your models through an OpenAI-style address, if you start the local server. Its page shows the loaded model and what is being asked, and can keep a log
 - **Download** with progress, resume and checksum checks
 
 It runs models with [llama.cpp](https://github.com/ggml-org/llama.cpp), which the app downloads ready-made for your graphics card. No compiler is needed.

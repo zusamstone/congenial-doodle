@@ -205,6 +205,34 @@ export interface EngineState {
   problem?: string | null;
 }
 
+export type ServerRecord = 'off' | 'requests' | 'text';
+
+export interface ServerState {
+  running: boolean;
+  error: string | null;
+  /** What other apps ask right now. */
+  current: { id: number; app: string; path: string; model: string | null; waiting: boolean; writing: boolean; seconds: number }[];
+  log_path: string;
+  log_size: number;
+}
+
+/** A request from another app that was recorded. */
+export interface ServerLogEntry {
+  /** In seconds since 1970. */
+  time: number;
+  seconds: number;
+  app: string;
+  path: string;
+  model: string | null;
+  status: number | null;
+  /** Whether it ended before the whole answer was sent. */
+  stopped: boolean;
+  tokens: number | null;
+  error: string | null;
+  question?: string;
+  answer?: string;
+}
+
 export interface Gpu {
   name: string;
   vendor: string;
@@ -315,6 +343,10 @@ export interface Settings {
   /** Minutes, or null to keep models loaded. */
   unload_after: number | null;
   other_apps: boolean;
+  /** Where other apps find the models. */
+  server_port: number;
+  /** What is kept of their requests: nothing, or with or without what was written. */
+  server_log: ServerRecord;
   lm_studio?: boolean;
   /** LM Studio's models folder. Null when it isn't on this PC, or is the models folder. */
   lm_studio_path?: string | null;

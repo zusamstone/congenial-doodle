@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import {
   FolderClosed, FolderInput, FolderMinus, FolderOpen, Library, PackageSearch, PanelLeft, Pencil, Pin,
-  Search, Settings, SquarePen, Trash2,
+  Search, Server, Settings, SquarePen, Trash2,
 } from 'lucide-react';
 import clsx from 'clsx';
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
@@ -280,6 +280,9 @@ export function Sidebar({ onClose }: { onClose: () => void }) {
         </Item>
         <Item to="/library" icon={<Library className="size-4" />}>
           My models
+        </Item>
+        <Item to="/server" icon={<Server className="size-4" />}>
+          Local server
         </Item>
       </nav>
       {chats.length > 0 && (

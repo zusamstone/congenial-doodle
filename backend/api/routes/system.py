@@ -12,6 +12,8 @@ import report
 from database.db import get_db
 from engine.runtime import EngineError, Wanted
 from hub import client, fit
+from local_server import PortTakenError, local_server
+from server_log import server_log
 from services import AppSettings, Services, get_services, load_settings, save_settings
 from utils.config import settings as config_settings
 
@@ -135,7 +137,12 @@ async def update_settings(
         await asyncio.to_thread(_check_folders, before, after, changes)
         if after.hf_token and after.hf_token != before.hf_token:
             await client.check_token(after.hf_token)
+        if {"other_apps", "server_port"} & changes.keys():
+            await local_server.apply(after)
         settings = await save_settings(db, changes)
+        server_log.record = settings.server_log
+    except PortTakenError as error:
+        raise HTTPException(409, str(error)) from error
     except client.HubError as error:
         raise HTTPException(422, str(error)) from error
     except ValidationError as error:
