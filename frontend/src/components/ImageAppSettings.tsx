@@ -2,6 +2,8 @@ import { useCallback, useEffect, useState } from 'react';
 import { LoaderCircle } from 'lucide-react';
 import type { ImageAppState, ImageSettings } from '@/types';
 import { api, errorText } from '@/utils/api';
+import { ImageStyles } from './ImageStyles';
+import { ImageWording } from './ImageWording';
 
 const SIZES = [
   [512, 512], [768, 768], [1024, 1024], [832, 1216], [1216, 832], [768, 1344], [1344, 768],
@@ -77,22 +79,6 @@ export function ImageAppSettings({ images, save }: Props) {
           const value = event.target.value === '' ? null : Number(event.target.value);
           if (value !== images[name]) void change({ [name]: value });
         }}
-      />
-      <span className="block text-xs text-muted">{hint}</span>
-    </label>
-  );
-
-  const words = (name: 'style' | 'avoid', title: string, example: string, hint: string) => (
-    <label className="block space-y-1.5">
-      <span className="block text-sm font-medium">{title}</span>
-      <input
-        className="field"
-        defaultValue={images[name]}
-        placeholder={`Such as: ${example}`}
-        maxLength={2000}
-        onBlur={(event) =>
-          event.target.value !== images[name] && void change({ [name]: event.target.value })
-        }
       />
       <span className="block text-xs text-muted">{hint}</span>
     </label>
@@ -213,9 +199,10 @@ export function ImageAppSettings({ images, save }: Props) {
         </>
       )}
 
-      {words('style', 'Style for every picture', 'watercolor, soft light', 'Goes along with every description. Leave it empty for none.')}
-      {!usesWorkflow &&
-        words('avoid', 'What to avoid', 'text, blurry, extra fingers', 'Works with models such as SDXL. Fast models at guidance 1 ignore it.')}
+      {app?.connected && app.reads && (
+        <ImageWording key={app.reads.model} reads={app.reads} images={images} busy={busy} change={change} />
+      )}
+      <ImageStyles images={images} change={change} />
 
       <div className="space-y-1.5">
         <label className="flex items-center justify-between gap-6 text-sm font-medium">
@@ -228,8 +215,8 @@ export function ImageAppSettings({ images, save }: Props) {
           />
         </label>
         <p className="text-xs text-muted">
-          Then "now at night" works, because the chat model knows what came before. Turn it off to
-          have your own words used exactly.
+          It turns what you ask for into words that suit the image model. "Now at night" works too,
+          because it knows what came before. Turn it off to have your own words used.
         </p>
       </div>
       <div className="space-y-1.5">

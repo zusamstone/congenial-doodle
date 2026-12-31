@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import {
   AppWindow, Cog, FolderOpen, Image as ImageIcon, Keyboard, MemoryStick, MessageCircle, Palette, type LucideIcon,
 } from 'lucide-react';
+import { Link } from 'react-router-dom';
 import { AppearanceSettings } from '@/components/AppearanceSettings';
 import { EngineChoices } from '@/components/EngineChoices';
 import { ImageAppSettings } from '@/components/ImageAppSettings';
@@ -127,7 +128,7 @@ export function SettingsPage() {
               </Row>
               <Row
                 title={`Creativity: ${settings.temperature}`}
-                hint="Lower is more focused and predictable. Higher is more varied. Each model can have its own, under My models."
+                hint="Lower is more focused and predictable. Higher is more varied. Only for models whose maker recommends none: most newer models come with their own, and the app uses that. You can set your own for one model under My models, and for one chat in its instructions."
               >
                 <input
                   type="range"
@@ -279,37 +280,14 @@ export function SettingsPage() {
           </div>
         )}
 
-        {settings && (
-          <Section title="Other apps" icon={AppWindow}>
-            <label className="flex items-center justify-between gap-6 text-sm font-medium">
-              Let other apps use your models
-              <input
-                type="checkbox"
-                className="switch"
-                checked={settings.other_apps}
-                onChange={(event) => void save({ other_apps: event.target.checked })}
-              />
-            </label>
-            <p className="-mt-4 text-xs text-muted">
-              For programs on this PC that work with OpenAI's API, such as code editors. Other PCs
-              and websites can't use it. Congenial Doodle has to be open.
-            </p>
-            {settings.other_apps && (
-              <p className="text-sm">
-                Address for the other app:{' '}
-                <code className="rounded bg-hover px-1.5 py-0.5 select-all">
-                  {window.location.origin}/v1
-                </code>
-                <span className="mt-1 block text-xs text-muted">
-                  If it asks for a key, any text works. A model that the app names gets loaded if it
-                  is one of yours. Any other name uses the model you have loaded. Your chats go first and
-                  keep their models, so an app that needs another model waits until 2 minutes after your
-                  last reply.
-                </span>
-              </p>
-            )}
-          </Section>
-        )}
+        <Section title="Other apps" icon={AppWindow}>
+          <p className="text-sm text-muted">
+            Other programs on this PC can use your models through the local server.{' '}
+            <Link className="text-accent hover:underline" to="/server">
+              Open Local server
+            </Link>
+          </p>
+        </Section>
 
         <Section title="Engine" icon={Cog}>
           <p className="text-sm text-muted">

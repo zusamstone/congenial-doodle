@@ -4,6 +4,7 @@ import type { Message } from '@/types';
 import { modelName } from '@/utils/format';
 import { Markdown } from './Markdown';
 import { RetryWith } from './RetryWith';
+import { Steps } from './Steps';
 
 export function Thinking({ text, active }: { text: string; active: boolean }) {
   return (
@@ -58,7 +59,7 @@ export function MessageView({ message, chatId, busy, onEdit, onRegenerate, onRet
           onChange={(event) => setDraft(event.target.value)}
         />
         <div className="flex items-center justify-end gap-2">
-          <span className="mr-auto text-xs text-muted">{message.extra?.made_with ? 'Makes another picture from exactly these words.' : reply ? 'The model will take this as its own words.' : 'Later messages will be replaced.'}</span>
+          <span className="mr-auto text-xs text-muted">{message.extra?.made_with ? 'Makes another picture from these words, in the same style.' : reply ? 'The model will take this as its own words.' : 'Later messages will be replaced.'}</span>
           <button className="btn-plain" onClick={() => setDraft(null)}>
             Cancel
           </button>
@@ -132,6 +133,7 @@ export function MessageView({ message, chatId, busy, onEdit, onRegenerate, onRet
   return (
     <div className="group">
       {message.thinking_content && <Thinking text={message.thinking_content} active={false} />}
+      {message.extra?.steps && <Steps steps={message.extra.steps} />}
       {madeWith ? (
         <figure>
           <a href={pictureUrl} target="_blank" rel="noreferrer" title="Open in full size">
@@ -145,6 +147,13 @@ export function MessageView({ message, chatId, busy, onEdit, onRegenerate, onRet
         </figure>
       ) : (
         <Markdown>{message.content}</Markdown>
+      )}
+      {message.extra?.stopped && (
+        <p className="mt-1 text-sm text-warn">
+          {message.extra.stopped === 'stuck'
+            ? 'The model repeated the same step, so the app stopped it. Try to ask in smaller parts, or use a larger model.'
+            : 'The model took too many steps, so the app stopped it. Write "Go on" to let it continue.'}
+        </p>
       )}
       <div className="mt-2 -ml-2 flex items-center">
         {versions > 1 && (
@@ -188,7 +197,7 @@ export function MessageView({ message, chatId, busy, onEdit, onRegenerate, onRet
         {message.content && (!madeWith || onRegenerate) && button(madeWith ? 'Edit the description' : 'Edit', <Pencil className="size-4" />, () => setDraft(message.content))}
         {button('Copy the chat up to here', <GitBranch className="size-4" />, onBranch)}
         <span className="ml-2 truncate text-xs text-muted">
-          {madeWith ? `Made with ${madeWith}` : message.extra?.model && modelName(message.extra.model)}
+          {madeWith ? `Made with ${madeWith}${message.extra?.style ? `, ${message.extra.style.name}` : ''}` : message.extra?.model && modelName(message.extra.model)}
           {speed ? `, ${speed.toFixed(1)} tokens per second` : ''}
           {message.extra?.edited && ', edited'}
         </span>

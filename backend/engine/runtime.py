@@ -48,6 +48,7 @@ _RULED_OUT: Dict[str, Tuple[str, ...]] = {
 }
 CHECK_TIMEOUT = 120  # A virus scanner may read hundreds of megabytes on the first start
 _DEVICE = re.compile(r"^\s+(\w+\d*): .+\(\d+ MiB", re.MULTILINE)
+_OPTION = re.compile(r"(?<![\w-])(--[a-z][a-z0-9-]+)")
 _CUDA_ERROR = re.compile(r"failed to initialize CUDA: (.+)")
 
 
@@ -244,6 +245,37 @@ def check(hardware: HardwareInfo) -> bool:
         info["problem"] = None if info["devices"] else explain_no_devices(output)
         _remember(info)
     return bool(info["devices"])
+
+
+def has_option(name: str) -> bool:
+    """
+    Whether the installed engine knows a command-line option, such as "--moe-cache-fit".
+    An engine stops at an option it doesn't know, so new ones are only used after this.
+    The engine's list is kept, so it is only asked once.
+    """
+    info = installed()
+    if info is None:
+        return False
+    if "options" not in info:
+        info["options"] = find_options(Path(info["server"]))
+        _remember(info)
+    return name in info["options"]
+
+
+def find_options(server: Path) -> List[str]:
+    """Ask an engine for the options it knows. None when it can't be asked."""
+    try:
+        with outside_the_app() as environment:
+            result = subprocess.run(
+                [str(server), "--help"], stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=CHECK_TIMEOUT,
+                cwd=server.parent, env=environment,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+    except (OSError, subprocess.SubprocessError) as error:
+        logger.warning("Couldn't ask the engine for its options: {}", error)
+        return []
+    return sorted(set(_OPTION.findall(result.stdout.decode("utf-8", errors="replace"))))
 
 
 def _remember(info: Dict[str, Any]) -> None:

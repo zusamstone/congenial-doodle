@@ -1,14 +1,17 @@
 import { Fragment, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { ArrowDown, Sparkles } from 'lucide-react';
+import { ChangesReview } from '@/components/ChangesReview';
 import { Composer } from '@/components/Composer';
 import { Markdown } from '@/components/Markdown';
 import { ContextUse, SummaryNote } from '@/components/ContextUse';
 import { Doodle } from '@/components/Doodle';
 import { MessageView, Thinking } from '@/components/MessageView';
+import { Steps } from '@/components/Steps';
+import { WorkspaceDialog } from '@/components/WorkspaceDialog';
 import { useApp } from '@/state/app';
 import type { AttachedFile, Message, PictureStage } from '@/types';
-import { errorText } from '@/utils/api';
+import { api, errorText } from '@/utils/api';
 
 const STAGES: Record<PictureStage, string> = {
   describing: 'Writing the description',
@@ -18,13 +21,18 @@ const STAGES: Record<PictureStage, string> = {
 
 export function ChatPage() {
   const chatId = Number(useParams().chatId) || null;
-  const { chats, messages, summaries, live, unsent, models, engine, modelOf, openChat, createChat, reply, makePicture, retryWith, continueReply, editReply, chooseVersion, copyChat, stop } = useApp();
+  const { chats, messages, summaries, live, unsent, models, engine, modelOf, openChat, createChat, reply, makePicture, retryWith, continueReply, editReply, chooseVersion, copyChat, stop, workspaces, chooseWorkspace } = useApp();
   const [problem, setProblem] = useState<{ chatId: number | null; text: string } | null>(null);
+  const [choosing, setChoosing] = useState(false);
+  /** Chosen before there is a chat to store it with. */
+  const [planned, setPlanned] = useState<string | null>(null);
   const navigate = useNavigate();
   const scroller = useRef<HTMLDivElement>(null);
   const following = useRef(true);
   const [away, setAway] = useState(false);
 
+  const workspace = chatId ? workspaces[chatId]?.path : planned;
+  const changes = chatId ? workspaces[chatId]?.waiting : undefined;
   const shown = chatId ? messages[chatId] : undefined;
   const current = live && live.chatId === chatId ? live : null;
   const running = live?.running ?? false;
@@ -39,20 +47,22 @@ export function ChatPage() {
   // Follow the reply, unless the person scrolled up to read something.
   useEffect(() => {
     if (following.current) scroller.current?.scrollTo({ top: scroller.current.scrollHeight });
-  }, [shown, current?.text, current?.thinking, error]);
+  }, [shown, current?.text, current?.thinking, current?.steps, changes, error]);
 
   useEffect(() => {
     const title = chats.find((chat) => chat.id === chatId)?.title;
     document.title = title ? `${title} - Congenial Doodle` : 'Congenial Doodle';
   }, [chats, chatId]);
 
-  const send = async (text: string, files: AttachedFile[], picture: boolean) => {
+  const send = async (text: string, files: AttachedFile[], picture: boolean, style?: string) => {
     following.current = true;
     setProblem(null);
     try {
       const id = chatId ?? (await createChat()).id;
+      if (!chatId && planned) await chooseWorkspace(id, planned);
+      setPlanned(null);
       if (!chatId) navigate(`/chat/${id}`);
-      if (picture) await makePicture(id, text);
+      if (picture) await makePicture(id, text, undefined, undefined, style);
       else await reply(id, text, undefined, files.length ? files : undefined);
     } catch (caught) {
       setProblem({ chatId, text: errorText(caught) });
@@ -60,14 +70,33 @@ export function ChatPage() {
   };
 
   const composer = (
+    <>
     <Composer
       starters={!chatId && models.length > 0}
       running={running}
       model={modelOf(chatId)}
       unsent={unsent?.chatId === chatId ? unsent : null}
-      onSend={(text, files, picture) => void send(text, files, picture)}
+      onSend={(text, files, picture, style) => void send(text, files, picture, style)}
+      lastStyle={shown?.findLast((message) => message.extra?.picture)?.extra?.picture?.style}
       onStop={stop}
+      workspace={workspace}
+      onWorkspace={() => setChoosing(true)}
     />
+    {choosing && (
+      <WorkspaceDialog
+        chatId={chatId}
+        path={workspace ?? null}
+        onChoose={async (path) => {
+          if (chatId) await chooseWorkspace(chatId, path);
+          else {
+            const found = path && (await api.post<{ path: string }>('/workspaces/allowed', { path }));
+            setPlanned(found ? found.path : null);
+          }
+        }}
+        onClose={() => setChoosing(false)}
+      />
+    )}
+    </>
   );
 
   if (!chatId) {
@@ -101,7 +130,7 @@ export function ChatPage() {
     if (message.role === 'user') {
       const answer = shown?.[shown.indexOf(message) + 1];
       return answer?.extra?.made_with
-        ? makePicture(chatId, text, message.id)
+        ? makePicture(chatId, text, message.id, undefined, message.extra?.picture?.style)
         : reply(chatId, text, message.id);
     }
     if (message.extra?.made_with) {
@@ -186,10 +215,11 @@ export function ChatPage() {
           {current?.running && (
             <div aria-live="polite" aria-busy="true">
               {current.thinking && <Thinking text={current.thinking} active={!current.text} />}
+              {!!current.steps?.length && <Steps steps={current.steps} active={!current.text} />}
               {current.text ? (
                 <Markdown>{current.text}</Markdown>
               ) : (
-                !current.thinking && (
+                !current.thinking && !current.steps?.length && (
                   <p className="flex items-center gap-3 text-sm text-muted">
                     <Doodle mood="thinking" moving className="size-9" />
                     {waiting ?? <span className="sr-only">Waiting for the reply</span>}
@@ -198,6 +228,7 @@ export function ChatPage() {
               )}
             </div>
           )}
+          <ChangesReview key={chatId} chatId={chatId} busy={running} />
           {error && (
             <div role="alert" className="rounded-xl border border-bad/40 bg-bad/10 p-4 text-sm">
               <p>{error}</p>

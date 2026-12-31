@@ -71,11 +71,8 @@ def estimate(
     return fit.estimate(size, hardware, params, context, shape, gpu_layers, small_cache)
 
 
-def projector_of(path: Path, root: Optional[Path] = None) -> Optional[Path]:
-    """
-    The file that lets a model see pictures, if there is one. It is beside the model, or one
-    folder up when a repository has a folder for each version.
-    """
+def _helpers(path: Path, root: Optional[Path] = None) -> List[Path]:
+    """The files beside a model that let it see or hear, whichever model they are for."""
     if root is None:
         folders = (path.parent, path.parent.parent)
     else:
@@ -88,10 +85,21 @@ def projector_of(path: Path, root: Optional[Path] = None) -> Optional[Path]:
         if up.is_relative_to(base) and up not in (base, base / "added"):
             candidates.append(up)
         folders = tuple(candidates)
-    for folder in folders:
-        for file in sorted(folder.glob("*.gguf")):
-            if _PROJECTOR.search(file.name):
-                return file
+    return [
+        file for folder in folders for file in sorted(folder.glob("*.gguf"))
+        if _PROJECTOR.search(file.name)
+    ]
+
+
+def projector_of(path: Path, root: Optional[Path] = None) -> Optional[Path]:
+    """
+    The file that lets a model see pictures, if there is one. It is beside the model, or one
+    folder up when a repository has a folder for each version. A file that is only for
+    sound doesn't count, because the app has no sound to give a model.
+    """
+    for file in _helpers(path, root):
+        if gguf.purpose_of_file(file) != gguf.HEARS:
+            return file
     return None
 
 
@@ -126,6 +134,10 @@ def list_models(
             size = size_of(path, True, root)
         except OSError:
             continue  # A part is missing, so the model can't load
+        # Such as a model for searching or for making pictures, whatever its name is. A
+        # file that doesn't say stays, and loading it tells.
+        if gguf.purpose_of_file(path) not in (gguf.CHAT, None):
+            continue
         model_id = prefix + path.relative_to(root).as_posix()
         own_context, gpu_layers, small, pictures = (chosen or {}).get(
             model_id, (None, None, False, True)
@@ -180,17 +192,18 @@ def delete_incomplete(root: Path, path: Path) -> None:
     if not all(part.is_file() for part in parts):
         for part in parts:
             part.unlink(missing_ok=True)
-    _delete_unused_projector(root, projector_of(path, root))
+    _delete_unused_helpers(root, _helpers(path, root))
     _remove_empty(root, path.parent)
 
 
-def _delete_unused_projector(root: Path, projector: Optional[Path]) -> None:
+def _delete_unused_helpers(root: Path, helpers: List[Path]) -> None:
     """What lets a model see pictures is no use without a model."""
-    if projector and projector.is_relative_to(root.resolve()):
-        others = projector.parent.rglob("*.gguf")
-        if all(_NOT_A_MODEL.search(file.name) for file in others):
-            projector.unlink(missing_ok=True)
-            _remove_empty(root, projector.parent)
+    for helper in helpers:
+        if helper.is_relative_to(root.resolve()):
+            others = helper.parent.rglob("*.gguf")
+            if all(_NOT_A_MODEL.search(file.name) for file in others):
+                helper.unlink(missing_ok=True)
+                _remove_empty(root, helper.parent)
 
 
 def _remove_empty(root: Path, start: Path) -> None:
@@ -202,8 +215,8 @@ def _remove_empty(root: Path, start: Path) -> None:
 
 def delete(root: Path, path: Path) -> None:
     """Delete a model's files, and the folders that leaves empty."""
-    projector = projector_of(path, root)
+    helpers = _helpers(path, root)
     for part in _parts(path):
         part.unlink(missing_ok=True)
-    _delete_unused_projector(root, projector)
+    _delete_unused_helpers(root, helpers)
     _remove_empty(root, path.parent)

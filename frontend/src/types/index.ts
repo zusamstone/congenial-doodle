@@ -8,6 +8,8 @@ export interface Estimate {
   gpu_share: number;
   /** Whether a split chosen by hand asks too much of the graphics card. */
   over_gpu?: boolean;
+  /** Whether only the model's experts wait in system memory, which costs less speed. */
+  experts_in_ram?: boolean;
 }
 
 /** What the person chose for one model. Null is decided for them. */
@@ -18,6 +20,8 @@ export interface ModelChoices {
   small_cache: boolean | null;
   /** False leaves out the part of the model that sees pictures. */
   pictures: boolean | null;
+  /** Whether the engine keeps the experts that are used most on the graphics card. */
+  expert_cache: boolean | null;
   temperature: number | null;
   thinking: 'off' | 'brief' | 'long' | null;
   max_tokens: number | null;
@@ -34,13 +38,20 @@ export interface ModelSettingsInfo {
   /** Where the model's file is on the disk. */
   path?: string;
   chosen: ModelChoices;
+  /** What applies where nothing was chosen: the maker's advice, or else the usual settings. */
   defaults: { context: number; temperature: number; top_p: number };
+  /** The settings that the model's maker put in its file. */
+  recommended?: Partial<Record<'temperature' | 'top_p' | 'top_k' | 'min_p' | 'repeat_penalty', number>>;
+  /** False when the file doesn't say how to format a chat. Null when it can't be read. */
+  chat_format?: boolean | null;
   estimate: Estimate;
   warning: string | null;
   /** Null when there is no graphics card to put layers on. */
   layers: number | null;
   max_context: number | null;
   sees_pictures?: boolean;
+  /** Whether the model is a mixture of experts, on a PC with a graphics card. */
+  has_experts?: boolean;
 }
 
 /** How replies in one chat are written. Null follows the model's settings. */
@@ -62,6 +73,8 @@ export interface Chat {
   folder_id: number | null;
   model: string | null;
   system_prompt: string | null;
+  /** The folder that the model may work in. */
+  workspace?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -91,8 +104,48 @@ export interface Message {
     partly_read?: string[];
     /** The image app that made the picture in this reply. */
     made_with?: string;
+    /** The style of that picture. */
+    style?: { id: string; name: string };
+    /** Set on a message that asked for a picture, with the id of its style or none. */
+    picture?: { style: string };
+    /** What the model did in the workspace for this reply. */
+    steps?: Step[];
+    /** Why the app ended the reply before the model was done. */
+    stopped?: 'steps' | 'stuck';
   } | null;
   created_at: string;
+}
+
+/** One use of a tool in a workspace. */
+export interface Step {
+  tool: string;
+  path: string | null;
+  ok: boolean;
+}
+
+/** A file as the model wants it. Nothing is written until the person keeps it. */
+export interface FileChange {
+  id: number;
+  path: string;
+  new: boolean;
+  kept: boolean;
+  lines: { kind: 'same' | 'added' | 'removed' | 'gap'; text: string }[];
+  added: number;
+  removed: number;
+  /** Whether there are more lines than these. */
+  cut: boolean;
+  loses_most?: boolean;
+}
+
+export interface Workspace {
+  path: string | null;
+  waiting: FileChange[];
+  /** Newest first. */
+  kept: FileChange[];
+}
+
+export interface WorkspaceCheck {
+  tasks: { name: string; passed: boolean }[];
 }
 
 /** What the model sees in place of every message up to and including `until`. */
@@ -119,6 +172,7 @@ export type ReplyEvent =
   | { type: 'user'; title: string; message: Message | null }
   | { type: 'text' | 'thinking'; text: string }
   | { type: 'picture'; stage: PictureStage; progress: number | null }
+  | { type: 'step'; step: Step }
   | { type: 'shortening'; progress: number }
   | { type: 'shortened'; summary: ChatSummary }
   | { type: 'done'; message: Message | null }
@@ -155,8 +209,41 @@ export interface EngineState {
   card?: (CardUse & { can_stop: boolean }) | null;
   /** The other apps and jobs that wait for their turn. */
   waiting?: CardUse[];
+  /** False when the loaded model's file doesn't say how to format a chat. */
+  chat_format?: boolean | null;
   /** Why the best engine for this PC can't use its graphics card. */
   problem?: string | null;
+}
+
+/** What an image model understands. */
+export type ImageKind = 'sentences' | 'sdxl' | 'phrases' | 'tags' | 'pony' | 'anima';
+
+/** What goes to one kind of image model. */
+export interface Wording {
+  /** For the chat model, which writes the description. */
+  instruction: string;
+  /** In front of every description. */
+  before: string;
+  /** What pictures shouldn't have. */
+  avoid: string;
+}
+
+export interface ImageStyle {
+  id: string;
+  name: string;
+  /** For models that read lists. */
+  words: string;
+  /** For models that read sentences. */
+  sentence: string;
+  avoid: string;
+}
+
+/** The instructions and styles as they are now, with the person's changes. */
+export interface ImageChoices {
+  kinds: Record<ImageKind, Wording>;
+  defaults: Record<ImageKind, Wording>;
+  styles: ImageStyle[];
+  style: string;
 }
 
 /** How pictures are made. Null is decided by the app. */
@@ -168,10 +255,14 @@ export interface ImageSettings {
   height: number | null;
   steps: number | null;
   guidance: number | null;
-  /** Goes along with every description. */
+  /** What kind a model is, by its name, where the app's guess was wrong. */
+  kinds: Record<string, ImageKind>;
+  /** What the person changed about a kind. */
+  wordings: Partial<Record<ImageKind, Partial<Wording>>>;
+  /** Null for those that the app starts with. */
+  styles: ImageStyle[] | null;
+  /** The id of the style that new chats begin with, or empty. */
   style: string;
-  /** What pictures shouldn't have. */
-  avoid: string;
   /** Whether the chat model writes the description. */
   describe: boolean;
   make_room: boolean;
@@ -188,6 +279,36 @@ export interface ImageAppState {
   takes_workflows: boolean;
   has_workflow: boolean;
   recipe: { width: number; height: number; steps: number; guidance: number } | null;
+  /** What the model that will be used understands. */
+  reads: { model: string; kind: ImageKind; sure: boolean } | null;
+}
+
+export type ServerRecord = 'off' | 'requests' | 'text';
+
+export interface ServerState {
+  running: boolean;
+  error: string | null;
+  /** What other apps ask right now. */
+  current: { id: number; app: string; path: string; model: string | null; waiting: boolean; writing: boolean; seconds: number }[];
+  log_path: string;
+  log_size: number;
+}
+
+/** A request from another app that was recorded. */
+export interface ServerLogEntry {
+  /** In seconds since 1970. */
+  time: number;
+  seconds: number;
+  app: string;
+  path: string;
+  model: string | null;
+  status: number | null;
+  /** Whether it ended before the whole answer was sent. */
+  stopped: boolean;
+  tokens: number | null;
+  error: string | null;
+  question?: string;
+  answer?: string;
 }
 
 export interface Gpu {
@@ -301,6 +422,10 @@ export interface Settings {
   unload_after: number | null;
   other_apps: boolean;
   images?: ImageSettings;
+  /** Where other apps find the models. */
+  server_port: number;
+  /** What is kept of their requests: nothing, or with or without what was written. */
+  server_log: ServerRecord;
   lm_studio?: boolean;
   /** LM Studio's models folder. Null when it isn't on this PC, or is the models folder. */
   lm_studio_path?: string | null;

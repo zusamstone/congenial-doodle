@@ -136,19 +136,21 @@ async def make_picture(
         user_message: Optional[Message] = None
         existing = await _get_messages(db, chat_id)
         replaced: Optional[int] = None
-        style_id = request.style
         if request.content is not None:
-            user_message = Message(chat_id=chat_id, role="user", content=request.content)
+            user_message = Message(
+                chat_id=chat_id, role="user", content=request.content,
+                # Remembered here, so that it also counts after an error.
+                extra={"picture": {
+                    "style": settings.style if request.style is None else request.style
+                }},
+            )
             db.add(user_message)
             existing.append(user_message)
             if chat.title == DEFAULT_TITLE:
                 chat.title = _title_from(request.content)
         else:
             while existing and existing[-1].role == "assistant":
-                last = existing.pop()
-                replaced = last.id
-                if style_id is None and "made_with" in (last.extra or {}):
-                    style_id = (last.extra.get("style") or {}).get("id", "")
+                replaced = existing.pop().id
             if not existing:
                 raise HTTPException(400, "There is no message to make a picture of.")
         chat.updated_at = utcnow()
@@ -158,8 +160,8 @@ async def make_picture(
     except BaseException:
         await app.close()
         raise
-    if style_id is None:
-        style_id = settings.style
+    asked = (existing[-1].extra or {}).get("picture") or {}
+    style_id = asked.get("style", settings.style) if request.style is None else request.style
     style = next((one for one in settings.all_styles() if one.id == style_id), None)
     shown_style = {"style": {"id": style.id, "name": style.name}} if style else {}
     title = chat.title

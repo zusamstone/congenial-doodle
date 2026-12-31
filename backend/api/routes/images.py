@@ -34,6 +34,7 @@ class Choices(BaseModel):
     kinds: Dict[Kind, Wording]
     defaults: Dict[Kind, Wording]
     styles: List[Style]
+    style: str  # The one that new chats begin with
 
 
 @router.get("/")
@@ -68,7 +69,7 @@ async def choices(db: AsyncSession = Depends(get_db)) -> Choices:
     return Choices(
         kinds={kind: Wording(**wording(kind, settings.wordings)._asdict()) for kind in DEFAULTS},
         defaults={kind: Wording(**default._asdict()) for kind, default in DEFAULTS.items()},
-        styles=settings.all_styles(),
+        styles=settings.all_styles(), style=settings.style,
     )
 
 

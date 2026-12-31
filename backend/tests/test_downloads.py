@@ -249,3 +249,87 @@ async def test_hf_token_setting_is_write_only_and_used_for_hub_requests(
             assert seen[-1] is None
     finally:
         client.set_token("")
+
+
+async def test_downloads_the_version_whose_checksum_was_listed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A repository can get new files while a long download runs, or before it continues."""
+    asked = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        asked.append(request.url.path)
+        return ranged(request)
+
+    serve(monkeypatch, handler)
+    wanted = [{**files()[0], "revision": "abc123"}]
+    assert (await run(tmp_path, wanted))["status"] == "done"
+    assert asked == ["/acme/model/resolve/abc123/model-Q4_K_M.gguf"]
+
+
+async def test_starts_a_file_again_when_it_changed_on_hugging_face(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        asked.append(request.headers.get("range"))
+        return ranged(request)
+
+    serve(monkeypatch, handler)
+    manager = DownloadManager()
+    old = [{"path": "model-Q4_K_M.gguf", "size": len(DATA), "sha256": "0" * 64, "revision": "old"}]
+    paused = manager.start("acme/model", "model-Q4_K_M.gguf", old, tmp_path)
+    await manager.pause(paused.id)
+    part = tmp_path / "acme" / "model" / "model-Q4_K_M.gguf.part"
+    part.parent.mkdir(parents=True, exist_ok=True)
+    part.write_bytes(b"from the old file")
+
+    new = [{**files()[0], "revision": "new"}]
+    download = manager.start("acme/model", "model-Q4_K_M.gguf", new, tmp_path)
+    assert download.task is not None
+    await asyncio.wait_for(download.task, 10)
+    assert download.status == "done" and asked == [None]
+    assert (tmp_path / "acme" / "model" / "model-Q4_K_M.gguf").read_bytes() == DATA
+
+
+async def test_continues_a_file_that_did_not_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        asked.append(request.headers.get("range"))
+        return ranged(request)
+
+    serve(monkeypatch, handler)
+    manager = DownloadManager()
+    paused = manager.start("acme/model", "model-Q4_K_M.gguf", files(), tmp_path)
+    await manager.pause(paused.id)
+    part = tmp_path / "acme" / "model" / "model-Q4_K_M.gguf.part"
+    part.parent.mkdir(parents=True, exist_ok=True)
+    part.write_bytes(DATA[:1000])
+    download = manager.start("acme/model", "model-Q4_K_M.gguf", files(), tmp_path)
+    assert download.task is not None
+    await asyncio.wait_for(download.task, 10)
+    assert download.status == "done" and asked == ["bytes=1000-"]
+
+
+async def test_details_name_the_version_that_the_checksums_are_of(
+    monkeypatch: pytest.MonkeyPatch, laptop: HardwareInfo
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path != "/api/models/acme/Tiny-1B-GGUF":
+            return httpx.Response(404)
+        return httpx.Response(200, json={
+            "id": "acme/Tiny-1B-GGUF", "sha": "0123abcd",
+            "siblings": [
+                {"rfilename": "tiny-Q4_K_M.gguf", "size": 100, "lfs": {"sha256": "aa"}},
+                {"rfilename": "mmproj-F16.gguf", "size": 10, "lfs": {"sha256": "bb"}},
+            ],
+        })
+
+    serve(monkeypatch, handler)
+    found = await client.details("acme/Tiny-1B-GGUF", laptop)
+    [variant] = found["variants"]
+    assert [file["revision"] for file in variant["files"]] == ["0123abcd", "0123abcd"]

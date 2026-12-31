@@ -11,6 +11,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Integer,
+    LargeBinary,
     String,
     Text,
 )
@@ -40,6 +41,7 @@ class Chat(Base):
     tags = Column(JSON, nullable=True)  # JSON array
     model = Column(Text, nullable=True)  # Library id of the last model used
     system_prompt = Column(Text, nullable=True)
+    workspace = Column(Text, nullable=True)  # Folder that the model may work in
     
     # Relationships
     messages = relationship("Message", back_populates="chat", cascade="all, delete-orphan")
@@ -130,3 +132,24 @@ class Summary(Base):
     
     # Relationships
     chat = relationship("Chat", back_populates="summaries")
+
+
+class FileChange(Base):
+    """
+    A file in a workspace as a model wants it. The folder itself only changes when the
+    person keeps this, and what was there before stays here so that it can be undone
+    """
+    __tablename__ = "file_changes"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    chat_id = Column(
+        Integer, ForeignKey("chats.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    root = Column(Text, nullable=False)  # The workspace
+    path = Column(Text, nullable=False)  # Inside of it, with forward slashes
+    before = Column(LargeBinary, nullable=True)  # Null for a new file
+    after = Column(LargeBinary, nullable=False)
+    # What `after` was following each message, as [message id, base64]. Writing a reply again
+    # goes back to the one before it
+    history = Column(JSON, nullable=False)
+    kept_at = Column(DateTime, nullable=True)  # Null while it waits

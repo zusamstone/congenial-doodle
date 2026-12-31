@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  ArrowUp, Code, FileText, Image as ImageIcon, Lightbulb, LoaderCircle, Paperclip, PenLine, Square, Telescope, X,
+  ArrowUp, Code, FileText, FolderOpen, Image as ImageIcon, Lightbulb, LoaderCircle, Paperclip, PenLine, Square, Telescope, X,
 } from 'lucide-react';
 import clsx from 'clsx';
 import { Link } from 'react-router-dom';
 import { useApp, type Unsent } from '@/state/app';
-import type { AttachedFile, ImageAppState } from '@/types';
+import type { AttachedFile, ImageAppState, ImageChoices } from '@/types';
 import { api, errorText, readFile } from '@/utils/api';
 import { describeContext } from '@/utils/format';
 
@@ -24,17 +24,25 @@ interface Props {
   model: string | null;
   /** Comes back into the field, so that it doesn't have to be written again. */
   unsent?: Unsent | null;
-  onSend: (text: string, files: AttachedFile[], picture: boolean) => void;
+  onSend: (text: string, files: AttachedFile[], picture: boolean, style?: string) => void;
+  /** The style of the last picture in this chat, or empty for none. */
+  lastStyle?: string;
   onStop: () => void;
+  /** The folder that the model may work in, if there is one. */
+  workspace?: string | null;
+  onWorkspace: () => void;
 }
 
-export function Composer({ starters = false, running, model, unsent = null, onSend, onStop }: Props) {
+export function Composer({ starters = false, running, model, unsent = null, onSend, onStop, lastStyle, workspace = null, onWorkspace }: Props) {
   const { engine } = useApp();
   const [text, setText] = useState(unsent?.text ?? '');
   const [files, setFiles] = useState<AttachedFile[]>(unsent?.files ?? []);
   /** Whether the message asks the image app for a picture. */
   const [picture, setPicture] = useState(unsent?.picture ?? false);
   const [imageApp, setImageApp] = useState<ImageAppState | null>(null);
+  const [choices, setChoices] = useState<ImageChoices | null>(null);
+  /** Null until the person chooses one for the next pictures. */
+  const [style, setStyle] = useState<string | null>(null);
   const [seen, setSeen] = useState(unsent);
   if (unsent !== seen) {
     setSeen(unsent);
@@ -61,6 +69,7 @@ export function Composer({ starters = false, running, model, unsent = null, onSe
   useEffect(() => {
     if (!picture) return;
     let current = true;
+    api.get<ImageChoices>('/images/choices').then((found) => current && setChoices(found)).catch(() => undefined);
     const look = () =>
       api
         .get<ImageAppState>('/images/')
@@ -90,12 +99,15 @@ export function Composer({ starters = false, running, model, unsent = null, onSe
     area.current?.focus();
   };
 
+  const wantedStyle = style ?? lastStyle ?? choices?.style ?? '';
+  // It may have been deleted since.
+  const usedStyle = choices?.styles.some(({ id }) => id === wantedStyle) ? wantedStyle : '';
   const ready =
     text.trim() !== '' && !running && reading === 0 &&
     (!picture || (imageApp?.connected === true && files.length === 0));
   const send = () => {
     if (!ready) return;
-    onSend(text.trim(), files, picture);
+    onSend(text.trim(), files, picture, picture ? usedStyle : undefined);
     setText('');
     setFiles([]);
     setPicture(false); // Each picture is asked for, or a normal question would become one
@@ -109,6 +121,8 @@ export function Composer({ starters = false, running, model, unsent = null, onSe
     !picture && loaded && !loaded.sees_pictures && files.some((file) => file.picture);
   // The backend decides this exactly, and says so with the reply.
   const tooLong = loaded?.context && tokens > loaded.context * 0.5 ? loaded.context : null;
+
+  const workspaceName = workspace?.split(/[\\/]/).findLast(Boolean);
 
   const box = (
     <div
@@ -188,8 +202,42 @@ export function Composer({ starters = false, running, model, unsent = null, onSe
           </Link>
         </p>
       )}
+      {picture && choices && choices.styles.length > 0 && (
+        <label className="flex items-center gap-2 px-5 pt-3 text-xs text-muted">
+          Style
+          <select
+            className="rounded-lg border bg-bg px-2 py-1 text-text"
+            value={usedStyle}
+            onChange={(event) => {
+              setStyle(event.target.value);
+              area.current?.focus();
+            }}
+          >
+            <option value="">None</option>
+            {choices.styles.map(({ id, name }) => (
+              <option key={id} value={id}>
+                {name}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
       {picture && imageApp?.note && (
         <p role="status" className="px-5 pt-2 text-xs text-muted">{imageApp.note}</p>
+      )}
+      {workspace && (
+        <div className="px-4 pt-3">
+          <button
+            className="flex max-w-full items-center gap-1.5 rounded-lg border bg-bg px-2.5 py-1 text-xs hover:bg-hover"
+            aria-label={`Workspace: ${workspaceName}`}
+            title={`The model can read ${workspace} and propose changes`}
+            disabled={running}
+            onClick={onWorkspace}
+          >
+            <FolderOpen className="size-3.5 shrink-0 text-accent" aria-hidden="true" />
+            <span className="truncate">{workspaceName}</span>
+          </button>
+        </div>
       )}
       <div className="flex items-end gap-1 p-2">
         <button
@@ -212,6 +260,17 @@ export function Composer({ starters = false, running, model, unsent = null, onSe
         >
           <ImageIcon className="size-4.5" />
         </button>
+        {!workspace && (
+          <button
+            className="btn-icon size-10 shrink-0"
+            aria-label="Choose a workspace"
+            title="Choose a folder that the model can work in"
+            disabled={running}
+            onClick={onWorkspace}
+          >
+            <FolderOpen className="size-4.5" />
+          </button>
+        )}
         <input
           ref={picker}
           type="file"

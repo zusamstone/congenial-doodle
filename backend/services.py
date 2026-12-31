@@ -35,6 +35,7 @@ from hub import client
 from hub.downloads import DownloadManager
 from hub.fit import DEFAULT_CONTEXT
 from image_apps import ImageSettings
+from server_log import Record
 from utils.hardware_detection import HardwareInfo, get_hardware_info
 from utils.portable_paths import get_data_dir, get_models_dir
 
@@ -74,6 +75,8 @@ class AppSettings(BaseModel):
     compact_prompt: str = Field("", max_length=10_000)  # Empty for the app's own
     unload_after: Optional[int] = Field(30, ge=1, le=1440)  # Minutes, or never
     other_apps: bool = False  # Whether other programs on this PC may use the loaded model
+    server_port: int = Field(8001, ge=1024, le=65535)  # Where other programs find the models
+    server_log: Record = "off"  # What is kept of their requests
     lm_studio: bool = True  # Whether to use the models that LM Studio has on this PC
     images: ImageSettings = Field(default_factory=ImageSettings)  # The image app to use
     hf_token: str = Field("", max_length=500)  # Optional token for gated Hugging Face models
@@ -214,6 +217,7 @@ class ModelSettings(BaseModel):
     gpu_layers: Optional[int] = Field(None, ge=0, le=10_000)
     small_cache: Optional[bool] = None  # 8 bits for the conversation cache, not 16
     pictures: Optional[bool] = None  # False leaves out the part that sees them
+    expert_cache: Optional[bool] = None  # Keeps the busiest experts on the graphics card
     temperature: Optional[float] = Field(None, ge=0, le=2)
     thinking: Optional[Literal["off", "brief", "long"]] = None
     max_tokens: Optional[int] = Field(None, ge=16, le=1_048_576)
@@ -230,14 +234,21 @@ class ModelSettings(BaseModel):
         """These settings, with what was chosen for one chat in front of them."""
         return self.model_copy(update=style.model_dump(exclude_none=True))
 
-    def for_reply(self, usual: AppSettings) -> Dict[str, Any]:
-        """What to ask llama.cpp for with each reply. It decides whatever is left out."""
+    def for_reply(
+        self, usual: AppSettings, recommended: Optional[Dict[str, float]] = None
+    ) -> Dict[str, Any]:
+        """
+        What to ask llama.cpp for with each reply. It decides whatever is left out, and
+        uses what the model's maker recommends in the file (`recommended`) where there is
+        such a thing. So the usual settings are only for models that recommend nothing.
+        """
         names = {
             "temperature", "top_p", "top_k", "min_p", "repeat_penalty", "max_tokens", "seed",
             "stop",
         }
+        usually = {"temperature": usual.temperature, "top_p": usual.top_p}
         asked = {
-            "temperature": usual.temperature, "top_p": usual.top_p,
+            **{name: value for name, value in usually.items() if name not in (recommended or {})},
             **self.model_dump(include=names, exclude_none=True),
         }
         if self.thinking == "off":
@@ -260,9 +271,42 @@ class ReplyStyle(BaseModel):
     max_tokens: Optional[int] = Field(None, ge=16, le=1_048_576)
 
 
-async def load_style(db: AsyncSession, chat_id: int) -> ReplyStyle:
+class ChatStyle(ReplyStyle):
+    """
+    A chat's style as it is stored. Creativity is remembered for each model that was used
+    in the chat, because the right one differs from model to model. `temperature` itself
+    is for any model: from saved instructions, or chosen before a model was loaded.
+    """
+
+    temperatures: Optional[Dict[str, Annotated[float, Field(ge=0, le=2)]]] = None
+
+    def for_model(self, model: Optional[str]) -> ReplyStyle:
+        """The style for replies that this model writes."""
+        own = (self.temperatures or {}).get(model or "")
+        return ReplyStyle(
+            temperature=self.temperature if own is None else own,
+            thinking=self.thinking, max_tokens=self.max_tokens,
+        )
+
+    def with_choice(self, style: ReplyStyle, model: Optional[str]) -> "ChatStyle":
+        """This style after the person chose `style` while this model was loaded."""
+        if not model:
+            return self.model_copy(update=style.model_dump())
+        own = {name: value for name, value in (self.temperatures or {}).items() if name != model}
+        for_any = self.temperature
+        if style.temperature is None:
+            for_any = None  # Or it would still apply, which isn't what was chosen
+        elif style.temperature != for_any:
+            own[model] = style.temperature
+        return ChatStyle(
+            temperature=for_any, thinking=style.thinking, max_tokens=style.max_tokens,
+            temperatures=own or None,
+        )
+
+
+async def load_style(db: AsyncSession, chat_id: int) -> ChatStyle:
     row = await db.get(Setting, f"{_CHAT_PREFIX}{chat_id}")
-    return ReplyStyle.model_validate(row.value) if row else ReplyStyle()
+    return ChatStyle.model_validate(row.value) if row else ChatStyle()
 
 
 async def save_style(db: AsyncSession, chat_id: int, style: ReplyStyle) -> None:
