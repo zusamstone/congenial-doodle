@@ -4,14 +4,13 @@ import json
 from contextlib import aclosing
 from typing import Any, AsyncGenerator, Dict, List, Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
-from fastapi.responses import StreamingResponse
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from loguru import logger
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import flag_modified
 
-from api.routes.chat import ClosingStream
+from api.routes.chat import ClosingStream, take_turn
 from database.db import async_session_maker, get_db
 from database.models import Chat, FileChange, Setting, utcnow
 from engine.runtime import EngineError
@@ -23,6 +22,10 @@ from workspace.check import TASKS, VERSION, check
 router = APIRouter()
 
 _CHECK_PREFIX = "workspace-check:"
+
+
+class CheckRequest(BaseModel):
+    model: Optional[str] = Field(None, max_length=1000)  # Loaded first if it isn't yet
 
 
 class ChosenWorkspace(BaseModel):
@@ -86,16 +89,24 @@ async def last_check(
 
 @router.post("/check")
 async def check_model(
-    services: Services = Depends(get_services), db: AsyncSession = Depends(get_db)
-) -> StreamingResponse:
+    connection: Request, request: Optional[CheckRequest] = None,
+    services: Services = Depends(get_services), db: AsyncSession = Depends(get_db),
+) -> Response:
     """
-    Try the loaded model on a few tasks. Streams `task` with each result, then `done` or
+    Try a model, or the loaded one, on a few tasks. Streams `task` with each result, then `done` or
     `error`. Closing the connection stops it.
     """
-    if services.engine.state()["status"] != "ready":
-        raise HTTPException(409, "Load a model first.")
-    model = services.engine.model or ""
-    sampling = (await load_model_settings(db, model)).for_reply(await load_settings(db))
+    turn = await take_turn(
+        services, db, connection, request.model if request else None, "Checking a model"
+    )
+    if turn is None:
+        return Response(status_code=204)
+    try:
+        model = services.engine.model or ""
+        sampling = (await load_model_settings(db, model)).for_reply(await load_settings(db))
+    except BaseException:
+        turn.release()
+        raise
 
     async def stream() -> AsyncGenerator[str, None]:
         results: List[Dict[str, Any]] = []
@@ -114,7 +125,7 @@ async def check_model(
         except EngineError as error:
             yield json.dumps({"type": "error", "error": str(error)}) + "\n"
 
-    return ClosingStream(stream(), media_type="application/x-ndjson")
+    return ClosingStream(stream(), turn.end, media_type="application/x-ndjson")
 
 
 @router.get("/{chat_id}")

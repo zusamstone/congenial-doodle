@@ -19,6 +19,8 @@ const STARTERS = [
 interface Props {
   starters?: boolean;
   running: boolean;
+  /** What writes the next reply. */
+  model: string | null;
   /** Comes back into the field, so that it doesn't have to be written again. */
   unsent?: Unsent | null;
   onSend: (text: string, files: AttachedFile[]) => void;
@@ -28,7 +30,7 @@ interface Props {
   onWorkspace: () => void;
 }
 
-export function Composer({ starters = false, running, unsent = null, onSend, onStop, workspace = null, onWorkspace }: Props) {
+export function Composer({ starters = false, running, model, unsent = null, onSend, onStop, workspace = null, onWorkspace }: Props) {
   const { engine } = useApp();
   const [text, setText] = useState(unsent?.text ?? '');
   const [files, setFiles] = useState<AttachedFile[]>(unsent?.files ?? []);
@@ -78,11 +80,13 @@ export function Composer({ starters = false, running, unsent = null, onSend, onS
     setProblem(null);
   };
 
+  // Another app may have loaded a different model, which says nothing about this chat.
+  const loaded = engine?.status === 'ready' && engine.model === model ? engine : null;
   const tokens = files.reduce((sum, file) => sum + file.tokens, 0);
   const blind =
-    engine?.status === 'ready' && !engine.sees_pictures && files.some((file) => file.picture);
+    loaded && !loaded.sees_pictures && files.some((file) => file.picture);
   // The backend decides this exactly, and says so with the reply.
-  const tooLong = engine?.context && tokens > engine.context * 0.5 ? engine.context : null;
+  const tooLong = loaded?.context && tokens > loaded.context * 0.5 ? loaded.context : null;
 
   const workspaceName = workspace?.split(/[\\/]/).findLast(Boolean);
 

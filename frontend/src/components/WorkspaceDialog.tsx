@@ -7,9 +7,9 @@ import { modelName } from '@/utils/format';
 import { useDialog } from './useDialog';
 
 /** Tries the model on small tasks, since the word "tools" in its details promises little. */
-function ModelCheck() {
-  const { engine, live, ensureModel } = useApp();
-  const model = engine?.status === 'ready' ? engine.model : null;
+function ModelCheck({ chatId }: { chatId: number | null }) {
+  const { live, modelOf, ensureModel } = useApp();
+  const model = modelOf(chatId);
   const [tasks, setTasks] = useState<WorkspaceCheck['tasks'] | null>(null);
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -35,8 +35,8 @@ function ModelCheck() {
     setError(null);
     setTasks([]);
     try {
-      await ensureModel();
-      for await (const event of streamCheck(controller.signal)) {
+      const checked = await ensureModel(chatId);
+      for await (const event of streamCheck(checked, controller.signal)) {
         if (event.type === 'task') {
           setTasks((all) => [...(all ?? []), { name: event.name, passed: event.passed }]);
         } else if (event.type === 'error') setError(event.error);
@@ -100,13 +100,14 @@ function ModelCheck() {
 }
 
 interface Props {
+  chatId: number | null;
   path: string | null;
   onChoose: (path: string | null) => Promise<void>;
   onClose: () => void;
 }
 
 /** Choose the folder that the model may work in. */
-export function WorkspaceDialog({ path, onChoose, onClose }: Props) {
+export function WorkspaceDialog({ chatId, path, onChoose, onClose }: Props) {
   const dialog = useDialog();
   const [text, setText] = useState(path ?? '');
   const [canBrowse, setCanBrowse] = useState(false);
@@ -197,7 +198,7 @@ export function WorkspaceDialog({ path, onChoose, onClose }: Props) {
           </button>
         </div>
       </form>
-      <ModelCheck />
+      <ModelCheck chatId={chatId} />
     </dialog>
   );
 }

@@ -351,3 +351,31 @@ def test_the_result_of_a_check_is_kept(client: TestClient) -> None:
     assert len(saved["tasks"]) == len(TASKS)
     assert client.get("/api/workspaces/check", params={"model": "other"}).json() is None
     assert client.get("/api/workspaces/choosing").json() == {"dialog": False}
+
+
+def test_a_whole_reply_and_a_whole_check_each_hold_one_turn(
+    client: TestClient, engine: WorkingEngine, chat: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    card = app.dependency_overrides[get_services]().card
+    holders: list[Any] = []
+    answer = engine.chat
+
+    def watched(*given: Any) -> AsyncGenerator[dict[str, Any], None]:
+        holders.append(card.holder)
+        return answer(*given)
+
+    monkeypatch.setattr(engine, "chat", watched)
+    engine.script = [("read_file", {"path": "plan.md"})]
+    reply(client, chat, content="What is the plan?")
+    assert [holder.label for holder in holders] == ["Writing a reply"] * 2
+    assert holders[0] is holders[1] and card.holder is None
+
+    holders.clear()
+    client.post("/api/workspaces/check", json={"model": "acme/model.gguf"})
+    assert {holder.label for holder in holders} == {"Checking a model"}
+    assert len(holders) == len(TASKS) and len(set(map(id, holders))) == 1
+    assert card.holder is None
+
+    engine.status = "idle"
+    assert client.post("/api/workspaces/check").status_code == 409
+    assert card.holder is None

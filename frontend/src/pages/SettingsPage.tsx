@@ -87,8 +87,9 @@ export function SettingsPage() {
   const busy = engine?.status === 'installing' || engine?.status === 'loading';
   return (
     <div className="h-full overflow-y-auto">
-      <div className="mx-auto max-w-2xl space-y-7 px-5 pt-3 pb-16">
-        <div className="flex items-baseline justify-between">
+      <div className="mx-auto max-w-2xl space-y-7 px-5 pt-1 pb-16">
+        {/* Stays in view, because it says whether a change further down was saved. */}
+        <div className="sticky top-0 z-10 flex items-baseline justify-between gap-6 bg-bg py-2">
           <h1 className="text-xl font-semibold">Settings</h1>
           <span role="status" className={status?.bad ? 'text-sm text-bad' : 'text-sm text-muted'}>
             {status?.text}
@@ -284,7 +285,9 @@ export function SettingsPage() {
                 </code>
                 <span className="mt-1 block text-xs text-muted">
                   If it asks for a key, any text works. A model that the app names gets loaded if it
-                  is one of yours. Any other name uses the model you have loaded.
+                  is one of yours. Any other name uses the model you have loaded. Your chats go first and
+                  keep their models, so an app that needs another model waits until 2 minutes after your
+                  last reply.
                 </span>
               </p>
             )}

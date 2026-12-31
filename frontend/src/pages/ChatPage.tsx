@@ -15,7 +15,7 @@ import { api, errorText } from '@/utils/api';
 
 export function ChatPage() {
   const chatId = Number(useParams().chatId) || null;
-  const { chats, messages, summaries, live, unsent, models, engine, openChat, createChat, reply, retryWith, continueReply, editReply, chooseVersion, copyChat, stop, workspaces, chooseWorkspace } = useApp();
+  const { chats, messages, summaries, live, unsent, models, engine, modelOf, openChat, createChat, reply, retryWith, continueReply, editReply, chooseVersion, copyChat, stop, workspaces, chooseWorkspace } = useApp();
   const [problem, setProblem] = useState<{ chatId: number | null; text: string } | null>(null);
   const [choosing, setChoosing] = useState(false);
   /** Chosen before there is a chat to store it with. */
@@ -67,6 +67,7 @@ export function ChatPage() {
     <Composer
       starters={!chatId && models.length > 0}
       running={running}
+      model={modelOf(chatId)}
       unsent={unsent?.chatId === chatId ? unsent : null}
       onSend={(text, files) => void send(text, files)}
       onStop={stop}
@@ -75,6 +76,7 @@ export function ChatPage() {
     />
     {choosing && (
       <WorkspaceDialog
+        chatId={chatId}
         path={workspace ?? null}
         onChoose={async (path) => {
           if (chatId) await chooseWorkspace(chatId, path);
@@ -143,7 +145,9 @@ export function ChatPage() {
       ? 'Setting up the engine. This happens once.'
       : engine?.status === 'loading'
         ? 'Loading the model'
-        : null;
+        : engine?.card && engine.card.kind !== 'chat'
+          ? 'Waiting for the graphics card'
+          : null;
   return (
     <div className="flex h-full flex-col">
       <div
