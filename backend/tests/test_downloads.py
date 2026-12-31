@@ -175,7 +175,7 @@ async def test_search_sends_the_sort_and_reads_the_next_page(
         link = '<https://huggingface.co/api/models?cursor=abc%3D&limit=30>; rel="next"'
         models = [
             {"id": "acme/Tiny-8B-GGUF", "downloads": 5, "gguf": {
-                "total": 8_000_000_000, "chat_template": "{{ tools }}<think>"}},
+                "total": 8_000_000_000, "chat_template": "{{ tools }}{{ enable_thinking }}"}},
             {"id": "acme/Huge-400B-GGUF", "downloads": 4},
             {"id": "acme/pictures", "pipeline_tag": "text-to-image"},
             {"id": "acme/embedder", "gguf": {"total": 5}},

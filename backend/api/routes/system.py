@@ -1,6 +1,7 @@
 """Hardware, engine and settings routes."""
 import asyncio
-from typing import Any, Dict, Optional
+import shutil
+from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ValidationError
@@ -62,6 +63,42 @@ async def write_report(services: Services = Depends(get_services)) -> Dict[str, 
     return {"text": await report.write(services)}
 
 
+def _describe_folders(settings: AppSettings) -> List[Dict[str, Any]]:
+    """The folders with models that the app may change, the main one first."""
+    described = []
+    for number, folder in enumerate(settings.own_folders()):
+        free: Optional[int] = None
+        try:
+            free = shutil.disk_usage(folder).free
+        except OSError:
+            pass  # Such as a drive that isn't connected
+        described.append({
+            "path": str(folder),
+            "main": number == 0,
+            "downloads": folder == settings.download_path(),
+            "found": free is not None,
+            "free": free,
+        })
+    return described
+
+
+def _check_folders(before: AppSettings, after: AppSettings, asked: Dict[str, Any]) -> None:
+    """Refuse folders that can't be used, before anything is stored."""
+    if "models_dir" in asked:
+        try:
+            after.models_path().mkdir(parents=True, exist_ok=True)
+        except OSError as error:
+            raise HTTPException(422, f"That folder can't be used: {error.strerror}") from error
+    if len(after.model_folders) < len(asked.get("model_folders") or []):
+        raise HTTPException(422, "The app looks in that folder already.")
+    kept = [folder for folder in after.model_folders if folder in before.model_folders]
+    for folder in after.model_folders:
+        if folder not in kept:
+            problem = after.model_copy(update={"model_folders": kept}).refuse_folder(folder)
+            if problem:
+                raise HTTPException(422, problem)
+
+
 def _describe(settings: AppSettings) -> Dict[str, Any]:
     # Also when it is turned off, so that it can be turned on.
     found = settings.model_copy(update={"lm_studio": True}).lm_studio_path()
@@ -70,6 +107,7 @@ def _describe(settings: AppSettings) -> Dict[str, Any]:
         "has_hf_token": bool(settings.hf_token or config_settings.HF_TOKEN),
         "hf_token_from_env": bool(not settings.hf_token and config_settings.HF_TOKEN),
         "models_path": str(settings.models_path()),
+        "folders": _describe_folders(settings),
         "lm_studio_path": str(found) if found else None,
         "default_compact_prompt": compaction.DEFAULT_PROMPT,
     }
@@ -77,7 +115,7 @@ def _describe(settings: AppSettings) -> Dict[str, Any]:
 
 @router.get("/settings")
 async def get_settings(db: AsyncSession = Depends(get_db)) -> Dict[str, Any]:
-    return _describe(await load_settings(db))
+    return await asyncio.to_thread(_describe, await load_settings(db))
 
 
 @router.patch("/settings")
@@ -85,12 +123,11 @@ async def update_settings(
     changes: Dict[str, Any], db: AsyncSession = Depends(get_db)
 ) -> Dict[str, Any]:
     try:
+        before = await load_settings(db)
+        after = AppSettings.model_validate({**before.model_dump(), **changes})
+        await asyncio.to_thread(_check_folders, before, after, changes)
         settings = await save_settings(db, changes)
-        await asyncio.to_thread(settings.models_path().mkdir, parents=True, exist_ok=True)
     except ValidationError as error:
         message = error.errors()[0]["msg"].removeprefix("Value error, ")
         raise HTTPException(422, message) from error
-    except OSError as error:
-        await save_settings(db, {"models_dir": None})
-        raise HTTPException(422, f"That folder can't be used: {error.strerror}") from error
-    return _describe(settings)
+    return await asyncio.to_thread(_describe, settings)

@@ -15,6 +15,7 @@ export function ModelList({ disabled, onChoose }: {
   const root = useRef<HTMLDivElement>(null);
   const words = text.toLowerCase().split(/\s+/).filter(Boolean);
   const [ordered] = useState(() => recentFirst(models).map((model) => model.id));
+  const names = models.map((model) => model.name);
   const place = (id: string) => (ordered.includes(id) ? ordered.indexOf(id) : ordered.length);
   const shown = models
     .filter((model) => words.every((word) => model.id.toLowerCase().includes(word)))
@@ -61,7 +62,9 @@ export function ModelList({ disabled, onChoose }: {
               <span className="block truncate">{model.name}</span>
               <span className="text-xs text-muted">
                 {formatSize(model.size)}
-                {model.from_lm_studio && ', from LM Studio'}
+                {model.from_lm_studio
+                  ? ', from LM Studio'
+                  : model.folder && names.filter((name) => name === model.name).length > 1 && `, in ${model.folder}`}
               </span>
             </span>
             {engine?.model === model.id ? (

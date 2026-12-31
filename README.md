@@ -34,7 +34,7 @@ Everything is in `%LOCALAPPDATA%\Congenial Doodle\data`. Updating or uninstallin
 | What | Where |
 | --- | --- |
 | Chats and settings | `database` |
-| Models | `models`, or the folder you choose in Settings. An LM Studio models folder works |
+| Models | `models`, or the folder you choose in Settings, where you can also add folders on other drives. An LM Studio models folder works |
 | Logs | `logs` |
 
 Models that need a Hugging Face login also need your access token, in Settings.

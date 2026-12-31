@@ -15,7 +15,6 @@ import psutil
 from loguru import logger
 
 import library
-import lm_studio
 from engine import runtime
 from engine.runtime import EngineError
 from hub import gguf
@@ -251,7 +250,7 @@ class Engine:
     ) -> None:
         """Load a model, installing llama.cpp first if this is the first time."""
         async with self._lock:
-            parts = PurePosixPath(model_id.removeprefix(lm_studio.PREFIX)).parts
+            parts = PurePosixPath(library.split_id(model_id)[1]).parts
             root = (
                 path.parents[len(parts) - 1]
                 if parts and len(path.parents) >= len(parts) else None
