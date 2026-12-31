@@ -75,6 +75,9 @@ export function LibraryPage() {
                       </span>
                     )}
                   </p>
+                  {model.path && (
+                    <p className="mt-0.5 text-xs break-all text-muted select-text">{model.path}</p>
+                  )}
                 </div>
                 <div className="ml-auto flex items-center gap-2">
                   <FitBadge model={model} />
@@ -114,7 +117,7 @@ export function LibraryPage() {
       {deleting && (
         <ConfirmDialog
           title="Delete model?"
-          message={`${deleting.name} (${formatSize(deleting.size)}) will be deleted from this PC. You can download it again.`}
+          message={`${deleting.name} (${formatSize(deleting.size)}) will be deleted from this PC${deleting.path ? `, from ${deleting.path}` : ''}. You can download it again.`}
           confirm="Delete"
           onConfirm={() => void remove(deleting)}
           onCancel={() => setDeleting(null)}
