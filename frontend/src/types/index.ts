@@ -90,6 +90,8 @@ export interface Message {
     tokens_per_second?: number | null;
     /** How many older messages the model couldn't look back on. */
     left_out?: number;
+    /** Whether the chat was due to be shortened before this reply, but the model wrote no summary. */
+    not_shortened?: boolean;
     /** Whether the reply ended because it reached the length limit. */
     cut?: boolean;
     /** How many tokens the conversation took, with this reply. */

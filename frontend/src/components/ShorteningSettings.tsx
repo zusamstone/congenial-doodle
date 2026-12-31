@@ -7,10 +7,14 @@ interface Props {
   save: (changes: Partial<Settings>) => Promise<void>;
 }
 
+const MIN_TOKENS = 512;
+const MAX_TOKENS = 1048576;
+
 /** When long chats are shortened, and how the model is asked to do it. */
 export function ShorteningSettings({ settings, save }: Props) {
   const [share, setShare] = useState(settings.compact_share);
   const [prompt, setPrompt] = useState(settings.compact_prompt || settings.default_compact_prompt);
+  const [outOfRange, setOutOfRange] = useState(false);
   const byTokens = settings.compact_tokens !== null;
   const own = prompt.trim() !== settings.default_compact_prompt;
   const savePrompt = (text: string) => {
@@ -47,7 +51,7 @@ export function ShorteningSettings({ settings, save }: Props) {
                   void save({
                     compact_tokens:
                       event.target.value === 'tokens'
-                        ? Math.max(512, Math.round(settings.context * share))
+                        ? Math.max(MIN_TOKENS, Math.round(settings.context * share))
                         : null,
                   })
                 }
@@ -62,12 +66,16 @@ export function ShorteningSettings({ settings, save }: Props) {
                 type="number"
                 className="field"
                 aria-label="Number of tokens"
-                min={512}
-                max={1048576}
+                aria-invalid={outOfRange}
+                aria-describedby={outOfRange ? 'tokens-problem' : undefined}
+                min={MIN_TOKENS}
+                max={MAX_TOKENS}
                 defaultValue={settings.compact_tokens ?? undefined}
                 onBlur={(event) => {
                   const tokens = Math.round(Number(event.target.value));
-                  if (tokens !== settings.compact_tokens) void save({ compact_tokens: tokens });
+                  const wrong = !(tokens >= MIN_TOKENS && tokens <= MAX_TOKENS);
+                  setOutOfRange(wrong);
+                  if (!wrong && tokens !== settings.compact_tokens) void save({ compact_tokens: tokens });
                 }}
               />
             ) : (
@@ -86,6 +94,13 @@ export function ShorteningSettings({ settings, save }: Props) {
                 />
                 <span className="w-10 text-right">{Math.round(share * 100)}%</span>
               </label>
+            )}
+            {byTokens && outOfRange && (
+              <p id="tokens-problem" role="alert" className="text-xs text-bad">
+                Enter a number from {MIN_TOKENS.toLocaleString('en')} to{' '}
+                {MAX_TOKENS.toLocaleString('en')}. Until then,{' '}
+                {settings.compact_tokens?.toLocaleString('en')} is used.
+              </p>
             )}
             <p className="text-xs text-muted">
               {byTokens && settings.compact_tokens
