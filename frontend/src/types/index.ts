@@ -31,6 +31,8 @@ export interface ModelChoices {
 
 /** A model's settings, and the memory it needs with them. */
 export interface ModelSettingsInfo {
+  /** Where the model's file is on the disk. */
+  path?: string;
   chosen: ModelChoices;
   /** What applies where nothing was chosen: the maker's advice, or else the usual settings. */
   defaults: { context: number; temperature: number; top_p: number };
@@ -175,9 +177,14 @@ export interface LocalModel extends Estimate {
   pictures?: boolean;
   /** Whether the files belong to LM Studio, so only LM Studio deletes them. */
   from_lm_studio?: boolean;
+  /** Where the file is on the disk. */
+  path?: string;
+  /** The folder with models that it is in. */
+  folder?: string;
 }
 
-export type Ability = 'reasoning' | 'tools' | 'pictures';
+/** What a model was trained to do. Only the details of a model know about sound. */
+export type Ability = 'reasoning' | 'tools' | 'pictures' | 'sound';
 
 export type HubSort = 'trending' | 'downloads' | 'likes' | 'updated' | 'created';
 
@@ -224,8 +231,26 @@ export interface Download {
   speed: number;
 }
 
+export interface ModelFolder {
+  path: string;
+  main: boolean;
+  /** Whether new models go here. */
+  downloads: boolean;
+  /** False when its drive isn't connected, for example. */
+  found: boolean;
+  /** Free space in bytes, or null when the folder isn't found. */
+  free: number | null;
+}
+
 export interface Settings {
+  /** The main folder. Null for the default. */
   models_dir: string | null;
+  /** Other folders with models. */
+  model_folders?: string[];
+  /** Which of model_folders gets new models. Null for the main folder. */
+  download_dir?: string | null;
+  /** The main folder and model_folders. */
+  folders?: ModelFolder[];
   models_path: string;
   context: number;
   system_prompt: string;

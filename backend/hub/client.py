@@ -1,4 +1,5 @@
 """Reads model listings from the Hugging Face Hub."""
+import asyncio
 import re
 import time
 from typing import Any, Dict, List, Optional
@@ -6,7 +7,7 @@ from urllib.parse import parse_qs, quote, urlparse
 
 import httpx
 
-from hub import fit, gguf
+from hub import abilities, fit, gguf
 from utils.config import settings
 from utils.hardware_detection import HardwareInfo
 
@@ -21,7 +22,7 @@ SORTS = {
 }
 _FIELDS = [
     "author", "createdAt", "downloads", "gated", "gguf",
-    "lastModified", "likes", "pipeline_tag", "tags", "trendingScore",
+    "lastModified", "likes", "pipeline_tag", "siblings", "tags", "trendingScore",
 ]
 # GGUF models that are not chat models.
 _NOT_CHAT = {
@@ -29,8 +30,6 @@ _NOT_CHAT = {
     "image-to-video", "sentence-similarity", "text-classification", "text-ranking",
     "text-to-audio", "text-to-image", "text-to-speech", "text-to-video", "translation",
 }
-# Only at the top of a repository, where `library.projector_of` finds it for every version
-_PROJECTOR = re.compile(r"^[^/]*mmproj[^/]*\.gguf$", re.IGNORECASE)
 # Trained with compression in mind, so 4 bits cost less quality than usual
 _QAT = re.compile(r"(^|[^a-z])qat([^a-z]|$)", re.IGNORECASE)
 _HELPER = re.compile(r"mmproj|imatrix|(^|/)mtp[-/]|-draft", re.IGNORECASE)
@@ -41,6 +40,7 @@ _SPLIT = re.compile(r"-(\d{5})-of-(\d{5})\.gguf$", re.IGNORECASE)
 CACHE_SECONDS = 300
 _cache: Dict[str, tuple[float, httpx.Response]] = {}
 _shapes: Dict[str, Optional[gguf.Shape]] = {}
+_senses: Dict[str, Optional[List[str]]] = {}
 _token: str = ""
 
 
@@ -105,13 +105,10 @@ async def _fetch(url: str, params: Any) -> httpx.Response:
     return response
 
 
-async def _fetch_shape(repo_id: str, path: str) -> Optional[gguf.Shape]:
-    """Read how a model is built from the first part of its file, without downloading it."""
-    key = f"{repo_id}/{path}"
-    if key in _shapes:
-        return _shapes[key]
+async def _fetch_start(repo_id: str, path: str, size: int) -> Optional[bytes]:
+    """The first part of a file, or None if it can't be read."""
     url = f"{HUB_URL}/{quote(repo_id)}/resolve/main/{quote(path)}"
-    headers = {**auth_headers(), "Range": f"bytes=0-{gguf.HEADER_BYTES - 1}"}
+    headers = {**auth_headers(), "Range": f"bytes=0-{size - 1}"}
     data = b""
     try:
         async with http_client() as client, client.stream("GET", url, headers=headers) as response:
@@ -120,13 +117,33 @@ async def _fetch_shape(repo_id: str, path: str) -> Optional[gguf.Shape]:
             # Stop there even if the server ignores the range and sends everything.
             async for chunk in response.aiter_bytes():
                 data += chunk
-                if len(data) >= gguf.HEADER_BYTES:
+                if len(data) >= size:
                     break
     except httpx.HTTPError:
-        return None  # The estimate works without it
-    shape = gguf.read_shape(data)
-    _shapes[key] = shape
-    return shape
+        return None
+    return data
+
+
+async def _fetch_shape(repo_id: str, path: str) -> Optional[gguf.Shape]:
+    """Read how a model is built from the first part of its file, without downloading it."""
+    key = f"{repo_id}/{path}"
+    if key not in _shapes:
+        data = await _fetch_start(repo_id, path, gguf.HEADER_BYTES)
+        if data is None:
+            return None  # The estimate works without it
+        _shapes[key] = gguf.read_shape(data)
+    return _shapes[key]
+
+
+async def _fetch_senses(repo_id: str, path: str) -> Optional[List[str]]:
+    """Read whether a projector is for pictures, sound or both, without downloading it."""
+    key = f"{repo_id}/{path}"
+    if key not in _senses:
+        data = await _fetch_start(repo_id, path, abilities.PROJECTOR_HEADER_BYTES)
+        if data is None:
+            return None
+        _senses[key] = abilities.of_projector(gguf.read_metadata(data))
+    return _senses[key]
 
 
 def _params(raw: Dict[str, Any]) -> Optional[int]:
@@ -136,25 +153,6 @@ def _params(raw: Dict[str, Any]) -> Optional[int]:
     if total and named and total > 1.25 * named:
         return named
     return int(total) if total else named
-
-
-def _abilities(raw: Dict[str, Any]) -> List[str]:
-    """Read what a model was trained for from its chat template and tags."""
-    template = str((raw.get("gguf") or {}).get("chat_template") or "")
-    tags = {str(tag).lower() for tag in raw.get("tags") or []}
-    abilities = []
-    if re.search(r"<think|reasoning|enable_thinking", template) or "reasoning" in tags:
-        abilities.append("reasoning")
-    if re.search(r"\btools\b|tool_call", template):
-        abilities.append("tools")
-    # Seeing needs a file that some repositories leave out. Search results may not list files.
-    files = raw.get("siblings")
-    if (
-        any(_PROJECTOR.search(file["rfilename"]) for file in files) if files
-        else raw.get("pipeline_tag") == "image-text-to-text"
-    ):
-        abilities.append("pictures")
-    return abilities
 
 
 def _summary(raw: Dict[str, Any], hardware: HardwareInfo, context: int) -> Dict[str, Any]:
@@ -171,7 +169,7 @@ def _summary(raw: Dict[str, Any], hardware: HardwareInfo, context: int) -> Dict[
         "updated_at": raw.get("lastModified"),
         "created_at": raw.get("createdAt"),
         "gated": bool(raw.get("gated")),
-        "abilities": _abilities(raw),
+        "abilities": abilities.of_repository(raw),
         "qat": _QAT.search(name) is not None,
         "architecture": header.get("architecture"),
         "context_length": header.get("context_length"),
@@ -228,7 +226,7 @@ def find_projector(siblings: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     The file that lets a model see pictures, if there is one. 16 bits is what most
     repositories have, and what llama.cpp suggests.
     """
-    found = [s for s in siblings if _PROJECTOR.search(s["rfilename"]) and s.get("size")]
+    found = [s for s in siblings if abilities.PROJECTOR.search(s["rfilename"]) and s.get("size")]
     order = {"F16": 0, "BF16": 1, "Q8_0": 2}
     best = min(
         found, key=lambda s: (order.get(fit.quant_of(s["rfilename"]) or "", 3), s["size"]),
@@ -272,6 +270,10 @@ def group_variants(siblings: List[Dict[str, Any]]) -> List[fit.Variant]:
     return sorted(variants, key=lambda variant: variant.size)
 
 
+async def _nothing() -> None:
+    return None
+
+
 async def details(
     repo_id: str, hardware: HardwareInfo, context: int = fit.DEFAULT_CONTEXT
 ) -> Dict[str, Any]:
@@ -282,8 +284,13 @@ async def details(
     params = _params(raw)
     variants = group_variants(raw.get("siblings") or [])
     # Every version of a model has the same shape, so the smallest file's will do.
-    shape = await _fetch_shape(raw["id"], variants[0].files[0]["path"]) if variants else None
     projector = find_projector(raw.get("siblings") or [])
+    shape, senses = await asyncio.gather(
+        _fetch_shape(raw["id"], variants[0].files[0]["path"]) if variants else _nothing(),
+        _fetch_senses(raw["id"], projector["path"]) if projector else _nothing(),
+    )
+    if senses is not None and "pictures" not in senses:
+        projector = None  # It is for sound, which the app can't send to a model
     for variant in variants:
         if projector:
             variant.files.append(projector)
@@ -300,6 +307,7 @@ async def details(
     overall = best.estimate if best else fit.Estimate(fit.TOO_BIG if variants else fit.UNKNOWN)
     return {
         **_summary(raw, hardware, context),
+        "abilities": abilities.of_repository(raw, senses),
         **overall.to_dict(),
         "license": next(
             (tag[8:] for tag in raw.get("tags") or [] if tag.startswith("license:")), None

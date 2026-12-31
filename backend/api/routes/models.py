@@ -37,7 +37,7 @@ class LoadRequest(BaseModel):
 def _find(settings: AppSettings, model_id: str) -> Path:
     path = settings.find_model(model_id)
     if path is None:
-        raise HTTPException(404, "That model isn't in your models folder.")
+        raise HTTPException(404, "That model isn't in your models folders.")
     return path
 
 
@@ -116,6 +116,7 @@ async def _describe(
     usual = settings.model_dump(include={"context", "temperature", "top_p"})
     usual["context"] = fit.usable_context(settings.context, shape)
     return {
+        "path": str(path),
         "chosen": chosen.model_dump(),
         # What applies where the person chose nothing. The maker's advice comes first.
         "defaults": {**usual, **{n: v for n, v in facts.recommended.items() if n in usual}},
@@ -231,8 +232,9 @@ async def unload_model(services: Services = Depends(get_services)) -> Dict[str, 
 async def add_model_file(
     name: str, model: str, request: Request, db: AsyncSession = Depends(get_db)
 ) -> Dict[str, str]:
-    """Copy a .gguf file, sent as the request's body, into the models folder."""
-    root = (await load_settings(db)).models_path()
+    """Copy a .gguf file, sent as the request's body, into the folder for new models."""
+    settings = await load_settings(db)
+    root = settings.download_path()
     try:
         target = library.place_for(root, name, model)
     except ValueError as error:
@@ -264,7 +266,7 @@ async def add_model_file(
         part.unlink(missing_ok=True)
         if target.parent.is_dir() and not any(target.parent.iterdir()):
             target.parent.rmdir()
-    return {"id": target.relative_to(root).as_posix()}
+    return {"id": settings.prefix_of(root) + target.relative_to(root).as_posix()}
 
 
 @router.delete("/{model_id:path}", status_code=204)
@@ -277,11 +279,12 @@ async def delete_model(
     if model_id.startswith(lm_studio.PREFIX):
         raise HTTPException(409, "This model belongs to LM Studio. Delete it there.")
     settings = await load_settings(db)
+    root = settings.folder_of(model_id)
     path = _find(settings, model_id)
     if services.engine.model == model_id:
         await services.engine.unload()
     try:
-        await asyncio.to_thread(library.delete, settings.models_path(), path)
+        await asyncio.to_thread(library.delete, root, path)
     except OSError as error:
         raise HTTPException(409, f"Couldn't delete the model: {error.strerror}") from error
     await save_model_settings(db, model_id, ModelSettings())

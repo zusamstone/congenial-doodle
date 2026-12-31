@@ -1,11 +1,12 @@
 """The app's long-lived parts, shared by the API routes."""
 import asyncio
+import os
 from dataclasses import replace
 from pathlib import Path
 from typing import Annotated, Any, Dict, List, Literal, Optional
 
 from loguru import logger
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -31,10 +32,19 @@ THINKING_TOKENS = {"brief": 500, "long": 3000}
 IDLE_CHECK_SECONDS = 30
 
 
+def _full_path(value: str) -> str:
+    path = Path(value.strip().strip('"')).expanduser()
+    if not path.is_absolute():
+        raise ValueError("Enter the full path of the folder.")
+    return str(path)
+
+
 class AppSettings(BaseModel):
     """Preferences that the person can change in the app."""
 
-    models_dir: Optional[str] = None
+    models_dir: Optional[str] = None  # The main folder
+    model_folders: List[str] = Field([], max_length=50)  # Others with models, on any drive
+    download_dir: Optional[str] = None  # Which of model_folders gets new models, or the main one
     context: int = Field(DEFAULT_CONTEXT, ge=512, le=1_048_576)
     system_prompt: str = Field("", max_length=50_000)
     temperature: float = Field(0.7, ge=0, le=2)
@@ -56,18 +66,41 @@ class AppSettings(BaseModel):
             token = token[7:].strip()
         return token
 
-    @field_validator("models_dir")
+    @field_validator("models_dir", "download_dir")
     @classmethod
     def _absolute(cls, value: Optional[str]) -> Optional[str]:
-        if not value or not value.strip():
-            return None
-        path = Path(value.strip().strip('"')).expanduser()
-        if not path.is_absolute():
-            raise ValueError("Enter the full path of the folder.")
-        return str(path)
+        return _full_path(value) if value and value.strip() else None
+
+    @field_validator("model_folders")
+    @classmethod
+    def _all_absolute(cls, value: List[str]) -> List[str]:
+        return [_full_path(folder) for folder in value if folder.strip()]
+
+    @model_validator(mode="after")
+    def _agree(self) -> "AppSettings":
+        """Keep every folder once, and downloads in a folder that is still there."""
+        known = {os.path.normcase(self.models_path())}
+        folders = []
+        for folder in self.model_folders:
+            if os.path.normcase(folder) not in known:
+                known.add(os.path.normcase(folder))
+                folders.append(folder)
+        self.model_folders = folders
+        if self.download_dir not in folders:
+            self.download_dir = None
+        return self
 
     def models_path(self) -> Path:
+        """The main folder."""
         return Path(self.models_dir) if self.models_dir else get_models_dir()
+
+    def own_folders(self) -> List[Path]:
+        """The folders whose models the app may change: the main one, and those added."""
+        return [self.models_path(), *map(Path, self.model_folders)]
+
+    def download_path(self) -> Path:
+        """The folder for new models."""
+        return Path(self.download_dir) if self.download_dir else self.models_path()
 
     def lm_studio_path(self) -> Optional[Path]:
         """LM Studio's folder, unless its models are in the models folder already."""
@@ -76,17 +109,46 @@ class AppSettings(BaseModel):
             return None
         return folder
 
+    def prefix_of(self, folder: Path) -> str:
+        """What the ids of the models in one of the app's own folders start with."""
+        return "" if folder == self.models_path() else library.prefix_for(folder)
+
+    def _roots(self) -> Dict[str, Path]:
+        """Every folder with models, by what the ids of its models start with."""
+        found = {"": self.models_path()}
+        if other := self.lm_studio_path():
+            found[lm_studio.PREFIX] = other
+        known = {folder.resolve() for folder in found.values()}
+        for folder in map(Path, self.model_folders):
+            if folder.resolve() not in known:
+                known.add(folder.resolve())
+                found[self.prefix_of(folder)] = folder
+        return found
+
+    @staticmethod
+    def _within(root: Path, roots: Dict[str, Path]) -> List[Path]:
+        """The other folders inside this one. A model belongs to the innermost."""
+        base = root.resolve()
+        others = [folder.resolve() for folder in roots.values()]
+        return [
+            root / other.relative_to(base)
+            for other in others if other != base and other.is_relative_to(base)
+        ]
+
     def find_model(self, model_id: str) -> Optional[Path]:
         """The file of a model, or None if there is no such model."""
-        if not model_id.startswith(lm_studio.PREFIX):
-            return library.resolve(self.models_path(), model_id)
-        folder = self.lm_studio_path()
-        return library.resolve(folder, model_id.removeprefix(lm_studio.PREFIX)) if folder else None
+        prefix, name = library.split_id(model_id)
+        roots = self._roots()
+        root = roots.get(prefix)
+        path = library.resolve(root, name) if root else None
+        if root is None or path is None:
+            return None
+        inner = [folder.resolve() for folder in self._within(root, roots)]
+        return None if any(path.is_relative_to(folder) for folder in inner) else path
 
     def folder_of(self, model_id: str) -> Path:
         """The folder of models that a model is in."""
-        other = self.lm_studio_path() if model_id.startswith(lm_studio.PREFIX) else None
-        return other or self.models_path()
+        return self._roots().get(library.split_id(model_id)[0]) or self.models_path()
 
     def list_models(
         self, hardware: HardwareInfo, chosen: Optional[Dict[str, "ModelSettings"]] = None
@@ -96,13 +158,31 @@ class AppSettings(BaseModel):
             model: (one.context, one.gpu_layers, bool(one.small_cache), one.pictures is not False)
             for model, one in (chosen or {}).items()
         }
-        root, other = self.models_path(), self.lm_studio_path()
-        found = library.list_models(root, hardware, self.context, own)
-        if other:
-            found += library.list_models(
-                other, hardware, self.context, own, lm_studio.PREFIX, leave_out=root
-            )
+        roots = self._roots()
+        found: List[Dict[str, Any]] = []
+        for prefix, root in roots.items():
+            try:
+                found += library.list_models(
+                    root, hardware, self.context, own, prefix, self._within(root, roots)
+                )
+            except OSError as error:
+                # Such as a drive that was unplugged. The other folders still work.
+                logger.warning("Couldn't look for models in {}: {}", root, error)
         return found
+
+    def refuse_folder(self, folder: str) -> Optional[str]:
+        """Why a folder can't be added to these settings, or None if it can."""
+        path = Path(folder)
+        if not path.is_dir():
+            return f"{folder} doesn't exist. Make the folder first, or check the path."
+        place = path.resolve()
+        other = self.lm_studio_path()
+        if other and place.is_relative_to(other.resolve()):
+            return "The app uses the models from LM Studio already."
+        for known in self.own_folders():
+            if place.is_relative_to(known.resolve()):
+                return f"The app looks in {known} already, and in the folders inside it."
+        return None
 
 
 class ModelSettings(BaseModel):

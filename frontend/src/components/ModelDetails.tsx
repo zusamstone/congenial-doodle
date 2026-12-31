@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react';
+import clsx from 'clsx';
 import { ArrowLeft, Download, ExternalLink } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useApp } from '@/state/app';
 import type { HubModelDetails, Variant } from '@/types';
+import { ABILITIES } from '@/utils/abilities';
 import { api, encodePath, errorText } from '@/utils/api';
 import { describeMemory, formatAgo, formatCount, formatParams, formatSize } from '@/utils/format';
 import { FitBadge } from './FitBadge';
@@ -43,7 +45,8 @@ export function ModelDetails({ id, onClose }: { id: string; onClose: () => void 
     const path = `${id}/${variant.files[0].path}`;
     const local =
       models.find((model) => model.id === path) ??
-      models.find((model) => model.from_lm_studio && model.id.endsWith(`:/${path}`));
+      models.find((model) => !model.from_lm_studio && model.id.endsWith(`:/${path}`)) ??
+      models.find((model) => model.id.endsWith(`:/${path}`));
     if (local) {
       // Downloaded before the app fetched the part for pictures. Only that is missing.
       const blind = !local.from_lm_studio && !local.pictures && variant.files.some((file) => /mmproj/i.test(file.path));
@@ -115,12 +118,6 @@ export function ModelDetails({ id, onClose }: { id: string; onClose: () => void 
                 <dd>{details.context_length.toLocaleString('en')} tokens</dd>
               </>
             )}
-            {details.abilities.length > 0 && (
-              <>
-                <dt>Trained for</dt>
-                <dd>{details.abilities.map((a) => (a === 'tools' ? 'tool use' : a)).join(', ')}</dd>
-              </>
-            )}
             <dt>Downloads</dt>
             <dd>{formatCount(details.downloads)} last month</dd>
             {details.updated_at && (
@@ -144,6 +141,27 @@ export function ModelDetails({ id, onClose }: { id: string; onClose: () => void 
           >
             Read about it on Hugging Face <ExternalLink className="size-3.5" />
           </a>
+          {details.abilities.length > 0 && (
+            <section>
+              <h3 className="font-medium">What it can do</h3>
+              <ul className="mt-2 space-y-2.5 text-sm">
+                {ABILITIES.filter((ability) => details.abilities.includes(ability.value)).map(
+                  ({ value, label, about, works, icon: Icon }) => (
+                    <li key={value} className="flex gap-2.5">
+                      <Icon className={clsx('mt-0.5 size-4 shrink-0', works ? 'text-accent' : 'text-muted')} aria-hidden="true" />
+                      <div>
+                        <p className="font-medium">
+                          {label}
+                          {!works && <span className="ml-2 text-xs font-normal text-muted">Not in chats here yet</span>}
+                        </p>
+                        <p className="text-muted">{about}</p>
+                      </div>
+                    </li>
+                  ),
+                )}
+              </ul>
+            </section>
+          )}
           <section>
             <h3 className="font-medium">Versions</h3>
             <p className="mt-0.5 text-sm text-muted">

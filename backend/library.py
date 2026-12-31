@@ -1,13 +1,18 @@
 """
 The models on this PC.
 
-The models folder is the only record: every .gguf file in it is a model. The layout,
+The models folders are the only record: every .gguf file in them is a model. The layout,
 author/repository/file.gguf, is the one LM Studio uses, so pointing the app at an
 LM Studio models folder works.
+
+A model's id is its path in its folder. The ids of the main folder have nothing in front,
+those of a folder that the person added have a prefix made from that folder's path.
 """
+import hashlib
+import os
 import re
 from pathlib import Path, PureWindowsPath
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import lm_studio
 from hub import fit, gguf
@@ -19,6 +24,24 @@ _FORBIDDEN = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 _PROJECTOR = re.compile("mmproj", re.IGNORECASE)
 # The last ones turn text into numbers for searching, and can't answer.
 _NOT_A_MODEL = re.compile(r"mmproj|imatrix|^mtp-|-draft|embed", re.IGNORECASE)
+# A colon can't be in the name of a file on Windows, so no path looks like this.
+_PREFIX = re.compile(rf"{lm_studio.PREFIX}|folder-[0-9a-f]{{8}}:/")
+
+
+def prefix_for(folder: Path) -> str:
+    """
+    What the ids of the models in an added folder start with. It comes from the path, so
+    a model keeps its settings when the folders change order, or one is added again. It
+    doesn't show the path, because other apps get to see the ids.
+    """
+    path = os.path.normcase(folder).encode("utf-8", "surrogatepass")
+    return f"folder-{hashlib.sha256(path).hexdigest()[:8]}:/"
+
+
+def split_id(model_id: str) -> Tuple[str, str]:
+    """The prefix of a model's id, and the path in its folder."""
+    match = _PREFIX.match(model_id)
+    return (match.group(), model_id[match.end():]) if match else ("", model_id)
 
 
 def _parts(path: Path) -> List[Path]:
@@ -93,19 +116,19 @@ def list_models(
     context: int = fit.DEFAULT_CONTEXT,
     chosen: Optional[Dict[str, Tuple[Optional[int], Optional[int], bool, bool]]] = None,
     prefix: str = "",
-    leave_out: Optional[Path] = None,
+    leave_out: Sequence[Path] = (),
 ) -> List[Dict[str, Any]]:
     """
     List every complete model in a folder. `chosen` has the context length, the graphics
     card layers, the cache and the use of pictures that the person set for a model. The ids
-    start with `prefix`, and anything in the folder `leave_out` is skipped.
+    start with `prefix`, and anything in the folders `leave_out` is skipped.
     """
     models = []
     for path in sorted(root.rglob("*.gguf")) if root.is_dir() else []:
         split = _PART.search(path.name)
         if _NOT_A_MODEL.search(path.name) or (split and split.group(1) != "00001"):
             continue
-        if leave_out and path.is_relative_to(leave_out):
+        if any(path.is_relative_to(other) for other in leave_out):
             continue
         try:
             size = size_of(path, True, root)
@@ -126,6 +149,8 @@ def list_models(
         models.append(
             {
                 "id": model_id,
+                "path": str(path),
+                "folder": str(root),
                 "name": _PART.sub("", path.name).removesuffix(".gguf"),
                 "quant": fit.quant_of(_PART.sub("", path.name)),
                 "size": size,
