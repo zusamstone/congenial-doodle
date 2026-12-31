@@ -266,6 +266,44 @@ def find_projector(siblings: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     return best and _file(best)
 
 
+def find_guessers(siblings: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """
+    The files that guess ahead for the models of a repository, the best first. 8 bits is as
+    good as 16 for guessing, and takes half the memory.
+    """
+    found = [
+        s for s in siblings
+        if s["rfilename"].rsplit("/", 1)[-1].lower().startswith("mtp-")
+        and s["rfilename"].lower().endswith(".gguf") and s.get("size")
+    ]
+    order = {"Q8_0": 0, "": 1, "BF16": 3, "F16": 3, "F32": 4}
+    found.sort(key=lambda s: (order.get(fit.quant_of(s["rfilename"]) or "", 2), s["size"]))
+    return [_file(s) for s in found]
+
+
+async def _repository(repo_id: str) -> Dict[str, Any]:
+    if not valid_repo_id(repo_id):
+        raise HubError("That isn't a valid model name.")
+    found = await _get(f"{HUB_URL}/api/models/{quote(repo_id)}", {"blobs": "true"})
+    return found.json()
+
+
+def _at_commit(raw: Dict[str, Any], files: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """
+    A download takes the exact version that was listed, so a repository that changes
+    meanwhile can't give it files that no longer match their checksums.
+    """
+    if isinstance(raw.get("sha"), str) and re.fullmatch(r"[0-9a-f]{6,64}", raw["sha"]):
+        return [{**file, "revision": raw["sha"]} for file in files]
+    return files
+
+
+async def guess_helpers(repo_id: str) -> List[Dict[str, Any]]:
+    """The files in a repository that guess ahead for its models, the best first."""
+    raw = await _repository(repo_id)
+    return _at_commit(raw, find_guessers(raw.get("siblings") or []))
+
+
 def _file(sibling: Dict[str, Any]) -> Dict[str, Any]:
     return {
         "path": sibling["rfilename"],
@@ -309,9 +347,7 @@ async def details(
     repo_id: str, hardware: HardwareInfo, context: int = fit.DEFAULT_CONTEXT
 ) -> Dict[str, Any]:
     """Get one model with its downloadable versions and the one that suits this PC."""
-    if not valid_repo_id(repo_id):
-        raise HubError("That isn't a valid model name.")
-    raw = (await _get(f"{HUB_URL}/api/models/{quote(repo_id)}", {"blobs": "true"})).json()
+    raw = await _repository(repo_id)
     params = _params(raw)
     variants = group_variants(raw.get("siblings") or [])
     # Every version of a model has the same shape, so the smallest file's will do.
@@ -328,11 +364,8 @@ async def details(
             variant.size += projector["size"]
         variant.estimate = fit.estimate(variant.size, hardware, params, context, shape)
     best = fit.recommend(variants)
-    # A download takes this exact version, so a repository that changes meanwhile can't
-    # give it files that no longer match their checksums.
-    if isinstance(raw.get("sha"), str) and re.fullmatch(r"[0-9a-f]{6,64}", raw["sha"]):
-        for variant in variants:
-            variant.files = [{**file, "revision": raw["sha"]} for file in variant.files]
+    for variant in variants:
+        variant.files = _at_commit(raw, variant.files)
     # The model fits if there is a version worth suggesting. This is what the search
     # guessed from the model's size, now decided from its real files.
     overall = best.estimate if best else fit.Estimate(fit.TOO_BIG if variants else fit.UNKNOWN)

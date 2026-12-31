@@ -207,7 +207,8 @@ def test_models_share_files(built_in: TestClient) -> None:
     assert listed["one"]["downloaded"] and listed["one"]["to_download"] == 0
     assert not listed["two"]["downloaded"] and listed["two"]["to_download"] == 10
     # The part that reads is a chat model by itself, but isn't there for chats.
-    assert built_in.get("/api/models/").json() == []
+    chatting = [model["id"] for model in built_in.get("/api/models/").json()]
+    assert not any(image_models.FOLDER in name for name in chatting)
     folder = put(*MODELS[1].files)
     built_in.delete("/api/images/built-in/models/one").raise_for_status()
     assert SHARED.place(folder).is_file() and not MODELS[0].files[0].place(folder).exists()

@@ -41,6 +41,11 @@ def thinks(template: str) -> bool:
     return bool(found and _THOUGHT.search(start))
 
 
+def named_thinker(name: str) -> bool:
+    """Whether a model's name says that it thinks before it answers."""
+    return _THINKER.search(name) is not None
+
+
 def uses_tools(template: str) -> bool:
     return bool(_TOOLS.search(template))
 
@@ -69,7 +74,7 @@ def of_repository(raw: Dict[str, Any], senses: Optional[List[str]] = None) -> Li
     ):
         found.append("pictures")
     name = str(raw.get("id") or "").rpartition("/")[2]
-    if "reasoning" in tags or thinks(template) or _THINKER.search(name):
+    if "reasoning" in tags or thinks(template) or named_thinker(name):
         found.append("reasoning")
     if uses_tools(template):
         found.append("tools")

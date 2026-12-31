@@ -5,7 +5,7 @@ nothing from chats, and leaves out the person's folder names.
 import time
 from contextlib import aclosing
 from pathlib import Path, PurePosixPath
-from typing import Dict, List
+from typing import Dict, List, Optional, Tuple
 
 from engine import image_runtime, runtime
 from engine.runtime import EngineError
@@ -35,21 +35,31 @@ async def _speed(services: Services) -> List[str]:
         turn.release()
 
 
-async def _measure(services: Services) -> List[str]:
+async def measure(
+    services: Services, question: str = QUESTION
+) -> Tuple[Optional[float], Optional[float]]:
+    """
+    Let the loaded model answer. Returns how many tokens a second it writes, and how many
+    seconds the first word took. Only for whoever has a turn from `services.card`.
+    """
     sampling = {"max_tokens": 100, "temperature": 0, **NO_THINKING}
     started = time.monotonic()
     first = None
     stats: Dict[str, float] = {}
+    pieces = services.engine.chat([{"role": "user", "content": question}], sampling)
+    async with aclosing(pieces):
+        async for piece in pieces:
+            if first is None and ("text" in piece or "thinking" in piece):
+                first = time.monotonic() - started
+            stats.update(piece.get("stats", {}))
+    return stats.get("tokens_per_second"), first
+
+
+async def _measure(services: Services) -> List[str]:
     try:
-        pieces = services.engine.chat([{"role": "user", "content": QUESTION}], sampling)
-        async with aclosing(pieces):
-            async for piece in pieces:
-                if first is None and ("text" in piece or "thinking" in piece):
-                    first = time.monotonic() - started
-                stats.update(piece.get("stats", {}))
+        speed, first = await measure(services)
     except EngineError as error:
         return [f"Speed: failed, {error}"]
-    speed = stats.get("tokens_per_second")
     return [
         f"Speed: {speed:.1f} tokens per second" if speed else "Speed: unknown",
         f"First word after: {first:.1f} s" if first is not None else "First word: none",

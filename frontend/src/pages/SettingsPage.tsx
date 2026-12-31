@@ -5,6 +5,7 @@ import {
 import { Link } from 'react-router-dom';
 import { AppearanceSettings } from '@/components/AppearanceSettings';
 import { EngineChoices } from '@/components/EngineChoices';
+import { EngineSettings } from '@/components/EngineSettings';
 import { ImageAppSettings } from '@/components/ImageAppSettings';
 import { ModelFolders } from '@/components/ModelFolders';
 import { PcCheck } from '@/components/PcCheck';
@@ -13,6 +14,7 @@ import type { Settings } from '@/types';
 import { api, errorText } from '@/utils/api';
 import { ShorteningSettings } from '@/components/ShorteningSettings';
 
+const USUAL_CREATIVITY = 0.7;
 const CONTEXTS = [4096, 8192, 16384, 32768, 65536, 131072];
 
 const SHORTCUTS: [string, string][] = [
@@ -75,7 +77,7 @@ export function SettingsPage() {
   const apply = async (changes: Partial<Settings>) => {
     setSettings(await api.patch<Settings>('/system/settings', changes));
     setStatus({ text: 'Saved', bad: false });
-    if (['models_dir', 'model_folders', 'lm_studio'].some((name) => name in changes)) await refreshModels();
+    if (['models_dir', 'model_folders', 'lm_studio', 'outside_engine', 'outside_address', 'outside_key'].some((name) => name in changes)) await refreshModels();
   };
 
   const save = async (changes: Partial<Settings>): Promise<boolean> => {
@@ -126,24 +128,17 @@ export function SettingsPage() {
                   }
                 />
               </Row>
-              <Row
-                title={`Creativity: ${settings.temperature}`}
-                hint="Lower is more focused and predictable. Higher is more varied. Only for models whose maker recommends none: most newer models come with their own, and the app uses that. You can set your own for one model under My models, and for one chat in its instructions."
-              >
-                <input
-                  type="range"
-                  className="w-full accent-accent"
-                  min={0}
-                  max={1.5}
-                  step={0.1}
-                  value={settings.temperature}
-                  onChange={(event) =>
-                    setSettings({ ...settings, temperature: Number(event.target.value) })
-                  }
-                  onPointerUp={() => void save({ temperature: settings.temperature })}
-                  onKeyUp={() => void save({ temperature: settings.temperature })}
-                />
-              </Row>
+              {/* Creativity is set for each model and each chat. This was a setting for all once. */}
+              {settings.temperature !== USUAL_CREATIVITY && (
+                <Row
+                  title={`Creativity: ${settings.temperature}`}
+                  hint="You set this earlier, and it applies to models whose maker recommends none. Creativity is now set for each model, in its settings under My models, and for each chat."
+                >
+                  <button className="btn-plain" onClick={() => void save({ temperature: USUAL_CREATIVITY })}>
+                    Go back to {USUAL_CREATIVITY}
+                  </button>
+                </Row>
+              )}
             </Section>
             <Section title="Memory" icon={MemoryStick}>
               <Row
@@ -290,9 +285,10 @@ export function SettingsPage() {
         </Section>
 
         <Section title="Engine" icon={Cog}>
+          {settings && <EngineSettings settings={settings} save={save} />}
           <p className="text-sm text-muted">
             {engine?.installed
-              ? `llama.cpp ${engine.version}, using ${engine.backend}.`
+              ? `The built-in engine is llama.cpp ${engine.version}, using ${engine.backend}.`
               : 'llama.cpp gets set up the first time you load a model.'}
           </p>
           {engine?.problem && (

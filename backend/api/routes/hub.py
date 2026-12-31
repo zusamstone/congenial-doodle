@@ -20,7 +20,8 @@ Sort = Literal["trending", "downloads", "likes", "updated", "created"]
 
 class DownloadRequest(BaseModel):
     repo_id: str
-    variant: str
+    variant: str  # A version of the model, or the file that guesses ahead for it
+    model: Optional[str] = None  # The model on this PC that such a file is for
 
 
 @router.get("/search")
@@ -67,6 +68,8 @@ def _folder_for(
     part of a model goes beside the rest. Anything else goes to the folder for new models.
     """
     folders = settings.own_folders()
+    if request.model and (beside := settings.folder_of(request.model)) in folders:
+        return beside
     for download in list(downloads.downloads.values()):
         same = (download.repo_id, download.variant) == (request.repo_id, request.variant)
         if same and download.status != "done" and download.root in folders:
@@ -108,21 +111,28 @@ async def start_download(
     services: Services = Depends(get_services),
     db: AsyncSession = Depends(get_db),
 ) -> Dict[str, Any]:
-    """Download one version of a model, or an image model for the built-in generator."""
+    """
+    Download one version of a model, the file that guesses ahead for it, or an image model
+    for the built-in generator.
+    """
     try:
         if request.repo_id == image_models.DOWNLOAD:
             return await _download_image_model(request.variant, services, await load_settings(db))
         # Look the files up again rather than trusting the request for them.
         model = await client.details(request.repo_id, await services.usable_hardware())
-        variant = next((v for v in model["variants"] if v["name"] == request.variant), None)
-        if variant is None:
+        found = (v["files"] for v in model["variants"] if v["name"] == request.variant)
+        files = next(found, [])
+        if not files:
+            helpers = await client.guess_helpers(request.repo_id)
+            files = [file for file in helpers if file["path"] == request.variant]
+        if not files:
             raise HTTPException(404, "That version doesn't exist.")
         root = await asyncio.to_thread(
             _folder_for, await load_settings(db), services.downloads, request,
-            variant["files"][0]["path"],
+            files[0]["path"],
         )
         return services.downloads.start(
-            request.repo_id, request.variant, variant["files"], root
+            request.repo_id, request.variant, files, root
         ).to_dict()
     except (client.HubError, DownloadError) as error:
         raise HTTPException(502, str(error)) from error

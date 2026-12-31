@@ -66,7 +66,7 @@ export function LibraryPage() {
                 <div className="min-w-60 flex-1">
                   <p className="font-medium break-all">{model.name}</p>
                   <p className="mt-0.5 flex items-center gap-3 text-xs text-muted">
-                    {formatSize(model.size)}
+                    {model.outside ? `Runs in ${model.outside}, which keeps its files` : formatSize(model.size)}
                     {model.quant && <span>{model.quant}</span>}
                     {model.from_lm_studio && <span>From LM Studio</span>}
                     {model.pictures && (
@@ -80,7 +80,7 @@ export function LibraryPage() {
                   )}
                 </div>
                 <div className="ml-auto flex items-center gap-2">
-                  <FitBadge model={model} />
+                  {!model.outside && <FitBadge model={model} />}
                   <button
                     className="btn-plain"
                     disabled={busy}
@@ -91,15 +91,15 @@ export function LibraryPage() {
                   >
                     <MessageCircle className="size-4" /> Chat
                   </button>
-                  <button
+                  {!model.outside && <button
                     className="btn-icon"
                     aria-label={`Settings for ${model.name}`}
                     title="Settings"
                     onClick={() => setAdjusting(model.id)}
                   >
                     <SlidersHorizontal className="size-4" />
-                  </button>
-                  {!model.from_lm_studio && <button
+                  </button>}
+                  {!model.from_lm_studio && !model.outside && <button
                     className="btn-icon"
                     aria-label={`Delete ${model.name}`}
                     title="Delete"
