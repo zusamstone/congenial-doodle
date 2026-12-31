@@ -25,12 +25,26 @@ UNKNOWN = "unknown"
 Q4_BYTES_PER_PARAM = 0.61
 # The size of a cache of 8-bit numbers (34 bytes for every 32), compared with 16 bits.
 SMALL_CACHE = 34 / 64
-# Memory the engine leaves free on the graphics card for the desktop.
+# Memory the engine leaves free on the graphics card for the desktop, unless the person chose.
 GPU_RESERVE = 1 * GIB
 # Working memory that llama.cpp needs besides the model and the conversation.
 COMPUTE_BUFFER = int(0.6 * GIB)
+# Working memory for guessing ahead, besides the helper's own file. It was 70 MB for Gemma 4
+# E2B, and the bigger models are wider.
+GUESS_BUFFER = GIB // 4
 # System memory for the engine itself when part of the model runs there.
 PROCESS_MEMORY = GIB // 2
+# What common image models need to run without being moved in and out of the card, such as
+# FLUX.2 klein 4B, Z-Image Turbo in 8 bits and SDXL. Image apps don't tell it in advance.
+PICTURE_MEMORY = 12 * GIB
+# Working memory of the built-in image generator besides the files, measured with the engine's
+# `--dry-run` for five models: while it reads the description, draws a picture of 1024 by
+# 1024, and turns the result into a picture. That last step takes 2.6 GiB on cards with a
+# short cut for it and 6.7 GiB without, so where that is too much it goes in tiles.
+READING_BUFFER = int(0.2 * GIB)
+DRAWING_BUFFER = int(1.1 * GIB)
+PAINTING_BUFFER = 7 * GIB
+TILE_SIDE = 512
 # Experts are stored with slightly fewer bits than the rest of a model. In Q4_K_M files of
 # five models their share of the bytes was 0.94 to 1.0 of their share of the parameters.
 EXPERT_BYTES = 0.94
@@ -77,6 +91,19 @@ def bits_of(quant: Optional[str]) -> Optional[int]:
         return 32
     match = re.search(r"\d", quant.replace("MXFP", ""))
     return int(match.group()) if match else None
+
+
+def helps(file: str, model: str) -> bool:
+    """
+    Whether a file is the helper that guesses ahead for a model, by their names. Such as
+    MTP/mtp-gemma-4-12b-it-Q8_0.gguf for gemma-4-12b-it-Q4_K_M.gguf.
+    """
+    name = file.rsplit("/", 1)[-1].lower()
+    if not name.startswith("mtp-") or not name.endswith(".gguf"):
+        return False
+    whose = _QUANT.sub("", name.removeprefix("mtp-").removesuffix(".gguf")).strip("-_.")
+    rest = model.rsplit("/", 1)[-1].lower()
+    return rest.startswith(whose) and not (whose and rest[len(whose) :][:1].isalnum())
 
 
 def params_from_name(name: str) -> Optional[int]:
@@ -139,7 +166,7 @@ def ram_budget(ram_total: int) -> int:
     return int(0.75 * min(ram_total, 16 * GIB) + 0.85 * max(0, ram_total - 16 * GIB))
 
 
-def gpu_budget(hardware: HardwareInfo) -> int:
+def gpu_budget(hardware: HardwareInfo, reserve: int = GPU_RESERVE) -> int:
     """
     Graphics memory a model may use: what other apps leave free, minus a margin.
 
@@ -147,9 +174,31 @@ def gpu_budget(hardware: HardwareInfo) -> int:
     but that is system memory reached the slow way.
     """
     return sum(
-        max(0, (card.vram_total if card.vram_free is None else card.vram_free) - GPU_RESERVE)
+        max(0, (card.vram_total if card.vram_free is None else card.vram_free) - reserve)
         for card in hardware.used_gpus
     )
+
+
+def room_beside(
+    picture: "Estimate", chat_model_on_gpu: int, free: Optional[int], ram_free: int
+) -> bool:
+    """
+    The same for the built-in image generator, whose needs are known. Both can also run in
+    system memory.
+    """
+    if picture.ram_memory > ram_free:
+        return False
+    if not picture.gpu_memory or not chat_model_on_gpu:
+        return True
+    return free is not None and free >= picture.gpu_memory + GPU_RESERVE
+
+
+def room_for_pictures(chat_model_on_gpu: int, free: Optional[int]) -> bool:
+    """
+    Whether an image model can work next to the chat model that is loaded. `free` is the
+    graphics memory left beside it, or None when nobody can tell.
+    """
+    return chat_model_on_gpu == 0 or (free is not None and free >= PICTURE_MEMORY)
 
 
 @dataclass(frozen=True)
@@ -178,6 +227,8 @@ def estimate(
     gpu_layers: Optional[int] = None,
     small_cache: bool = False,
     has_experts: bool = False,
+    reserve: int = GPU_RESERVE,
+    helper: Optional[int] = None,
 ) -> Estimate:
     """
     Say how a model file of this size would run on this PC.
@@ -185,7 +236,9 @@ def estimate(
     A model that is too big for the graphics card is split: as many whole layers as fit
     go on the card, and system memory must have room for the rest. `gpu_layers` is a
     split that the person chose instead. `has_experts` is for a model whose shape isn't
-    known yet, but whose name says that it has experts.
+    known yet, but whose name says that it has experts. `reserve` is what stays free on
+    each graphics card. `helper` is the size of the file that guesses ahead: None when
+    nothing guesses, and 0 when the model does it by itself.
 
     A mixture-of-experts model is split another way, as llama.cpp does it: everything
     but the experts goes on the card first, then the experts of as many layers as fit.
@@ -193,14 +246,16 @@ def estimate(
     if not file_size:
         return Estimate(UNKNOWN)
     model = model_memory(file_size, params, context, shape, small_cache)
-    gpu = gpu_budget(hardware)
+    gpu = gpu_budget(hardware, reserve)
+    # What goes on the card first, however the model is split
+    buffer = COMPUTE_BUFFER + (0 if helper is None else helper + GUESS_BUFFER)
     experts = expert_memory(file_size, params, shape)
     if has_experts and not shape:
         experts = int(file_size * NAMED_EXPERTS)
-    always = model - experts + COMPUTE_BUFFER  # What every word needs
+    always = model - experts + buffer  # What every word needs
     if (
         experts and gpu_layers is None and not hardware.unified_memory
-        and hardware.used_gpus and always <= gpu < model + COMPUTE_BUFFER
+        and hardware.used_gpus and always <= gpu < model + buffer
     ):
         a_layer = experts / shape.layers if shape else 1
         on_gpu = int(a_layer * math.floor((gpu - always) / a_layer))
@@ -212,22 +267,60 @@ def estimate(
         )
     if gpu_layers is not None and shape and hardware.used_gpus:
         share = min(gpu_layers, shape.layers) / shape.layers
-    elif model + COMPUTE_BUFFER <= gpu:
+    elif model + buffer <= gpu:
         share = 1.0
     else:
-        share = max(0, gpu - COMPUTE_BUFFER) / model
+        share = max(0, gpu - buffer) / model
         if shape:
             share = math.floor(share * shape.layers) / shape.layers
     on_gpu = int(model * share)
-    needs_gpu = on_gpu + COMPUTE_BUFFER if share else 0
+    needs_gpu = on_gpu + buffer if share else 0
     if share == 1 and needs_gpu <= gpu:
         return Estimate(GPU, needs_gpu, 0, 1)
     over_gpu = needs_gpu > gpu
-    ram = 0 if share == 1 else model - on_gpu + PROCESS_MEMORY + (0 if share else COMPUTE_BUFFER)
+    ram = 0 if share == 1 else model - on_gpu + PROCESS_MEMORY + (0 if share else buffer)
     # With unified memory, both parts come out of the graphics budget.
     room = gpu - needs_gpu if hardware.unified_memory else ram_budget(hardware.ram_total)
     fit = TOO_BIG if over_gpu or ram > room else PARTIAL if share else CPU
     return Estimate(fit, needs_gpu, ram, round(share, 3), over_gpu)
+
+
+@dataclass(frozen=True)
+class PictureNeeds:
+    """The files of an image model, in bytes, and the side of the pictures it makes."""
+
+    reading: int  # The part that understands the description
+    drawing: int
+    side: int
+
+
+def paints_in_tiles(width: int, height: int, free: int) -> bool:
+    """Whether the last step for a picture of this size has to go in tiles to fit."""
+    area = width * height
+    return area > TILE_SIDE ** 2 and PAINTING_BUFFER * area / 1024 ** 2 > free
+
+
+def estimate_picture(needs: PictureNeeds, hardware: HardwareInfo) -> Estimate:
+    """
+    Say how the built-in image generator would run a model. It does one thing after the
+    other, reading, drawing and painting, and only has the files for that in memory. What
+    doesn't fit on the card waits in system memory, which is slower.
+    """
+    area = (needs.side / 1024) ** 2
+    most = max(
+        needs.reading + READING_BUFFER,
+        needs.drawing + int(DRAWING_BUFFER * area),
+        int(PAINTING_BUFFER * min(area, (TILE_SIDE / 1024) ** 2)),
+    )
+    gpu = gpu_budget(hardware)
+    if gpu >= most:
+        return Estimate(GPU, most, 0, 1)
+    ram = max(needs.reading, needs.drawing) + PROCESS_MEMORY
+    # Less than this doesn't even hold what is being calculated.
+    if gpu < int(DRAWING_BUFFER * area) + GIB // 2:
+        ram, gpu = most + PROCESS_MEMORY, 0
+    fit = TOO_BIG if ram > ram_budget(hardware.ram_total) else PARTIAL if gpu else CPU
+    return Estimate(fit, gpu, ram, round(gpu / most, 3))
 
 
 @dataclass

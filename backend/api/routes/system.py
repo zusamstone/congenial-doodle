@@ -1,15 +1,16 @@
 """Hardware, engine and settings routes."""
 import asyncio
 import shutil
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import compaction
 import report
 from database.db import get_db
+from engine import outside
 from engine.runtime import EngineError, Wanted
 from hub import client, fit
 from local_server import PortTakenError, local_server
@@ -112,7 +113,10 @@ def _describe(settings: AppSettings) -> Dict[str, Any]:
     # Also when it is turned off, so that it can be turned on.
     found = settings.model_copy(update={"lm_studio": True}).lm_studio_path()
     return {
-        **settings.model_dump(exclude={"hf_token"}),
+        **settings.model_dump(exclude={"hf_token", "outside_key"}),
+        "has_outside_key": bool(settings.outside_key),
+        # Every engine that can be chosen, with what it lets the app do.
+        "outside_engines": {name: kind.describe() for name, kind in outside.KINDS.items()},
         "has_hf_token": bool(settings.hf_token or config_settings.HF_TOKEN),
         "hf_token_from_env": bool(not settings.hf_token and config_settings.HF_TOKEN),
         "models_path": str(settings.models_path()),
@@ -122,6 +126,30 @@ def _describe(settings: AppSettings) -> Dict[str, Any]:
     }
 
 
+class EngineCheck(BaseModel):
+    engine: Literal["ollama", "lm_studio", "strata", "basalt", "basalt_ada", "other"]
+    address: str = Field("", max_length=200)
+    key: Optional[str] = Field(None, max_length=500)  # None for the one that is saved
+
+
+@router.post("/outside-engine/check")
+async def check_outside_engine(
+    asked: EngineCheck, db: AsyncSession = Depends(get_db)
+) -> Dict[str, Any]:
+    """Whether an engine answers at an address on this PC, and which models it has."""
+    saved = await load_settings(db)
+    try:
+        address = outside.local_address(asked.address or outside.KINDS[asked.engine].address)
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    key = saved.outside_key if asked.key is None else asked.key.strip()
+    try:
+        names = await outside.models(outside.Place(asked.engine, address, key))
+    except EngineError as error:
+        return {"address": address, "found": False, "models": [], "problem": str(error)}
+    return {"address": address, "found": True, "models": names, "problem": None}
+
+
 @router.get("/settings")
 async def get_settings(db: AsyncSession = Depends(get_db)) -> Dict[str, Any]:
     return await asyncio.to_thread(_describe, await load_settings(db))
@@ -129,11 +157,16 @@ async def get_settings(db: AsyncSession = Depends(get_db)) -> Dict[str, Any]:
 
 @router.patch("/settings")
 async def update_settings(
-    changes: Dict[str, Any], db: AsyncSession = Depends(get_db)
+    changes: Dict[str, Any], db: AsyncSession = Depends(get_db),
+    services: Services = Depends(get_services),
 ) -> Dict[str, Any]:
     try:
         before = await load_settings(db)
         after = AppSettings.model_validate({**before.model_dump(), **changes})
+        if after.outside_place() != before.outside_place() and services.engine.state()["outside"]:
+            # The model in use is in the engine that the person just left.
+            async with services.card.turn_for_change("Changing the engine"):
+                await services.engine.unload()
         await asyncio.to_thread(_check_folders, before, after, changes)
         if after.hf_token and after.hf_token != before.hf_token:
             await client.check_token(after.hf_token)

@@ -6,7 +6,7 @@ import { modelName } from '@/utils/format';
 export function CardNote() {
   const { engine, live, stopOtherUse } = useApp();
   const holder = engine?.card;
-  const messageWaits = Boolean(live?.running && !live.text && !live.thinking);
+  const messageWaits = Boolean(live?.running && !live.text && !live.thinking && !live.picture);
   const shown = holder && (holder.kind === 'job' || (holder.kind === 'app' && messageWaits));
   const other = engine?.waiting?.find((one) => one.kind === 'app' && one.model && one.model !== engine.model);
   if (!shown && !other) return null;

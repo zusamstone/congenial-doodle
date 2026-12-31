@@ -15,7 +15,7 @@ import psutil
 from loguru import logger
 
 import library
-from engine import runtime
+from engine import outside, runtime
 from engine.runtime import EngineError
 from hub import gguf
 from utils.hardware_detection import HardwareInfo
@@ -23,7 +23,10 @@ from utils.portable_paths import get_engine_dir, get_logs_dir
 
 LOAD_TIMEOUT = 600
 _MIB = 1024 * 1024
-_BUFFER = re.compile(r"\s(\S+)\s+(?:model|KV|RS|compute|output) buffer size\s*=\s*([\d.]+) MiB")
+_BUFFER = re.compile(
+    r"(\S*)\s+(\S+)\s+(model|KV|RS|compute|output) buffer size\s*=\s*([\d.]+) MiB"
+)
+_LOADS = "loading model tensors"
 _LAYERS = re.compile(r"offloaded (\d+)/(\d+) layers to GPU")
 
 
@@ -63,16 +66,28 @@ def _free_port() -> int:
         return probe.getsockname()[1]
 
 
-def measured_memory(log: str) -> Dict[str, int]:
-    """Add up the memory that llama.cpp reports it took, by where it is."""
-    # It also tries out smaller loads first. Only the last one is real.
-    log = log[log.rfind("loading model tensors") :]
+def measured_memory(log: str, models: int = 1) -> Dict[str, int]:
+    """
+    Add up the memory that llama.cpp reports it took, by where it is. `models` is how many
+    it loaded: a model, and maybe the helper that guesses ahead for it.
+    """
+    # It also tries out smaller loads first. Only the last ones are real.
+    loads = log.split(_LOADS)[-models:]
     memory = {"gpu": 0, "ram": 0, "gpu_layers": 0, "layers": 0}
-    for device, size in _BUFFER.findall(log):
-        place = "ram" if device.startswith("CPU") or device.endswith("_Host") else "gpu"
-        memory[place] += int(float(size) * _MIB)
+    for load in loads:
+        working: Dict[Tuple[str, str], str] = {}
+        found = []
+        for source, device, kind, size in _BUFFER.findall(load):
+            if kind == "compute":  # Told again when it changes
+                working[source, device] = size
+            else:
+                found.append((device, size))
+        found += [(device, size) for (_, device), size in working.items()]
+        for device, size in found:
+            place = "ram" if device.startswith("CPU") or device.endswith("_Host") else "gpu"
+            memory[place] += int(float(size) * _MIB)
     # Builds without graphics support also claim to have moved every layer.
-    if memory["gpu"] and (layers := _LAYERS.search(log)):
+    if memory["gpu"] and (layers := _LAYERS.search(loads[0])):
         memory["gpu_layers"], memory["layers"] = int(layers.group(1)), int(layers.group(2))
     return memory
 
@@ -104,6 +119,10 @@ class Engine:
         self.gpu_layers: Optional[int] = None  # None when llama.cpp decides
         self.small_cache = False
         self.expert_cache = False
+        self._wanted_context: Optional[int] = None  # What an engine outside was asked for
+        self.gpu_free: Optional[int] = None  # GB, or None for the usual room
+        self.guess_ahead = False  # Whether it was asked for
+        self.guesses = False  # Whether the loaded model really does it
         self.last_model: Optional[str] = None  # Still known after it was unloaded
         self.error: Optional[str] = None
         self.memory: Optional[Dict[str, int]] = None
@@ -111,10 +130,14 @@ class Engine:
         self.sees_pictures = False
         # False when the file doesn't say how to format a chat, so that a common way is used
         self.chat_format: Optional[bool] = None
+        self._helper: Optional[Path] = None  # The file that guesses ahead
         self._projector: Optional[Path] = None  # What the model was loaded with, or tried to be
         self.received = 0
         self.total = 0
         self._process: Optional["subprocess.Popen[bytes]"] = None
+        # Set while the model runs in an engine that the person started themselves
+        self._outside: Optional[outside.Place] = None
+        self._told = outside.Told()  # What that engine said about the model
         self._port = 0
         self._key = ""
         self._lock = asyncio.Lock()
@@ -140,10 +163,13 @@ class Engine:
             "version": installed["version"] if installed else None,
             "backend": installed["backend"] if installed else None,
             "unused_gpu": self.unused_gpu,
+            "guesses": self.status == "ready" and self.guesses,
             "sees_pictures": self.status == "ready" and self.sees_pictures,
             "chat_format": self.chat_format if self.status == "ready" else None,
             "wanted": installed.get("wanted", "auto") if installed else "auto",
             "problem": installed.get("problem") if installed else None,
+            # The name of the engine outside the app that the model runs in, if it does
+            "outside": self._outside.name if self._outside else None,
         }
 
     @contextmanager
@@ -162,16 +188,21 @@ class Engine:
         """How long the loaded model has had nothing to do. 0 when there is none."""
         if self.status != "ready" or self.is_replying():
             return 0
+        if self._outside and not self._outside.known.frees:
+            return 0  # Its memory isn't the app's to free
         return time.monotonic() - self._last_used
 
     def has_loaded(
         self, model_id: str, context: int, gpu_layers: Optional[int], small_cache: bool = False,
-        expert_cache: bool = False,
+        expert_cache: bool = False, gpu_free: Optional[int] = None, guess_ahead: bool = False,
     ) -> bool:
         """Whether this model is ready with these settings, so loading it changes nothing."""
-        wanted = (model_id, context, gpu_layers, small_cache, expert_cache)
+        wanted = (
+            model_id, context, gpu_layers, small_cache, expert_cache, gpu_free, guess_ahead
+        )
         current = (
-            self.model, self.context, self.gpu_layers, self.small_cache, self.expert_cache
+            self.model, self.context, self.gpu_layers, self.small_cache, self.expert_cache,
+            self.gpu_free, self.guess_ahead,
         )
         return self.status == "ready" and self._running() and current == wanted
 
@@ -183,6 +214,8 @@ class Engine:
             return 0
 
     def _running(self) -> bool:
+        if self._outside:
+            return True  # Only a reply shows whether it still is
         return self._process is not None and self._process.poll() is None
 
     def _fail(self, message: str) -> None:
@@ -194,6 +227,8 @@ class Engine:
         self.received, self.total = received, total
 
     def _http(self) -> httpx.AsyncClient:
+        if self._client is None and self._outside:
+            self._client = outside.client(self._outside)
         if self._client is None:
             self._client = httpx.AsyncClient(
                 trust_env=False,
@@ -276,6 +311,8 @@ class Engine:
         small_cache: bool = False,
         pictures: bool = True,
         expert_cache: bool = False,
+        gpu_free: Optional[int] = None,
+        guess_ahead: bool = False,
     ) -> None:
         """Load a model, installing llama.cpp first if this is the first time."""
         async with self._lock:
@@ -285,9 +322,13 @@ class Engine:
                 if parts and len(path.parents) >= len(parts) else None
             )
             projector = library.projector_of(path, root) if pictures else None
-            # The file for pictures may have been added since the model was loaded.
-            same = projector == self._projector
-            if same and self.has_loaded(model_id, context, gpu_layers, small_cache, expert_cache):
+            helper = await asyncio.to_thread(library.guess_helper, path, root)
+            helper = helper if guess_ahead else None
+            # These files may have been added since the model was loaded.
+            same = projector == self._projector and helper == self._helper
+            if same and self.has_loaded(
+                model_id, context, gpu_layers, small_cache, expert_cache, gpu_free, guess_ahead
+            ):
                 return
             await self._wait_until_idle()
             await self._stop()
@@ -295,18 +336,26 @@ class Engine:
             self.status, self.error = "loading", None
             self.model, self.context, self.gpu_layers = model_id, context, gpu_layers
             self.small_cache, self.expert_cache = small_cache, expert_cache
+            self.gpu_free, self.guess_ahead = gpu_free, guess_ahead
             try:
-                self._projector = projector
-                try:
-                    await self._start(path, context, gpu_layers, small_cache, projector)
-                except EngineError:
-                    if projector is None:
-                        raise
-                    # It may belong to another model, and the model works without it.
-                    logger.warning("Trying again without {}", projector.name)
-                    await self._stop_process()
-                    projector = None
-                    await self._start(path, context, gpu_layers, small_cache, None)
+                self._projector, self._helper = projector, helper
+                self.guesses = guess_ahead and await self._can_guess(path, helper)
+                while True:
+                    try:
+                        await self._start(path, context, gpu_layers, small_cache, projector)
+                        break
+                    except EngineError:
+                        # The model works without these. The first may need a newer engine
+                        # or more memory, and either may belong to another model.
+                        if self.guesses:
+                            logger.warning("Trying again without guessing ahead")
+                            self.guesses = False
+                        elif projector:
+                            logger.warning("Trying again without {}", projector.name)
+                            projector = None
+                        else:
+                            raise
+                        await self._stop_process()
                 await self._learn(projector is not None)
                 facts = await asyncio.to_thread(gguf.facts_of_file, path)
                 self.chat_format = facts.has_chat_format
@@ -324,10 +373,63 @@ class Engine:
             self.unused_gpu = bool(hardware.gpus) and not by_choice and not on_gpu
             logger.info("Loaded {}", model_id)
 
+    async def use_outside(self, model_id: str, place: outside.Place, context: int) -> None:
+        """
+        Send chats to a model in an engine that the person runs themselves. The app's own
+        model is unloaded first, because both rarely fit on one graphics card. `context` is
+        the conversation length that the person wants. An engine that takes it gets it with
+        each reply, and for the others it is what long chats are measured against, unless
+        the engine tells its own.
+        """
+        async with self._lock:
+            same = (self.model, self._outside, self._wanted_context) == (model_id, place, context)
+            if self.status == "ready" and same:
+                return
+            await self._wait_until_idle()
+            await self._stop()
+            name = model_id.removeprefix(outside.PREFIX)
+            try:
+                if name not in await outside.models(place):
+                    raise EngineError(
+                        f"{place.name} has no model called {name}. Add it there first."
+                    )
+            except EngineError as error:
+                self._fail(str(error))
+                raise
+            self._outside, self._wanted_context = place, context
+            self._told = told = await outside.learn(self._http(), place, name)
+            self.sees_pictures = told.pictures
+            if "context" in place.known.takes:
+                context = min(context, told.context or context)  # Never past the model's own
+            else:
+                context = told.context or context
+            self.status, self.model, self.context = "ready", model_id, context
+            self._last_used = time.monotonic()
+            logger.info("Using {} in {}", name, place.name)
+
+    async def _measure_outside(self) -> None:
+        """Read what the other engine's model takes, once a reply has made it load it."""
+        place, model = self._outside, self.model
+        if not place or not model:
+            return
+        found = await outside.memory(self._http(), place, model.removeprefix(outside.PREFIX))
+        if found and self._outside == place and self.model == model:
+            real = found.pop("context")
+            self.memory = found
+            self.context = real or self.context
+
     async def unload(self) -> None:
         async with self._lock:
             await self._wait_until_idle()
             await self._stop()
+
+    async def _can_guess(self, path: Path, helper: Optional[Path]) -> bool:
+        """Whether there is something to guess ahead with, and the engine knows how."""
+        if helper is None:
+            shape = await asyncio.to_thread(gguf.shape_of_file, path)
+            if shape is None or not shape.guess_layers:
+                return False
+        return await asyncio.to_thread(runtime.has_option, "--spec-type")
 
     async def _start(
         self, path: Path, context: int, gpu_layers: Optional[int], small_cache: bool,
@@ -338,9 +440,9 @@ class Engine:
             raise EngineError("The engine isn't installed.")
         self._port = _free_port()
         # The number of GPU layers is left out unless the person chose it. llama.cpp then
-        # measures free graphics memory and puts as many layers there as fit, leaving 1 GiB, so
-        # the driver never spills into slow shared memory. It doesn't check system
-        # memory, which is why the load route does.
+        # measures free graphics memory and puts as many layers there as fit. It leaves 1 GiB
+        # free, or what the person chose, so the driver never spills into slow shared memory.
+        # It doesn't check system memory, which is why the load route does.
         command = [
             installed["server"], "--model", str(path), "--host", "127.0.0.1",
             "--port", str(self._port), "--ctx-size", str(context), "--parallel", "1",
@@ -359,6 +461,15 @@ class Engine:
         if self.expert_cache and await asyncio.to_thread(runtime.has_option, "--moe-cache-fit"):
             # Keeps the experts that are asked for most on the card, in what it has left.
             command += ["--moe-cache-fit"]
+        if self.guesses:
+            command += ["--spec-type", "draft-mtp"]
+            if self._helper:
+                command += ["--model-draft", str(self._helper)]
+        if (
+            self.gpu_free is not None and gpu_layers is None
+            and await asyncio.to_thread(runtime.has_option, "--fit-target")
+        ):
+            command += ["--fit-target", str(self.gpu_free * 1024)]
         if gpu_layers is not None:
             # llama.cpp counts the output as one more layer.
             shape = gguf.shape_of_file(path)
@@ -403,7 +514,9 @@ class Engine:
                 response = await client.get("/health", timeout=5)
                 if response.status_code == 200:
                     log_text = log_path.read_text(encoding="utf-8", errors="replace")
-                    self.memory = measured_memory(log_text)
+                    self.memory = measured_memory(
+                        log_text, 2 if self.guesses and self._helper else 1
+                    )
                     return
             except httpx.HTTPError:
                 pass
@@ -428,6 +541,7 @@ class Engine:
             logger.warning("The engine didn't describe the model: {}", error)
 
     async def _stop_process(self) -> None:
+        self._outside, self._told = None, outside.Told()
         client, self._client = self._client, None
         if client is not None:
             await client.aclose()
@@ -442,8 +556,12 @@ class Engine:
         (get_engine_dir() / "server.pid").unlink(missing_ok=True)
 
     async def _stop(self) -> None:
+        if self._outside and self.model:
+            # So that the card has room for what comes next, such as the app's own model.
+            name = self.model.removeprefix(outside.PREFIX)
+            await outside.free(self._http(), self._outside, name)
         # Before the process ends, or `state` takes its end for a crash.
-        self.sees_pictures, self.chat_format = False, None
+        self.sees_pictures, self.chat_format, self.guesses = False, None, False
         self.status, self.model, self.context, self.error = "idle", None, None, None
         self.memory = self.gpu_layers = None
         self.unused_gpu = False
@@ -451,6 +569,9 @@ class Engine:
 
     async def count_tokens(self, messages: List[Dict[str, str]]) -> int:
         """How much of the context these messages take, with the model's own formatting."""
+        if self._outside and not self._told.counts:
+            # Such an engine can't be asked. This is on the safe side for most languages.
+            return sum(len(str(message["content"])) for message in messages) // 3
         try:
             client = self._http()
             formatted = await client.post(
@@ -475,6 +596,11 @@ class Engine:
         """
         if self.status != "ready" or not self._running():
             raise EngineError("No model is loaded. Choose one in Congenial Doodle first.")
+        if self._outside:
+            raise EngineError(
+                f"The model in use runs in {self._outside.name}, not in Congenial Doodle. Ask "
+                f"{self._outside.name} itself, or name one of Congenial Doodle's own models."
+            )
         await self._slot.acquire()
         self._replies += 1
         try:
@@ -525,6 +651,26 @@ class Engine:
             "stream": True,
             "stream_options": {"include_usage": True},
         }
+        elsewhere = self._outside
+        if elsewhere and elsewhere.known.native:
+            try:
+                async with self._slot:
+                    with self._in_use():
+                        pieces = outside.chat_with_ollama(
+                            self._http(), self.model or "", body["messages"], sampling,
+                            self._told, self.context,
+                        )
+                        async for piece in pieces:
+                            yield piece
+                        await self._measure_outside()
+            except (httpx.HTTPError, ValueError) as error:
+                raise EngineError(
+                    f"{elsewhere.name} stopped answering. Check that it is still running."
+                ) from error
+            return
+        if elsewhere:
+            body = outside.request(elsewhere, self.model or "", body, self._told)
+        first_word = 0.0  # When the reply began, for an engine that doesn't tell its speed
         calls: Dict[int, Dict[str, str]] = {}  # They arrive in small parts
         try:
             async with self._slot:
@@ -543,8 +689,12 @@ class Engine:
                                 delta = choice.get("delta") or {}
                                 if choice.get("finish_reason") == "length":
                                     yield {"stats": {"cut": True}}
-                                if delta.get("reasoning_content"):
-                                    yield {"thinking": delta["reasoning_content"]}
+                                # Some engines call it reasoning.
+                                thought = delta.get("reasoning_content") or delta.get("reasoning")
+                                if (thought or delta.get("content")) and not first_word:
+                                    first_word = time.monotonic()
+                                if thought and isinstance(thought, str):
+                                    yield {"thinking": thought}
                                 if delta.get("content"):
                                     yield {"text": delta["content"]}
                                 for part in delta.get("tool_calls") or []:
@@ -557,6 +707,8 @@ class Engine:
                                     call["name"] += function.get("name") or ""
                                     call["arguments"] += function.get("arguments") or ""
                             if chunk.get("usage") or chunk.get("timings"):
+                                written = (chunk.get("usage") or {}).get("completion_tokens")
+                                took = time.monotonic() - first_word
                                 yield {
                                     "stats": {
                                         "tokens": (chunk.get("usage") or {}).get(
@@ -567,12 +719,20 @@ class Engine:
                                         ),
                                         "tokens_per_second": (chunk.get("timings") or {}).get(
                                             "predicted_per_second"
+                                        ) or (
+                                            round(written / took, 1)
+                                            if elsewhere and written and first_word and took > 0
+                                            else None
                                         ),
                                     }
                                 }
             if calls:
                 yield {"calls": [calls[at] for at in sorted(calls)]}
         except httpx.HTTPError as error:
+            if elsewhere:
+                raise EngineError(
+                    f"{elsewhere.name} stopped answering. Check that it is still running."
+                ) from error
             raise EngineError("The engine stopped while replying. Load the model again.") from error
 
     @staticmethod

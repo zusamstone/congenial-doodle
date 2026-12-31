@@ -63,7 +63,7 @@ export function ModelList({ disabled, chosen, onChoose }: {
             <span className="min-w-0 flex-1">
               <span className="block truncate">{model.name}</span>
               <span className="text-xs text-muted">
-                {formatSize(model.size)}
+                {model.outside ? `In ${model.outside}` : formatSize(model.size)}
                 {model.from_lm_studio
                   ? ', from LM Studio'
                   : model.folder && names.filter((name) => name === model.name).length > 1 && `, in ${model.folder}`}
@@ -72,7 +72,7 @@ export function ModelList({ disabled, chosen, onChoose }: {
             {(chosen ?? engine?.model) === model.id ? (
               <Check className="size-4 text-accent" aria-label="In use" />
             ) : (
-              <FitBadge model={model} />
+              !model.outside && <FitBadge model={model} />
             )}
           </button>
         ))}

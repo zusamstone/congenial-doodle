@@ -4,6 +4,7 @@ llama.cpp, downloads a small model and chats with it. Needs an internet connecti
 """
 import asyncio
 import base64
+import io
 import json
 import os
 import re
@@ -254,6 +255,45 @@ def check_pictures(client: httpx.Client) -> None:
     assert all(name in answer.lower() for name, answer in answers.items()), answers
 
 
+def check_image_generator(client: httpx.Client) -> None:
+    """The built-in generator sets itself up, and makes a small picture on the processor."""
+    models = ok(client.get("/api/images/built-in")).json()["models"]
+    print("Image models:", [(m["name"], m["fit"], m["gpu_memory"], m["ram_memory"]) for m in models])
+    chosen = next(m for m in models if m["id"] == "sd-1.5")
+    ok(client.post("/api/hub/downloads",
+                   json={"repo_id": "image-model", "variant": chosen["name"]}))
+    for _ in range(300):
+        downloads = ok(client.get("/api/hub/downloads")).json()
+        download = next(d for d in downloads if d["repo_id"] == "image-model")
+        assert download["status"] != "error", download
+        if download["status"] == "done":
+            break
+        time.sleep(1)
+    numbers = {chosen["name"]: {"width": 256, "height": 256, "steps": 3}}
+    images = {"built_in_model": "sd-1.5", "numbers": numbers, "describe": False}
+    ok(client.patch("/api/system/settings", json={"images": images}))
+    chat = ok(client.post("/api/chat/", json={})).json()["id"]
+    body = {"content": "a red apple on a table, gr\u00fcn"}
+    lines = ok(client.post(f"/api/chat/{chat}/picture", json=body)).text.splitlines()
+    events = [json.loads(line) for line in lines]
+    log = Path(os.environ["LOCALAPPDATA"], NAME, "logs", "image-engine.log") if (
+        sys.platform == "win32") else None
+    assert events[-1]["type"] == "done", (
+        events[-1], log.read_text(errors="replace")[-3000:] if log and log.is_file() else "")
+    stages = [event.get("stage") for event in events]
+    assert "making" in stages, stages
+    engine = ok(client.get("/api/images/built-in")).json()["engine"]
+    print("Image engine:", engine, "Picture:", events[-1]["message"]["extra"])
+    assert engine["installed"]
+    from PIL import Image
+
+    address = f"/api/chat/{chat}/messages/{events[-1]['message']['id']}/pictures/0"
+    picture = Image.open(io.BytesIO(ok(client.get(address)).content))
+    # A model that fails often gives one that is black everywhere.
+    assert picture.size == (256, 256), picture.size
+    assert all(high - low > 50 for low, high in picture.convert("RGB").getextrema())
+
+
 def plain_picture(color: tuple[int, int, int], size: int = 128) -> str:
     """A PNG of one color, as a data URL."""
     def chunk(kind: bytes, data: bytes) -> bytes:
@@ -303,6 +343,22 @@ def check_cuda_engine() -> None:
     assert all(result == "loads" for _, result in libraries), report
 
 
+def check_cuda_image_engine() -> None:
+    """The same for the engine of the image generator."""
+    from engine import image_runtime, runtime
+    from utils.hardware_detection import GPUInfo, HardwareInfo
+
+    card = GPUInfo("RTX 4050", "NVIDIA", 6 * 2**30, compute_capability=8.9)
+    pc = HardwareInfo("Windows", "x64", "", 8, 16, 16 * 2**30, 8 * 2**30, False, (13, 5), [card])
+    backend, program = asyncio.run(image_runtime._install_build(pc, lambda *_: None, ()))
+    report = runtime._library_errors(program.parent)
+    print("CUDA image engine:", backend, sorted(p.name for p in program.parent.iterdir()), report)
+    assert backend == "CUDA"
+    libraries = re.findall(r"(cudart64|cublas64|cublasLt64)\w*\.dll: (.+)", report)
+    assert {name for name, _ in libraries} == {"cudart64", "cublas64", "cublasLt64"}, report
+    assert all(result == "loads" for _, result in libraries), report
+
+
 def main() -> None:
     app = start()
     try:
@@ -313,6 +369,7 @@ def main() -> None:
             check(client)
             check_pictures(client)
             check_long_file(client)
+            check_image_generator(client)
             report = ok(client.post("/api/system/report")).json()["text"]
             print(report)
             assert "tokens per second" in report and str(Path.home()) not in report
@@ -327,6 +384,7 @@ def main() -> None:
             pass  # It already quit, as it should
     if sys.platform == "win32":
         check_cuda_engine()
+        check_cuda_image_engine()
 
 
 if __name__ == "__main__":

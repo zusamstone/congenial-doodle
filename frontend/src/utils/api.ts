@@ -119,6 +119,15 @@ export async function* streamReply(
   if (response.body) yield* readEvents(response.body);
 }
 
+export async function* streamPicture(
+  chatId: number,
+  request: { content?: string; replace_from?: number; description?: string; style?: string },
+  signal: AbortSignal,
+): AsyncGenerator<ReplyEvent> {
+  const response = await send('POST', `/chat/${chatId}/picture`, request, signal);
+  if (response.body) yield* readEvents(response.body);
+}
+
 export async function* streamShortening(
   chatId: number,
   model: string,

@@ -23,14 +23,17 @@ from api.routes import (
     files,
     folders,
     hub,
+    images,
     models,
     other_apps,
+    pictures,
     server,
     system,
     system_prompts,
     workspaces,
 )
 from database.db import async_session_maker, close_db, init_db, why_not_saved
+from engine import image_runtime
 from engine.server import stop_leftover_server
 from local_server import local_server
 from server_log import Watched, server_log
@@ -53,6 +56,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     )
     await init_db()
     await asyncio.to_thread(stop_leftover_server)
+    await asyncio.to_thread(image_runtime.stop_leftover)
     async with async_session_maker() as db:
         chosen = await load_settings(db)
     server_log.record = chosen.server_log
@@ -147,6 +151,8 @@ async def health() -> dict[str, str]:
 
 
 app.include_router(chat.router, prefix="/api/chat", tags=["chat"])
+app.include_router(pictures.router, prefix="/api/chat", tags=["chat"])
+app.include_router(images.router, prefix="/api/images", tags=["images"])
 app.include_router(workspaces.router, prefix="/api/workspaces", tags=["workspaces"])
 app.include_router(models.router, prefix="/api/models", tags=["models"])
 app.include_router(hub.router, prefix="/api/hub", tags=["hub"])

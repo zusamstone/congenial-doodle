@@ -1,5 +1,5 @@
 import { createContext, useContext } from 'react';
-import type { AttachedFile, Chat, ChatSummary, Download, EngineChoice, EngineState, Hardware, LocalModel, Message, Step, Workspace } from '@/types';
+import type { AttachedFile, Chat, ChatSummary, Download, EngineChoice, EngineState, Hardware, LocalModel, Message, PictureStage, Step, Workspace } from '@/types';
 
 /** The reply being written, or the one that just failed. */
 export interface LiveReply {
@@ -12,6 +12,8 @@ export interface LiveReply {
   running: boolean;
   /** From 0 to 1 while the chat is being shortened. */
   shortening?: number | null;
+  /** How far a picture is, when that is what gets made. */
+  picture?: { stage: PictureStage; progress: number | null };
 }
 
 /** A message that couldn't be sent, such as when the model didn't load. */
@@ -19,6 +21,8 @@ export interface Unsent {
   chatId: number;
   text: string;
   files: AttachedFile[];
+  /** Whether it asked for a picture. */
+  picture?: boolean;
 }
 
 export interface AppState {
@@ -63,6 +67,17 @@ export interface AppState {
     content?: string,
     replaceFrom?: number,
     files?: AttachedFile[],
+  ) => Promise<boolean>;
+  /**
+   * Make a picture of a new message, or the last one again when there is no content. A
+   * description goes to the image app as it is, and `style` is the id of a style or empty.
+   */
+  makePicture: (
+    chatId: number,
+    content?: string,
+    replaceFrom?: number,
+    description?: string,
+    style?: string,
   ) => Promise<boolean>;
   /** Load another model and write the last reply again with it. */
   retryWith: (chatId: number, model: string) => Promise<void>;
