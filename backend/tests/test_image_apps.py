@@ -22,6 +22,7 @@ from image_apps import (
     find_prompt,
 )
 from image_prompts import DEFAULTS
+from image_recipes import advice
 from tests.test_api import FakeEngine, client, engine, messages, new_chat, reply  # noqa: F401
 
 GIB = 1024**3
@@ -38,6 +39,7 @@ class FakeApp:
         self.error: str | None = None
         self.jobs: dict[str, dict[str, Any]] = {}
         self.stopped = threading.Event()
+        self.files: dict[str, list[str]] = {}  # In ComfyUI's folders
         self.held = 0  # Graphics memory of its model
         app = self
 
@@ -78,13 +80,21 @@ class FakeApp:
         return None
 
     def comfy(self, method: str, path: str, data: Any) -> Any:
-        if path == "/system_stats":
+        if path == "/api/system_stats":
             card = {"type": "cuda", "torch_vram_total": self.held, "vram_free": 6 * GIB - self.held}
             devices = [card if self.held else {"type": "cpu"}]
             return {"system": {"comfyui_version": "0.50.0"}, "devices": devices}
-        if path == "/models/checkpoints":
+        if path == "/api/models/checkpoints":
             return ["sd_turbo.safetensors", "sdxl.safetensors"]
-        if path == "/prompt":
+        if path == "/api/object_info/KSampler":
+            samplers = ["euler", "euler_ancestral", "dpmpp_2m"]
+            return {"KSampler": {"input": {"required": {
+                "sampler_name": [samplers, {}],
+                "scheduler": ["COMBO", {"options": ["normal", "karras", "sgm_uniform"]}],
+            }}}}
+        if path.startswith("/api/models/"):
+            return self.files.get(path.rpartition("/")[2], [])
+        if path == "/api/prompt":
             messages = [["execution_error", {"exception_message": self.error}]]
             self.jobs[data["prompt_id"]] = {
                 "prompt": [1, data["prompt_id"], data["prompt"], {}, ["7"]],
@@ -95,23 +105,30 @@ class FakeApp:
                            "messages": messages if self.error else []},
             }
             return {"prompt_id": data["prompt_id"]}
-        if path == "/interrupt":
+        if path == "/api/interrupt":
             self.stopped.set()
-        if path.startswith("/history"):
+        if path.startswith("/api/history"):
             if self.endless and not self.stopped.is_set():
                 return {}
             return self.jobs
-        if path == "/queue":
+        if path == "/api/queue":
             runs = self.endless and not self.stopped.is_set()
             running = [[1, job] for job in self.jobs] if runs else []
             return {"queue_running": running, "queue_pending": []}
-        return PNG if path == "/view" else {} if path in ("/free", "/interrupt") else None
+        if path == "/api/view":
+            return PNG
+        return {} if path in ("/api/free", "/api/interrupt") else None
 
     def webui(self, method: str, path: str, data: Any) -> Any:
         if path == "/sdapi/v1/sd-models":
             return [{"title": "sdxl.safetensors [abc]"}]
         if path == "/sdapi/v1/options":
             return {"sd_model_checkpoint": "sd_xl_turbo.safetensors"}
+        if path == "/sdapi/v1/samplers":
+            return [{"name": name} for name in ("DPM++ 2M", "Euler a", "Euler")]
+        if path == "/sdapi/v1/schedulers":
+            return [{"name": "karras", "label": "Karras"},
+                    {"name": "sgm_uniform", "label": "SGM Uniform"}]
         if path == "/internal/progress":
             return {"active": True, "progress": 0.5}
         if path == "/sdapi/v1/progress":
@@ -169,16 +186,12 @@ def test_only_this_pc() -> None:
             ImageSettings(url=url)
 
 
-def test_guesses_numbers_from_the_name() -> None:
-    def recipe(model: str, **chosen: Any) -> tuple[int, int, float]:
-        found = image_apps.recipe_for(ImageSettings(model=model, **chosen))
-        return found.width, found.steps, found.guidance
-
-    assert recipe("sdxl_base_1.0.safetensors") == (1024, 25, 6)
-    assert recipe("sd_xl_turbo_1.0.safetensors") == (1024, 6, 1)
-    assert recipe("v1-5-pruned-emaonly.safetensors") == (512, 25, 6)
-    assert recipe("sd_turbo.safetensors") == (512, 6, 1)
-    assert recipe("x", steps=3, guidance=0, width=768) == (768, 3, 0)
+def test_what_the_person_chose_counts_for_one_model() -> None:
+    settings = ImageSettings(model="x", numbers={"x": {"steps": 3, "guidance": 0}})
+    recipe = image_apps.recipe_for(settings)
+    assert (recipe.steps, recipe.guidance, recipe.width) == (3, 0, 1024)
+    turbo = image_apps.recipe_for(settings.model_copy(update={"model": "sd_turbo"}))
+    assert (turbo.steps, turbo.guidance, turbo.width) == (4, 1, 512)
 
 
 def test_finds_the_description_in_a_workflow() -> None:
@@ -228,7 +241,7 @@ def test_makes_a_picture_and_another_version(
     url = f"/api/chat/{chat}/messages/{message['id']}/pictures/0"
     assert connected.get(url).content == PNG
     # The app was asked to free the card, but only after the picture.
-    assert app.paths()[0] == "/prompt"
+    assert app.paths()[0] == "/api/prompt"
 
     again = make(connected, chat, description="A red fox")[-1]["message"]
     assert again["id"] == message["id"] and again["extra"]["versions"] == 2
@@ -283,7 +296,7 @@ def test_takes_over_the_newest_workflow(connected: TestClient, app: FakeApp) -> 
     refused = connected.post("/api/images/workflow")
     assert refused.status_code == 502 and "Make one there first" in refused.json()["detail"]
     own = basic_workflow("own", image_apps.recipe_for(ImageSettings()))
-    app.comfy("POST", "/prompt", {"prompt": own, "prompt_id": "mine"})
+    app.comfy("POST", "/api/prompt", {"prompt": own, "prompt_id": "mine"})
     assert connected.post("/api/images/workflow").json() == {"nodes": 7}
     assert connected.get("/api/images/").json()["has_workflow"] is True
     make(connected, new_chat(connected), content="A fox")
@@ -295,17 +308,72 @@ def test_a_web_ui(connected: TestClient, app: FakeApp) -> None:
     app.kind = "webui"
     state = connected.get("/api/images/").json()
     assert state["models"] == ["sdxl.safetensors [abc]"] and not state["takes_workflows"]
-    assert state["recipe"]["steps"] == 6  # The model that is chosen there is a fast one
+    # The model that is chosen there is a fast one, and the app has names of its own.
+    assert state["family"] == "SDXL Turbo" and state["recipe"]["steps"] == 4
+    assert state["recipe"]["sampler"] == "Euler a"
+    assert state["recipe"]["scheduler"] == "SGM Uniform"
     events = make(connected, new_chat(connected), content="A fox")
     assert events[-1]["message"]["extra"]["made_with"] == "The Stable Diffusion web UI"
+    sent = next(data for _, path, data in app.asked if path == "/sdapi/v1/txt2img")
+    assert (sent["sampler_name"], sent["scheduler"]) == ("Euler a", "SGM Uniform")
     paths = app.paths()
     # A model that was unloaded has to be put back first, or some of these apps fail.
     assert paths.index("/sdapi/v1/reload-checkpoint") < paths.index("/sdapi/v1/txt2img")
 
 
+def test_recommends_and_keeps_what_the_person_chose(connected: TestClient, app: FakeApp) -> None:
+    def choose(**numbers: Any) -> dict[str, Any]:
+        images = {
+            "url": app.url, "describe": False, "model": "sdxl.safetensors",
+            "numbers": {"sdxl.safetensors": numbers},
+        }
+        connected.patch("/api/system/settings", json={"images": images}).raise_for_status()
+        return connected.get("/api/images/").json()
+
+    state = choose(steps=40, sampler="euler", scheduler="Karras")
+    assert state["family"] == "SDXL" and state["recommended"]["sampler"] == "dpmpp_2m"
+    assert state["recipe"] == {
+        # That scheduler is from a web UI, so it doesn't count here.
+        **state["recommended"], "steps": 40, "sampler": "euler", "scheduler": "karras",
+    }
+    make(connected, new_chat(connected), content="A fox")
+    used = app.jobs.popitem()[1]["prompt"][2]["5"]["inputs"]
+    assert (used["steps"], used["sampler_name"], used["scheduler"]) == (40, "euler", "karras")
+
+
+def test_says_which_files_are_missing(connected: TestClient, app: FakeApp) -> None:
+    app.files = {
+        "diffusion_models": ["z_image_turbo_bf16.safetensors", "unknown.safetensors"],
+        "text_encoders": ["sub\\qwen_3_4b_fp8.safetensors"],
+    }
+    [model] = connected.get("/api/images/").json()["separate"]
+    assert model["family"] == "Z-Image Turbo"
+    [piece] = model["missing"]
+    assert (piece["file"], piece["folder"]) == ("ae.safetensors", "vae")
+
+    own = basic_workflow("gone.safetensors", image_apps.recipe_for(ImageSettings()))
+    app.comfy("POST", "/api/prompt", {"prompt": own, "prompt_id": "mine"})
+    connected.post("/api/images/workflow").raise_for_status()
+    state = connected.get("/api/images/").json()
+    assert state["lost"] == ["checkpoints/gone.safetensors"] and state["recipe"] is None
+
+
+@pytest.mark.parametrize(("message", "where", "expected"), [
+    ("mat1 and mat2 shapes cannot be multiplied (77x768 and 2560x3840)", "KSampler",
+     "The text encoder doesn't fit this model. It needs qwen_3_4b.safetensors."),
+    ("Given groups=1, weight of size [512, 16, 3, 3], expected input[1, 4, 128, 128] to have "
+     "16 channels, but got 4 channels instead", "VAEDecode", "It needs ae.safetensors."),
+    ("You do not have CLIP state dict!", "", "without a text encoder. It needs qwen_3_4b"),
+    ("Something else", "KSampler", "Something else"),
+])
+def test_explains_a_wrong_file(message: str, where: str, expected: str) -> None:
+    needs = advice("z_image_turbo.safetensors", "sentences").needs
+    assert expected in image_apps._explain("ComfyUI", message, needs, where)
+
+
 async def test_stops_only_its_own_job(app: FakeApp) -> None:
     app.endless = True
-    for kind, path in (("comfy", "/interrupt"), ("webui", "/sdapi/v1/interrupt")):
+    for kind, path in (("comfy", "/api/interrupt"), ("webui", "/sdapi/v1/interrupt")):
         app.kind = kind
         app.stopped.clear()
         made = await image_apps.connect(app.url)
@@ -315,8 +383,8 @@ async def test_stops_only_its_own_job(app: FakeApp) -> None:
                     pass
         assert await made.release(free=True) is None
         assert path in app.paths()
-        assert app.paths()[-1] in ("/free", "/sdapi/v1/unload-checkpoint")
-    stop = next(data for _, path, data in app.asked if path == "/interrupt")
+        assert app.paths()[-1] in ("/api/free", "/sdapi/v1/unload-checkpoint")
+    stop = next(data for _, path, data in app.asked if path == "/api/interrupt")
     assert stop["prompt_id"] in app.jobs
 
 
@@ -325,7 +393,7 @@ async def test_leaves_the_persons_own_job_alone(app: FakeApp) -> None:
     app.endless, app.jobs["theirs"] = True, {}
     note = await made.release(free=True)
     assert note and "something else" in note
-    assert "/free" not in app.paths() and "/interrupt" not in app.paths()
+    assert "/api/free" not in app.paths() and "/api/interrupt" not in app.paths()
 
 
 async def test_says_when_an_app_cannot_free_the_card(app: FakeApp) -> None:
@@ -343,7 +411,7 @@ async def test_waits_until_the_memory_is_free(
     made = await image_apps.connect(app.url)
     releasing = asyncio.create_task(made.release(free=True))
     await asyncio.sleep(0.3)
-    assert "/free" in app.paths() and not releasing.done()
+    assert "/api/free" in app.paths() and not releasing.done()
     app.held = GIB // 2
     assert await releasing is None
 
@@ -360,7 +428,7 @@ def test_brings_the_chat_model_back(
     order: list[str] = []
 
     async def load(_services: Any, _db: Any, model: str, *_: Any, **_named: Any) -> None:
-        order.append("/free" if "/free" in app.paths() else "too early")
+        order.append("/api/free" if "/api/free" in app.paths() else "too early")
         await engine.load(model, None, None)
 
     monkeypatch.setattr("api.routes.models.load", load)
@@ -370,7 +438,7 @@ def test_brings_the_chat_model_back(
     make(connected, chat, content="A fox")
     # A message that comes while the model is away waits for it.
     reply(connected, chat, content="Hello")
-    assert order == ["/free"] and engine.model == asked["model"]
+    assert order == ["/api/free"] and engine.model == asked["model"]
 
     app.error = "It broke"
     make(connected, chat, content="A cat")
@@ -389,7 +457,7 @@ async def test_stop_in_the_note_ends_the_picture(app: FakeApp) -> None:
         while await turn.run(anext(steps, None)):
             pass
     await made.release(free=False)
-    assert "/interrupt" in app.paths()
+    assert "/api/interrupt" in app.paths()
 
 
 def test_converts_the_request_for_the_model(

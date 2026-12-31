@@ -57,7 +57,7 @@ avoid = named.get("--negative-prompt-file")
     "args": args, "prompt": words,
     "avoid": avoid and pathlib.Path(avoid).read_text(encoding="utf-8"),
 }}))
-print("  |====>     | 1/4 - 1.0s/it", flush=True)
+print(f"  |====>     | 1/{{named['--steps']}} - 1.0s/it", flush=True)
 if "wait" in words:
     time.sleep(60)
 if "huge" in words:
@@ -75,7 +75,7 @@ SHARED = _file("reads", "reads.gguf")
 MODELS = tuple(
     ImageModel(
         id=name, name=f"Model {name}", about="", license="MIT", page="https://example.com",
-        kind="sentences", side=1024, steps=4, guidance=1, files=(_file("draws", name), SHARED),
+        kind="sentences", side=1024, files=(_file("draws", name), SHARED),
     )
     for name in ("one", "two")
 )
@@ -130,7 +130,8 @@ posix = pytest.mark.skipif(sys.platform == "win32", reason="The stand-in is a sc
 def test_makes_a_picture(built_in: TestClient) -> None:
     state = built_in.get("/api/images/").json()
     assert state["connected"] and state["built_in"] and state["reads"]["kind"] == "sentences"
-    assert state["recipe"] == {"width": 512, "height": 512, "steps": 4, "guidance": 1}
+    assert state["recipe"]["width"] == state["recommended"]["height"] == 512  # No card here
+    assert "dpm++2m" in state["samplers"] and state["recipe"]["scheduler"] == ""
     chat = new_chat(built_in)
     events = make(built_in, chat, content="Een kat, é <lora:/etc/passwd:1> --help")
     message = events[-1]["message"]
@@ -147,11 +148,13 @@ def test_makes_a_picture(built_in: TestClient) -> None:
     assert not list(get_image_engine_dir().glob("job-*"))
     assert not (get_image_engine_dir() / "running.pid").exists()
 
-    images = {"describe": False, "guidance": 5, "steps": 9, "style": "photo"}
+    numbers = {MODELS[0].name: {"guidance": 5, "steps": 9, "scheduler": "karras"}}
+    images = {"describe": False, "numbers": numbers, "style": "photo"}
     built_in.patch("/api/system/settings", json={"images": images})
     make(built_in, chat, content="A fox")
     seen = asked()
     assert "drawing" in seen["avoid"] and seen["args"][seen["args"].index("--steps") + 1] == "9"
+    assert seen["args"][seen["args"].index("--scheduler") + 1] == "karras"
 
 
 @posix
@@ -179,7 +182,7 @@ async def test_stopping_ends_the_program(built_in: TestClient) -> None:
     async for step in steps:
         if step.get("progress"):
             break
-    assert step == {"progress": 0.25}
+    assert 0 < step["progress"] < 0.5
     process = services.image_engine.process
     assert process is not None and process.poll() is None
     await steps.aclose()

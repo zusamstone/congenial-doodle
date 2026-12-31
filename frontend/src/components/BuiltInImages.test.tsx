@@ -57,13 +57,13 @@ it('shows how far a download is in place of the button', async () => {
   expect(within(row).queryByRole('button', { name: /^Download/ })).toBeNull();
 });
 
-it('changes the model without the numbers of the one before', async () => {
+it('changes the model', async () => {
   const { change } = show(state([{ ...klein, downloaded: true }, old, broken], 'klein'));
   within(await screen.findByRole('listitem', { name: 'FLUX.2 klein 4B' })).getByText('Makes your pictures');
   const row = screen.getByRole('listitem', { name: 'Old' });
   within(row).getByText('Slow, on processor');
   await userEvent.click(within(row).getByRole('button', { name: 'Use Old' }));
-  expect(change).toHaveBeenCalledWith({ built_in_model: 'old', width: null, height: null, steps: null, guidance: null });
+  expect(change).toHaveBeenCalledWith({ built_in_model: 'old' });
   const damaged = screen.getByRole('listitem', { name: 'x' });
   within(damaged).getByText('This file is damaged.');
   expect(within(damaged).queryByRole('button')).toBeNull();
@@ -75,7 +75,7 @@ it('lets the person choose between the built-in generator and an image app', asy
       ? { kinds: {}, defaults: {}, styles: [], style: '' }
       : { connected: false, built_in: true, problem: null, models: [], reads: null }) as never);
   const save = vi.fn().mockResolvedValue(true);
-  const images = { source: null, built_in_model: '', url: null, model: '', kinds: {}, wordings: {}, styles: null, style: '' } as unknown as ImageSettings;
+  const images = { source: null, built_in_model: '', url: null, model: '', numbers: {}, kinds: {}, wordings: {}, styles: null, style: '' } as unknown as ImageSettings;
   render(
     <AppContext value={{ downloads: [] } as unknown as AppState}>
       <ImageAppSettings images={images} save={save} />
@@ -84,5 +84,5 @@ it('lets the person choose between the built-in generator and an image app', asy
   await screen.findByRole('listitem', { name: 'FLUX.2 klein 4B' });
   expect(screen.queryByLabelText('Address of the image app')).toBeNull();
   await userEvent.click(screen.getByRole('radio', { name: /An image app that you run/ }));
-  expect(save).toHaveBeenCalledWith(expect.objectContaining({ source: 'app', steps: null }));
+  expect(save).toHaveBeenCalledWith(expect.objectContaining({ source: 'app' }));
 });

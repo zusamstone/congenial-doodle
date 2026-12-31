@@ -92,7 +92,8 @@ async def describe(
             cut = cut or piece.get("stats", {}).get("cut", False)
     if cut and kind != "sentences" and "," in text:
         text, cut = text.rpartition(",")[0], False  # A shorter list is as good
-    return None if cut else tidy(text, kind, words.before) or None
+    # Small models often repeat the style, which is added anyway.
+    return None if cut else tidy(text, kind, f"{words.before}, {style}") or None
 
 
 async def _both_fit(services: Services, needed: Optional[fit.Estimate]) -> bool:

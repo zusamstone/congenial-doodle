@@ -80,7 +80,7 @@ export function BuiltInImages({ busy, change, onModels }: Props) {
     });
   // Numbers that were chosen for one model are wrong for the next.
   const use = async (model: ImageModel) => {
-    await change({ built_in_model: model.id, width: null, height: null, steps: null, guidance: null });
+    await change({ built_in_model: model.id });
     await look();
   };
 

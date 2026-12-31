@@ -268,8 +268,8 @@ def check_image_generator(client: httpx.Client) -> None:
         if download["status"] == "done":
             break
         time.sleep(1)
-    images = {"built_in_model": "sd-1.5", "width": 256, "height": 256, "steps": 3,
-              "describe": False}
+    numbers = {chosen["name"]: {"width": 256, "height": 256, "steps": 3}}
+    images = {"built_in_model": "sd-1.5", "numbers": numbers, "describe": False}
     ok(client.patch("/api/system/settings", json={"images": images}))
     chat = ok(client.post("/api/chat/", json={})).json()["id"]
     body = {"content": "a red apple on a table, gr\u00fcn"}

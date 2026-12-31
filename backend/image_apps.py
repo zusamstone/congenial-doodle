@@ -33,6 +33,14 @@ from pydantic import BaseModel, Field, field_validator
 
 from hub.fit import Estimate
 from image_prompts import STARTER_STYLES, Kind, Reads, Style, Wording, guess, join
+from image_recipes import (
+    Numbers,
+    Piece,
+    Recipe,
+    advice,
+    files_of,
+    missing,
+)
 
 # Where these apps are found unless the person changed it.
 USUAL_PORTS = (8188, 8000, 7860, 7861, 8368, 1234)
@@ -42,12 +50,6 @@ STOP_TIMEOUT = 120  # Some apps only stop after the step or picture they are at
 FREE_TIMEOUT = 20  # The driver gives memory back a moment after the app let go of it
 CHECK_EVERY = 0.5
 _KEEPS = 1024**3  # What a program keeps on the card for itself, even without a model
-
-_FAST = re.compile(r"turbo|lightning|hyper|lcm|schnell|distill|klein|dmd", re.IGNORECASE)
-_SMALL = re.compile(
-    r"(?<![a-z0-9])(v?1[-._]?[45]|v?2[-._][01]|sd[-_]?1[-._]?5|sd[-_]?2|sd[-_]turbo)(?![0-9])",
-    re.IGNORECASE,
-)
 
 
 class ImageAppError(Exception):
@@ -91,10 +93,7 @@ class ImageSettings(BaseModel):
     built_in_model: str = Field("", max_length=500)  # Empty for the first one that is there
     url: Optional[str] = None
     model: str = Field("", max_length=500)  # Empty for the one that is chosen in the app
-    width: Optional[int] = Field(None, ge=256, le=4096, multiple_of=8)
-    height: Optional[int] = Field(None, ge=256, le=4096, multiple_of=8)
-    steps: Optional[int] = Field(None, ge=1, le=150)
-    guidance: Optional[float] = Field(None, ge=0, le=30)
+    numbers: Dict[str, Numbers] = Field(default_factory=dict, max_length=1000)  # By model
     # What kind a model is, by its name, where the app's guess was wrong.
     kinds: Dict[str, Kind] = Field(default_factory=dict, max_length=1000)
     wordings: Dict[Kind, Wording] = {}  # What the person changed about a kind
@@ -115,24 +114,23 @@ class ImageSettings(BaseModel):
         return STARTER_STYLES if self.styles is None else self.styles
 
 
-class Recipe(BaseModel):
-    """The numbers for a picture."""
-
-    width: int
-    height: int
-    steps: int
-    guidance: float
-
-
-def recipe_for(settings: ImageSettings) -> Recipe:
-    """What suits the model, judging by its name, unless the person chose."""
-    fast = bool(_FAST.search(settings.model))
-    side = 512 if _SMALL.search(settings.model) else 1024
-    return Recipe(
-        width=settings.width or side, height=settings.height or side,
-        steps=settings.steps or (6 if fast else 25),
-        guidance=(1 if fast else 6) if settings.guidance is None else settings.guidance,
+def recipe_for(settings: ImageSettings, kind: Optional[Kind] = None) -> Recipe:
+    """What suits the model, unless the person chose. Without `kind`, its name decides."""
+    kind = kind or settings.kinds.get(settings.model) or guess(settings.model, {}).kind
+    own = settings.numbers.get(settings.model, Numbers())
+    return advice(settings.model, kind).recipe.model_copy(
+        update=own.model_dump(exclude_none=True)
     )
+
+
+def _plain(name: str) -> str:
+    """One name for a sampler in all apps: dpmpp_2m, k_dpmpp_2m and DPM++ 2M are the same."""
+    name = name.lower().replace("++", "pp").removeprefix("k_").replace("ancestral", "a")
+    return re.sub(r"[^a-z0-9]", "", name)
+
+
+def _named(wanted: str, names: List[str]) -> Optional[str]:
+    return next((name for name in names if _plain(name) == _plain(wanted)), None)
 
 
 def _picture(data: bytes) -> bytes:
@@ -159,8 +157,8 @@ def basic_workflow(model: str, recipe: Recipe) -> Dict[str, Any]:
             "inputs": {
                 "model": ["1", 0], "positive": ["2", 0], "negative": ["3", 0],
                 "latent_image": ["4", 0], "seed": 0, "steps": recipe.steps,
-                "cfg": recipe.guidance, "sampler_name": "euler", "scheduler": "normal",
-                "denoise": 1,
+                "cfg": recipe.guidance, "sampler_name": recipe.sampler,
+                "scheduler": recipe.scheduler, "denoise": 1,
             },
         },
         "6": {"class_type": "VAEDecode", "inputs": {"samples": ["5", 0], "vae": ["1", 2]}},
@@ -269,6 +267,14 @@ def _outputs(entry: Dict[str, Any]) -> List[Dict[str, Any]]:
     return sorted(found, key=lambda image: image.get("type") != "output")
 
 
+class Separate(BaseModel):
+    """A model in ComfyUI that is only one part of what it needs."""
+
+    model: str
+    family: str
+    missing: List[Piece]
+
+
 class ImageApp:
     """One job in an image app. `make` starts it, and `release` always follows."""
 
@@ -304,13 +310,37 @@ class ImageApp:
     async def models(self) -> List[str]:
         raise NotImplementedError
 
+    async def ways(self) -> Tuple[List[str], List[str]]:
+        """The samplers and the schedulers that the app has, by its own names."""
+        return [], []
+
+    async def recipes(self, model: str, kind: Kind, own: Numbers) -> Tuple[Recipe, Recipe]:
+        """What is recommended, and what is used, with samplers that this app has."""
+        advised = advice(model, kind).recipe
+        with suppress(ImageAppError, AttributeError, KeyError, TypeError, IndexError):
+            samplers, schedulers = await self.ways()
+            advised = advised.model_copy(update={
+                "sampler": _named(advised.sampler, samplers) or _named("euler", samplers) or "",
+                "scheduler": _named(advised.scheduler, schedulers) or "",
+            })
+            # From another app, or from an extra that is gone.
+            own = own.model_copy(update={
+                "sampler": own.sampler if own.sampler in samplers else None,
+                "scheduler": own.scheduler if own.scheduler in schedulers else None,
+            })
+        return advised, advised.model_copy(update=own.model_dump(exclude_none=True))
+
+    async def separate(self) -> List["Separate"]:
+        """Models that come without a text encoder and VAE, and which of these are missing."""
+        return []
+
+    async def lost(self, workflow: Dict[str, Any]) -> List[str]:
+        """The files of a workflow that aren't there anymore, each as folder/name."""
+        return []
+
     async def with_model(self, settings: ImageSettings) -> ImageSettings:
         """The settings with the name of the model that will be used, as far as it is known."""
         raise NotImplementedError
-
-    async def recipe(self, settings: ImageSettings) -> Recipe:
-        """The numbers for a picture with these settings."""
-        return recipe_for(await self.with_model(settings))
 
     async def estimate(self, settings: ImageSettings) -> Optional[Estimate]:
         """The memory that a picture takes, or None because most apps don't tell."""
@@ -402,18 +432,50 @@ class ComfyUI(ImageApp):
         self._job: Optional[str] = None
 
     async def models(self) -> List[str]:
-        return [str(name) for name in await self._get("/models/checkpoints")]
+        return [str(name) for name in await self._get("/api/models/checkpoints")]
 
     async def with_model(self, settings: ImageSettings) -> ImageSettings:
         model = settings.model or next(iter(await self.models()), "")
         return settings.model_copy(update={"model": model})
 
     async def _about(self, model: str, folder: str = "checkpoints") -> Dict[str, Any]:
-        return await self._get(f"/view_metadata/{folder}", params={"filename": model})
+        return await self._get(f"/api/view_metadata/{folder}", params={"filename": model})
+
+    async def ways(self) -> Tuple[List[str], List[str]]:
+        told = await self._get("/api/object_info/KSampler")
+        fields = told["KSampler"]["input"]["required"]
+
+        def options(name: str) -> List[str]:
+            first, *more = fields[name]
+            return [str(one) for one in (more[0]["options"] if first == "COMBO" else first)]
+
+        return options("sampler_name"), options("scheduler")
+
+    async def _files(self, *folders: str) -> Dict[str, List[str]]:
+        found = await asyncio.gather(*(self._get(f"/api/models/{name}") for name in folders))
+        return {
+            name: [str(file) for file in files] for name, files in zip(folders, found, strict=True)
+        }
+
+    async def separate(self) -> List[Separate]:
+        there = await self._files("diffusion_models", "text_encoders", "vae")
+        found = []
+        for model in there["diffusion_models"]:
+            advised = advice(model, guess(model, {}).kind)
+            if advised.family and advised.needs:
+                found.append(Separate(
+                    model=model, family=advised.family, missing=missing(advised.needs, there)
+                ))
+        return found
+
+    async def lost(self, workflow: Dict[str, Any]) -> List[str]:
+        files = files_of(workflow)
+        there = await self._files(*sorted({folder for folder, _ in files}))
+        return [f"{folder}/{name}" for folder, name in files if name not in there[folder]]
 
     async def last_workflow(self) -> Dict[str, Any]:
         """The newest workflow that made a picture, in the form that ComfyUI runs."""
-        history = await self._get("/history", params={"max_items": 30})
+        history = await self._get("/api/history", params={"max_items": 30})
         for entry in reversed(list(history.values())):
             workflow = entry["prompt"][2]
             if _outputs(entry) and find_prompt(workflow):
@@ -434,12 +496,19 @@ class ComfyUI(ImageApp):
                     "ComfyUI has no model that is one file. Make a picture there first, and "
                     "take its workflow over in this app's settings."
                 )
-            workflow = basic_workflow(settings.model, recipe_for(settings))
+            kind = (await self.reads(settings, None)).kind
+            own = settings.numbers.get(settings.model, Numbers())
+            _, recipe = await self.recipes(settings.model, kind, own)
+            workflow = basic_workflow(settings.model, recipe)
+        model, _, architecture = _model_of(workflow)
+        needs = advice(
+            model, settings.kinds.get(model) or guess(model, {}, architecture).kind
+        ).needs
         filled = fill_workflow(workflow, prompt, random.randrange(2**48), avoid)
         # Chosen here, so that the job can be stopped even if the answer never arrives.
         self._job = str(uuid.uuid4())
         response = await self._ask(
-            "POST", "/prompt", json={"prompt": filled, "prompt_id": self._job}
+            "POST", "/api/prompt", json={"prompt": filled, "prompt_id": self._job}
         )
         if response.status_code != 200:
             self._job = None
@@ -448,7 +517,7 @@ class ComfyUI(ImageApp):
         yield {"progress": None}
         misses = 0
         while True:
-            entry = (await self._get(f"/history/{self._job}")).get(self._job)
+            entry = (await self._get(f"/api/history/{self._job}")).get(self._job)
             if entry:
                 break
             running, waiting = await self._queue()
@@ -461,13 +530,13 @@ class ComfyUI(ImageApp):
         self._job = None
         pictures = _outputs(entry)
         if entry.get("status", {}).get("status_str") == "error" or not pictures:
-            raise ImageAppError(_why_failed(entry))
+            raise ImageAppError(_why_failed(entry, needs))
         shown = {name: pictures[0].get(name, "") for name in ("filename", "subfolder", "type")}
-        response = await self._ask("GET", "/view", params=shown)
+        response = await self._ask("GET", "/api/view", params=shown)
         yield {"picture": _picture(response.content)}
 
     async def _queue(self) -> Tuple[List[str], List[str]]:
-        queue = await self._get("/queue")
+        queue = await self._get("/api/queue")
         running, waiting = (
             [item[1] for item in queue.get(name, [])] for name in ("queue_running", "queue_pending")
         )
@@ -478,12 +547,12 @@ class ComfyUI(ImageApp):
         if job is None:
             return True
         # Both name the job, so a picture that the person makes in ComfyUI goes on.
-        await self._ask("POST", "/queue", json={"delete": [job]})
+        await self._ask("POST", "/api/queue", json={"delete": [job]})
         for _ in range(int(STOP_TIMEOUT / CHECK_EVERY)):
             running, waiting = await self._queue()
             if job not in running + waiting:
                 return True
-            await self._ask("POST", "/interrupt", json={"prompt_id": job})
+            await self._ask("POST", "/api/interrupt", json={"prompt_id": job})
             await asyncio.sleep(CHECK_EVERY)
         return False
 
@@ -492,12 +561,12 @@ class ComfyUI(ImageApp):
 
     async def _free(self) -> bool:
         response = await self._ask(
-            "POST", "/free", json={"unload_models": True, "free_memory": True}
+            "POST", "/api/free", json={"unload_models": True, "free_memory": True}
         )
         return response.status_code == 200
 
     async def _memory(self) -> Tuple[Optional[int], Optional[int]]:
-        devices = (await self._get("/system_stats")).get("devices") or [{}]
+        devices = (await self._get("/api/system_stats")).get("devices") or [{}]
         if devices[0].get("type") == "cpu":
             return None, None
         return devices[0].get("torch_vram_total"), devices[0].get("vram_free")
@@ -517,21 +586,41 @@ def _why_refused(response: httpx.Response) -> str:
     return f"ComfyUI can't run this workflow. {reason[:500]}"
 
 
-def _why_failed(entry: Dict[str, Any]) -> str:
+def _why_failed(entry: Dict[str, Any], needs: List[Piece]) -> str:
     for kind, details in entry.get("status", {}).get("messages", []):
         if kind == "execution_interrupted":
             return "This picture was cancelled in ComfyUI."
         if kind == "execution_error":
-            return _explain(ComfyUI.name, str(details.get("exception_message", "")))
+            return _explain(
+                ComfyUI.name, str(details.get("exception_message", "")), needs,
+                str(details.get("node_type", "")),
+            )
     return "ComfyUI finished without a picture."
 
 
-def _explain(name: str, message: str) -> str:
+# What the apps say when a file is missing or belongs to another model.
+_FILE_PROBLEMS = [
+    (r"clip input is invalid", "text encoder", "This model comes without a text encoder."),
+    (r"vae is invalid|not have vae state dict", "VAE", "This model comes without a VAE."),
+    (r"not have [\w. ]+ state dict", "text encoder", "This model comes without a text encoder."),
+    (r"shapes cannot be multiplied", "text encoder", "The text encoder doesn't fit this model."),
+    (r"expected input\[.*channels.*VAE", "VAE", "The VAE doesn't fit this model."),
+]
+
+
+def _explain(name: str, message: str, needs: List[Piece], where: str = "") -> str:
     if "out of memory" in message.lower() or "allocat" in message.lower():
         return (
             f"{name} ran out of memory. Try a smaller picture, or a smaller version of the "
             "image model."
         )
+    for pattern, what, problem in _FILE_PROBLEMS:
+        if re.search(pattern, f"{message}\n{where}", re.IGNORECASE | re.DOTALL):
+            files = " and ".join(piece.file for piece in needs if piece.what == what)
+            advised = f" It needs {files}." if files else (
+                " The page you got it from says which one it needs."
+            )
+            return f"{name} couldn't make this picture. {problem}{advised}"
     return f"{name} couldn't make this picture. {message.strip()[:500]}"
 
 
@@ -557,6 +646,13 @@ class WebUI(ImageApp):
             return settings.model_copy(update={"model": chosen})
         return settings
 
+    async def ways(self) -> Tuple[List[str], List[str]]:
+        samplers = [str(one["name"]) for one in await self._get("/sdapi/v1/samplers")]
+        with suppress(ImageAppError):  # Old versions have none to choose
+            told = await self._get("/sdapi/v1/schedulers")
+            return samplers, [str(one.get("label") or one["name"]) for one in told]
+        return samplers, []
+
     async def _about(self, model: str, folder: str = "checkpoints") -> Dict[str, Any]:
         # Lists models by their file's name, and only once its own page has shown them.
         name = re.sub(r" \[[0-9a-f]+\]$", "", model).replace("\\", "/").rpartition("/")[2]
@@ -573,14 +669,18 @@ class WebUI(ImageApp):
         # Some keep an unloaded model in system memory and fail unless told to put it back.
         # Others do that by themselves and don't know this address.
         await self._ask("POST", "/sdapi/v1/reload-checkpoint", timeout=600)
-        recipe = recipe_for(await self.with_model(settings))
+        reads = await self.reads(settings, None)
+        own = settings.numbers.get(reads.model, Numbers())
+        _, recipe = await self.recipes(reads.model, reads.kind, own)
         body: Dict[str, Any] = {
             "prompt": prompt, "negative_prompt": avoid,
             "width": recipe.width, "height": recipe.height,
             "steps": recipe.steps, "cfg_scale": recipe.guidance, "seed": -1,
-            "sampler_name": "Euler", "batch_size": 1, "n_iter": 1,
+            "sampler_name": recipe.sampler or "Euler", "batch_size": 1, "n_iter": 1,
             "force_task_id": self._id,
         }
+        if recipe.scheduler:
+            body["scheduler"] = recipe.scheduler
         if settings.model:
             body["override_settings"] = {"sd_model_checkpoint": settings.model}
             # Otherwise it loads the other model again after every picture.
@@ -603,7 +703,8 @@ class WebUI(ImageApp):
         images = answer.get("images") if isinstance(answer, dict) else None
         if response.status_code != 200 or not images:
             reason = answer.get("errors") or answer.get("detail") or answer.get("error") or ""
-            raise ImageAppError(_explain(self.name, str(reason)))
+            needs = advice(reads.model, reads.kind).needs
+            raise ImageAppError(_explain(self.name, str(reason), needs))
         try:
             data = base64.b64decode(images[0].rpartition(",")[2], validate=True)
         except ValueError:
@@ -663,7 +764,7 @@ async def connect(url: str) -> ImageApp:
     comfy = ComfyUI(url)
     try:
         try:
-            stats = (await comfy._ask("GET", "/system_stats")).json()
+            stats = (await comfy._ask("GET", "/api/system_stats")).json()
             if "comfyui_version" in (stats.get("system") or {}):
                 return comfy
         except (ValueError, AttributeError):

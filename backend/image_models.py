@@ -55,7 +55,7 @@ class File:
 
 @dataclass(frozen=True)
 class ImageModel:
-    """A set of files that makes pictures, and the numbers its maker recommends."""
+    """A set of files that makes pictures. `image_recipes.py` has the numbers for it."""
 
     id: str
     name: str
@@ -63,9 +63,7 @@ class ImageModel:
     license: str
     page: str  # Where the maker describes it
     kind: Kind
-    side: int
-    steps: int
-    guidance: float
+    side: int  # What it makes unless the person chose another size
     files: Tuple[File, ...]
     parts: Dict[str, int] = field(default_factory=dict)  # For one file: what is in it
 
@@ -102,7 +100,7 @@ CATALOG: Tuple[ImageModel, ...] = (
         id="flux2-klein-4b-q4", name="FLUX.2 klein 4B",
         about="Fast, and follows a description closely. The best start for most PCs.",
         license="Apache 2.0", page=_KLEIN_PAGE,
-        kind="sentences", side=1024, steps=4, guidance=1,
+        kind="sentences", side=1024,
         files=(
             File("draws", *_KLEIN, "flux-2-klein-4b-Q4_0.gguf", 2460378560,
                  "d1023499ef3f2f82ff7c50e6778495195c1b6cc34835741778868428111f9ff4"),
@@ -113,7 +111,7 @@ CATALOG: Tuple[ImageModel, ...] = (
         id="flux2-klein-4b-q8", name="FLUX.2 klein 4B, finer",
         about="The same model, stored more exactly. Small details come out a little better.",
         license="Apache 2.0", page=_KLEIN_PAGE,
-        kind="sentences", side=1024, steps=4, guidance=1,
+        kind="sentences", side=1024,
         files=(
             File("draws", *_KLEIN, "flux-2-klein-4b-Q8_0.gguf", 4300629440,
                  "0bba6951258ec8f92d51114a8fa13e66828297bfff58a738f52729b3ef66fa28"),
@@ -124,7 +122,7 @@ CATALOG: Tuple[ImageModel, ...] = (
         id="z-image-turbo-q4", name="Z-Image Turbo",
         about="Strong at realistic photos and at writing words in a picture. Slower than klein.",
         license="Apache 2.0", page="https://huggingface.co/Tongyi-MAI/Z-Image-Turbo",
-        kind="sentences", side=1024, steps=8, guidance=1,
+        kind="sentences", side=1024,
         files=(
             File("draws", "leejet/Z-Image-Turbo-GGUF", "c61c0e422dc8b541b7548cf33a4ef8302b0f8085",
                  "z_image_turbo-Q4_K.gguf", 3864250304,
@@ -140,7 +138,7 @@ CATALOG: Tuple[ImageModel, ...] = (
         about="Older, with a list of what to avoid. Takes many more steps.",
         license="CreativeML Open RAIL++-M",
         page="https://huggingface.co/stabilityai/stable-diffusion-xl-base-1.0",
-        kind="sdxl", side=1024, steps=25, guidance=6,
+        kind="sdxl", side=1024,
         files=(
             File("whole", "stabilityai/stable-diffusion-xl-base-1.0",
                  "462165984030d82259a11f4367a4eed129e94a7b", "sd_xl_base_1.0.safetensors",
@@ -153,7 +151,7 @@ CATALOG: Tuple[ImageModel, ...] = (
         about="Small and old. For PCs with little memory, with simpler and smaller pictures.",
         license="CreativeML Open RAIL-M",
         page="https://huggingface.co/stable-diffusion-v1-5/stable-diffusion-v1-5",
-        kind="phrases", side=512, steps=25, guidance=7,
+        kind="phrases", side=512,
         files=(
             File("whole", "Comfy-Org/stable-diffusion-1.5",
                  "9cfd069101959ca3828bf9c04a4419870832b74f",

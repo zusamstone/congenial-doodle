@@ -11,7 +11,7 @@ import re
 import shutil
 import tempfile
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, AsyncGenerator, Dict, List, Optional, Union
+from typing import TYPE_CHECKING, Any, AsyncGenerator, Dict, List, Optional, Tuple, Union
 
 import psutil
 from loguru import logger
@@ -21,15 +21,25 @@ import image_models
 from engine import image_runtime
 from engine.runtime import EngineError
 from hub import fit
-from image_apps import ImageApp, ImageAppError, ImageSettings, NothingChosen, Recipe
+from image_apps import ImageApp, ImageAppError, ImageSettings, NothingChosen
 from image_models import ImageModel, OwnModel
-from image_prompts import Reads
+from image_prompts import Kind, Reads
+from image_recipes import Numbers, Recipe
 from utils.hardware_detection import free_graphics_memory
 from utils.portable_paths import get_image_engine_dir, get_logs_dir
 
 if TYPE_CHECKING:
     from services import AppSettings, Services
 
+# What this version of the engine has, without those that are only for one special model.
+SAMPLERS = [
+    "euler", "euler_a", "heun", "dpm2", "dpm++2s_a", "dpm++2m", "dpm++2mv2", "dpm++2m_sde",
+    "ipndm", "ipndm_v", "lcm", "ddim_trailing", "res_multistep", "res_2s", "er_sde", "lms",
+]
+SCHEDULERS = [
+    "normal", "karras", "exponential", "ays", "gits", "sgm_uniform", "simple", "smoothstep",
+    "kl_optimal", "beta",
+]
 # What it prints after every step. Loading files looks the same but with # in the bar.
 _STEP = re.compile(r"\|[=> ]*\| (\d+)/(\d+) - ")
 # This asks the engine to open a file, which words from a chat must not do.
@@ -118,17 +128,21 @@ class BuiltIn(ImageApp):
             return Reads(model=model.name, kind=chosen or model.kind, sure=True)
         return await super().reads(settings, None)
 
-    async def recipe(self, settings: ImageSettings) -> Recipe:
-        model = await self._model(settings)
-        if not isinstance(model, ImageModel):
-            return await super().recipe(settings)
-        side = model.side
-        if model.kind == "sentences" and not fit.gpu_budget(await self._services.image_hardware()):
-            side = min(side, PROCESSOR_SIDE)
-        return Recipe(
-            width=settings.width or side, height=settings.height or side,
-            steps=settings.steps or model.steps,
-            guidance=model.guidance if settings.guidance is None else settings.guidance,
+    async def ways(self) -> Tuple[List[str], List[str]]:
+        return SAMPLERS, SCHEDULERS
+
+    async def recipes(self, model: str, kind: Kind, own: Numbers) -> Tuple[Recipe, Recipe]:
+        advised, used = await super().recipes(model, kind, own)
+        if kind != "sentences":
+            return advised, used
+        # The engine knows how each of the newer models divides the work, by its files.
+        changes: Dict[str, Any] = {"scheduler": ""}
+        if not fit.gpu_budget(await self._services.image_hardware()):
+            changes |= {name: min(getattr(advised, name), PROCESSOR_SIDE)
+                        for name in ("width", "height")}
+        chosen = own.model_dump(exclude_none=True)
+        return advised.model_copy(update=changes), used.model_copy(
+            update={name: value for name, value in changes.items() if name not in chosen}
         )
 
     async def estimate(self, settings: ImageSettings) -> Optional[fit.Estimate]:
@@ -156,7 +170,9 @@ class BuiltIn(ImageApp):
         workflow: Optional[Dict[str, Any]],
     ) -> AsyncGenerator[Dict[str, Any], None]:
         model = await self._model(settings)
-        recipe = await self.recipe(settings)
+        reads = await self.reads(settings, None)
+        own = settings.numbers.get(reads.model, Numbers())
+        _, recipe = await self.recipes(reads.model, reads.kind, own)
         engine = await asyncio.to_thread(image_runtime.installed)
         if engine is None:
             raise ImageAppError("The image engine isn't set up. Try again.")
@@ -174,6 +190,10 @@ class BuiltIn(ImageApp):
             # It would put the folders of this PC into a picture that people pass on.
             "--disable-image-metadata",
         ]
+        if recipe.sampler:
+            command += ["--sampling-method", recipe.sampler]
+        if recipe.scheduler:
+            command += ["--scheduler", recipe.scheduler]
         if fit.paints_in_tiles(recipe.width, recipe.height, await self._free_memory()):
             command += ["--vae-tiling", "--vae-tile-size", f"{fit.TILE_SIDE}x{fit.TILE_SIDE}"]
         if avoid and recipe.guidance > 1:  # Without guidance it has no effect
