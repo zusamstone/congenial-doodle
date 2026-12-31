@@ -96,8 +96,9 @@ export function SettingsPage() {
   const busy = engine?.status === 'installing' || engine?.status === 'loading';
   return (
     <div className="h-full overflow-y-auto">
-      <div className="mx-auto max-w-2xl space-y-7 px-5 pt-3 pb-16">
-        <div className="flex items-baseline justify-between">
+      <div className="mx-auto max-w-2xl space-y-7 px-5 pt-1 pb-16">
+        {/* Stays in view, because it says whether a change further down was saved. */}
+        <div className="sticky top-0 z-10 flex items-baseline justify-between gap-6 bg-bg py-2">
           <h1 className="text-xl font-semibold">Settings</h1>
           <span role="status" className={status?.bad ? 'text-sm text-bad' : 'text-sm text-muted'}>
             {status?.text}
