@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import App from './App';
@@ -107,14 +107,15 @@ it('recommends sizes, hides models that are too big, and sorts', async () => {
 it('says which abilities of a model work in chats here', async () => {
   RESPONSES['/api/hub/models/acme/split'] = {
     ...HUB_MODEL, id: 'acme/split', name: 'split', fit: 'gpu', gpu_share: 1, license: null,
-    url: 'https://huggingface.co/acme/split', variants: [], abilities: ['pictures', 'tools'],
+    url: 'https://huggingface.co/acme/split', variants: [], abilities: ['pictures', 'tools', 'sound'],
   };
   window.history.pushState({}, '', '/discover?model=acme%2Fsplit');
   render(<App />);
   const list = (await screen.findByRole('heading', { name: 'What it can do' })).parentElement!;
-  const [pictures, tools] = within(list).getAllByRole('listitem');
+  const [pictures, tools, sound] = within(list).getAllByRole('listitem');
   expect(pictures.textContent).not.toContain('Not in chats here yet');
-  expect(tools.textContent).toContain('Not in chats here yet');
+  expect(tools.textContent).not.toContain('Not in chats here yet');
+  expect(sound.textContent).toContain('Not in chats here yet');
 });
 
 it('asks before loading a model that does not fit', async () => {
@@ -135,7 +136,7 @@ it('previews memory, warns, and saves settings for one model', async () => {
   RESPONSES['/api/models/'] = [model];
   const estimate = { fit: 'gpu', gpu_memory: 6 * GIB, ram_memory: 0, gpu_share: 1 };
   const chosen = {
-    context: null, gpu_layers: null, small_cache: null, pictures: null, temperature: null,
+    context: null, gpu_layers: null, small_cache: null, pictures: null, expert_cache: null, temperature: null,
   thinking: null,
     max_tokens: null, top_p: null, top_k: null, min_p: null, repeat_penalty: null, seed: null,
     stop: null,
@@ -320,12 +321,44 @@ it('uses saved instructions with their style', async () => {
   render(<App />);
   await userEvent.click(await screen.findByRole('button', { name: 'Instructions for this chat' }));
   await userEvent.selectOptions(await screen.findByRole('combobox', { name: 'Saved instructions' }), 'Editor');
-  expect(screen.getByRole('combobox', { name: 'Creativity' })).toHaveProperty('value', '0.2');
+  expect(screen.getByRole('slider', { name: 'Creativity' })).toHaveProperty('value', '0.2');
   await userEvent.click(screen.getByRole('button', { name: 'Save' }));
   await waitFor(() =>
     expect(bodies).toContainEqual({ temperature: 0.2, thinking: 'off', max_tokens: null }),
   );
   RESPONSES['/api/chat/'] = [];
+});
+
+it('keeps the creativity of a chat for its own model, also when another one is loaded', async () => {
+  const chat = { id: 8, title: 'Tutor', pinned: false, folder_id: null, model: 'a/b/gemma 3.gguf', system_prompt: null, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z' };
+  const before = RESPONSES['/api/system/engine'];
+  RESPONSES['/api/system/engine'] = { status: 'ready', model: LOCAL[0].id, installed: true };
+  RESPONSES['/api/models/'] = [...LOCAL, { ...LOCAL[0], id: 'a/b/gemma 3.gguf', name: 'gemma 3' }];
+  RESPONSES['/api/chat/'] = [chat];
+  RESPONSES['/api/chat/8/messages'] = [];
+  RESPONSES['/api/chat/8/summaries'] = [];
+  RESPONSES['/api/chat/8/style'] = { temperature: null, thinking: null, max_tokens: null };
+  RESPONSES['/api/models/settings'] = { defaults: { context: 8192, temperature: 1, top_p: 0.95 } };
+  window.history.pushState({}, '', '/chat/8');
+  render(<App />);
+  await screen.findByRole('button', { name: 'gemma 3' });
+  await userEvent.click(screen.getByRole('button', { name: 'Instructions for this chat' }));
+  expect(await screen.findByText(/remembered for this chat and for gemma 3/)).toBeTruthy();
+  // Until a number is chosen, the slider stands at what the model would use.
+  expect(await screen.findByText("1, the model's own")).toBeTruthy();
+  fireEvent.change(screen.getByRole('slider', { name: 'Creativity' }), { target: { value: '0.9' } });
+  expect(screen.getByText('0.9, for this chat')).toBeTruthy();
+  await userEvent.click(screen.getByRole('button', { name: "Use the model's own (1)" }));
+  expect(screen.getByText("1, the model's own")).toBeTruthy();
+  fireEvent.change(screen.getByRole('slider', { name: 'Creativity' }), { target: { value: '0.9' } });
+  await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+  await waitFor(() => expect(bodies).toContainEqual({ temperature: 0.9, thinking: null, max_tokens: null }));
+  const asked = requests.filter((url) => url.startsWith('/api/chat/8/style'));
+  expect(new Set(asked)).toEqual(new Set(['/api/chat/8/style?model=a%2Fb%2Fgemma+3.gguf']));
+  delete RESPONSES['/api/models/settings'];
+  RESPONSES['/api/chat/'] = [];
+  RESPONSES['/api/models/'] = [];
+  RESPONSES['/api/system/engine'] = before;
 });
 
 it('writes a reply again with another model', async () => {
@@ -393,7 +426,7 @@ it('keeps an edited user message open when no model can load', async () => {
 it('skips the initial duplicate preview and resets Creativity individually', async () => {
   const model = { id: 'a/b/m.gguf', name: 'm', quant: null, size: 4e9, params: null, fit: 'gpu', gpu_share: 1 };
   const chosen = {
-    context: null, gpu_layers: null, small_cache: null, pictures: null, temperature: 0.2,
+    context: null, gpu_layers: null, small_cache: null, pictures: null, expert_cache: null, temperature: 0.2,
     thinking: null, max_tokens: null, top_p: null, top_k: null, min_p: null,
     repeat_penalty: null, seed: null, stop: null,
   };
@@ -414,6 +447,38 @@ it('skips the initial duplicate preview and resets Creativity individually', asy
   await userEvent.click(screen.getByRole('button', { name: 'Save' }));
   await waitFor(() => expect(screen.queryByText('Model settings')).toBeNull());
   expect(bodies.at(-1)).toMatchObject({ temperature: null });
+  RESPONSES['/api/models/'] = [];
+});
+
+it("shows what a model's maker recommends, and warns about a file with no chat format", async () => {
+  const model = { id: 'a/b/m.gguf', name: 'm', quant: null, size: 4e9, params: null, fit: 'gpu', gpu_share: 1 };
+  const chosen = {
+    context: null, gpu_layers: null, small_cache: null, pictures: null, temperature: null,
+    thinking: null, max_tokens: null, top_p: null, top_k: null, min_p: null,
+    repeat_penalty: null, seed: null, stop: null,
+  };
+  RESPONSES['/api/models/'] = [model];
+  RESPONSES['/api/models/settings'] = {
+    chosen, defaults: { context: 4096, temperature: 1, top_p: 0.95 },
+    recommended: { temperature: 1, top_k: 64 }, chat_format: false,
+    estimate: { fit: 'gpu', gpu_memory: 4 * GIB, ram_memory: 0, gpu_share: 1 },
+    warning: null, layers: 32, max_context: 4096,
+  };
+  window.history.pushState({}, '', '/library');
+  render(<App />);
+  await userEvent.click(await screen.findByRole('button', { name: 'Settings for m' }));
+  expect(await screen.findByText("1, varied (recommended by the model's maker)")).toBeTruthy();
+  expect(screen.getByRole('option', { name: 'The most it was trained for (4,096 tokens)' })).toBeTruthy();
+  expect(screen.getByText(/doesn't say how to format a chat/)).toBeTruthy();
+  // What the maker recommends is shown as it is, and can't be changed.
+  expect(screen.getByText('Creativity 1, Top K 64')).toBeTruthy();
+  await userEvent.click(screen.getByText('Advanced'));
+  expect(screen.getByLabelText('Top K').getAttribute('placeholder')).toBe("64, recommended by the model's maker");
+  expect(screen.getByLabelText('Min P').getAttribute('placeholder')).toBe('Decided by the engine');
+
+  fireEvent.change(screen.getByLabelText('Creativity'), { target: { value: '0.3' } });
+  expect(screen.getByRole('button', { name: 'Use the recommended setting (1)' })).toBeTruthy();
+  await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
   RESPONSES['/api/models/'] = [];
 });
 
@@ -544,6 +609,56 @@ it('starts the local server, and records and deletes requests only when asked', 
   await userEvent.click(screen.getByRole('button', { name: 'Delete' }));
   await waitFor(() => expect(requests.filter((url) => url === '/api/server/log').length).toBeGreaterThan(1));
   delete RESPONSES['PATCH /api/system/settings'];
+});
+
+const CHANGE = {
+  id: 3, path: 'accounts.txt', new: false, kept: false, added: 1, removed: 2, cut: false, loses_most: true,
+  lines: [
+    { kind: 'removed', text: 'rent 700' }, { kind: 'removed', text: 'savings 1200' },
+    { kind: 'added', text: 'archived' },
+  ],
+};
+
+it('shows what a model wants to change, and writes it only when asked to', async () => {
+  const chat = { id: 9, title: 'House', created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z' };
+  RESPONSES['/api/chat/'] = [chat];
+  RESPONSES['/api/chat/9/messages'] = [
+    { id: 1, role: 'user', content: 'Tidy up', extra: null, created_at: chat.created_at },
+    {
+      id: 2, role: 'assistant', content: 'I tidied up.', created_at: chat.created_at,
+      extra: { steps: [{ tool: 'read_file', path: 'accounts.txt', ok: true }, { tool: 'write_file', path: 'accounts.txt', ok: true }] },
+    },
+  ];
+  RESPONSES['/api/chat/9/summaries'] = [];
+  RESPONSES['/api/workspaces/9'] = { path: 'C:\\Users\\Alec\\House', waiting: [CHANGE], kept: [] };
+  RESPONSES['/api/workspaces/9/changes/3/keep'] = {
+    path: 'C:\\Users\\Alec\\House', waiting: [], kept: [{ ...CHANGE, kept: true }],
+  };
+  window.history.pushState({}, '', '/chat/9');
+  render(<App />);
+  const review = await screen.findByRole('region', { name: 'Changes to your files' });
+  expect(review.textContent).toContain('1 file would change');
+  expect(review.textContent).toContain('This removes most of what is in the file.');
+  expect(within(review).getByText('savings 1200')).toBeTruthy();
+  expect(await screen.findByText('Worked in your files, 2 steps')).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Workspace: House' })).toBeTruthy();
+  expect(requests.some((url) => url.includes('/changes/'))).toBe(false);
+
+  await userEvent.click(within(review).getByRole('button', { name: 'Keep accounts.txt' }));
+  expect(await screen.findByText('You kept 1 change')).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Undo accounts.txt' })).toBeTruthy();
+  RESPONSES['/api/chat/'] = [];
+});
+
+it('chooses a workspace for a new chat', async () => {
+  RESPONSES['/api/workspaces/choosing'] = { dialog: false };
+  RESPONSES['/api/workspaces/allowed'] = { path: 'D:\\Garden' };
+  window.history.pushState({}, '', '/');
+  render(<App />);
+  await userEvent.click(screen.getByRole('button', { name: 'Choose a workspace' }));
+  await userEvent.type(screen.getByRole('textbox', { name: 'Folder' }), 'D:/Garden');
+  await userEvent.click(screen.getByRole('button', { name: 'Use this folder' }));
+  expect(await screen.findByRole('button', { name: 'Workspace: Garden' })).toBeTruthy();
 });
 
 it('loads the model of a chat again when another app replaced it', async () => {

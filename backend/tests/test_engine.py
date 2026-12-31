@@ -31,3 +31,46 @@ def test_a_build_without_graphics_support_moves_no_layers() -> None:
 def test_explains_a_model_that_cannot_use_a_small_cache() -> None:
     log = "K cache type q8_0 with block size 32 does not divide n_embd_head_k=16"
     assert "Advanced" in _load_error(log)
+
+
+def test_hides_the_details_of_a_chat_format_that_refuses() -> None:
+    import pytest
+
+    from engine.runtime import EngineError
+    from engine.server import Engine
+
+    body = (
+        b'{"error": {"code": 400, "message": "Unable to generate parser for this template. '
+        b'Error: Jinja Exception: Conversation roles must alternate"}}'
+    )
+    with pytest.raises(EngineError, match="chat format can't take this conversation"):
+        Engine._raise_chat_error(body)
+    with pytest.raises(EngineError, match="Something else"):
+        Engine._raise_chat_error(b'{"error": {"message": "Something else"}}')
+
+
+async def test_believes_the_engine_about_what_a_model_can_do() -> None:
+    import httpx
+
+    from engine.server import Engine
+
+    told = {
+        "modalities": {"vision": False, "audio": True},
+        "default_generation_settings": {"n_ctx": 2048},
+    }
+    engine = Engine()
+    engine._client = httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _request: httpx.Response(200, json=told)),
+        base_url="http://engine",
+    )
+    engine.context = 8192
+    await engine._learn(True)
+    # The file beside the model turned out to be for sound, and the model for short chats.
+    assert engine.sees_pictures is False and engine.context == 2048
+
+    engine._client = httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _request: httpx.Response(404)),
+        base_url="http://engine",
+    )
+    await engine._learn(True)
+    assert engine.sees_pictures is True and engine.context == 2048

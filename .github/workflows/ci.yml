@@ -87,6 +87,14 @@ jobs:
       - run: pip install pillow
       - name: Use it
         run: python scripts/smoke_test.py
+      # Paths, links and line ends work differently on Windows. The temporary folder can't be
+      # used for this, because no model may work inside of AppData.
+      - name: Test workspaces on Windows
+        shell: pwsh
+        working-directory: backend
+        run: |
+          pip install pytest pytest-asyncio
+          python -m pytest tests/test_workspace.py tests/test_safe_paths.py --basetemp="$env:RUNNER_TEMP\ws"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
