@@ -34,7 +34,12 @@ export interface ModelSettingsInfo {
   /** Where the model's file is on the disk. */
   path?: string;
   chosen: ModelChoices;
+  /** What applies where nothing was chosen: the maker's advice, or else the usual settings. */
   defaults: { context: number; temperature: number; top_p: number };
+  /** The settings that the model's maker put in its file. */
+  recommended?: Partial<Record<'temperature' | 'top_p' | 'top_k' | 'min_p' | 'repeat_penalty', number>>;
+  /** False when the file doesn't say how to format a chat. Null when it can't be read. */
+  chat_format?: boolean | null;
   estimate: Estimate;
   warning: string | null;
   /** Null when there is no graphics card to put layers on. */
@@ -149,6 +154,8 @@ export interface EngineState {
   card?: (CardUse & { can_stop: boolean }) | null;
   /** The other apps and jobs that wait for their turn. */
   waiting?: CardUse[];
+  /** False when the loaded model's file doesn't say how to format a chat. */
+  chat_format?: boolean | null;
   /** Why the best engine for this PC can't use its graphics card. */
   problem?: string | null;
 }
