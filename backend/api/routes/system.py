@@ -39,8 +39,9 @@ async def hardware(
 
 @router.get("/engine")
 async def engine_state(services: Services = Depends(get_services)) -> Dict[str, Any]:
-    """What the engine is doing, and which model is loaded."""
-    return services.engine.state()
+    """What the engine is doing, which model is loaded, and who borrowed the graphics card."""
+    card = services.card
+    return {**services.engine.state(), "lent_to": card.lent_to, "card_problem": card.problem}
 
 
 @router.post("/engine/install")

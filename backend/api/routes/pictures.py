@@ -1,0 +1,209 @@
+"""Makes pictures in a chat, with an image app that the person runs."""
+import asyncio
+import base64
+from contextlib import aclosing
+from typing import Any, AsyncGenerator, Dict, List, Optional
+
+from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import StreamingResponse
+from loguru import logger
+from pydantic import BaseModel, Field
+from sqlalchemy import delete
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+import attachments
+import image_apps
+from api.routes.chat import (
+    DEFAULT_TITLE,
+    ClosingStream,
+    MessageResponse,
+    _event,
+    _forget_summaries,
+    _get_chat,
+    _get_messages,
+    _prune_unused_blobs,
+    _show_version,
+    _title_from,
+    _versions,
+)
+from database.db import async_session_maker, get_db, why_not_saved
+from database.models import Chat, Message, utcnow
+from engine.runtime import EngineError
+from hub import fit
+from image_apps import ImageAppError
+from services import NO_THINKING, Services, get_services, load_settings, load_workflow
+from utils.hardware_detection import free_graphics_memory
+
+router = APIRouter()
+
+EARLIER_MESSAGES = 6
+EARLIER_CHARACTERS = 600  # Of each message. What a picture shows is rarely further down.
+DESCRIBE = """\
+You write descriptions for an image generator. It knows nothing about the conversation and \
+only sees your description.
+Describe the picture that the person asks for last, in one paragraph of at most 80 words: what \
+is in it, how it looks, the setting, the light and the style. Keep everything the person \
+asked for, and what still counts from earlier pictures. Put text that must be readable in the \
+picture in quotation marks. Write in English. Write only the description."""
+
+
+class PictureRequest(BaseModel):
+    """
+    Ask for a picture. Without `content` the last one is made again as another version.
+    `replace_from` first removes that message and every later one.
+    """
+
+    content: Optional[str] = Field(None, min_length=1, max_length=20_000)
+    replace_from: Optional[int] = None
+
+
+async def describe(services: Services, messages: List[Message]) -> Optional[str]:
+    """
+    Let the chat model write what the image model gets, since that one can't look back:
+    "now at night" only means something in the chat. None if there is no use in it.
+    """
+    lines = [
+        f"{'Person' if message.role == 'user' else 'Answer'}: "
+        f"{message.content[:EARLIER_CHARACTERS]}"
+        for message in messages[-EARLIER_MESSAGES - 1 : -1] if message.content
+    ]
+    earlier = "\n".join(lines)
+    request = (f"Conversation so far:\n{earlier}\n\n" if earlier else "") + (
+        f"The person now asks for this picture:\n{messages[-1].content}"
+    )
+    text, cut = "", False
+    pieces = services.engine.chat(
+        [{"role": "system", "content": DESCRIBE}, {"role": "user", "content": request}],
+        {"temperature": 0.5, "max_tokens": 300, **NO_THINKING},
+    )
+    async with aclosing(pieces):
+        async for piece in pieces:
+            text += piece.get("text", "")
+            cut = cut or piece.get("stats", {}).get("cut", False)
+    text = " ".join(text.split()).strip('"')
+    return None if cut or not text else text
+
+
+async def _both_fit(services: Services) -> bool:
+    memory = services.engine.state().get("memory") or {}
+    if services.engine.state()["status"] != "ready" or not memory:
+        return False
+    return fit.room_for_pictures(
+        memory.get("gpu", 0), await asyncio.to_thread(free_graphics_memory)
+    )
+
+
+@router.post("/{chat_id}/picture")
+async def make_picture(
+    chat_id: int,
+    request: PictureRequest,
+    services: Services = Depends(get_services),
+    db: AsyncSession = Depends(get_db),
+) -> StreamingResponse:
+    """
+    Make a picture. Streams `user`, then `picture` with the stage and how far it is, and
+    finally `done` or `error`. Closing the connection stops the image app.
+    """
+    chat = await _get_chat(db, chat_id)
+    settings = (await load_settings(db)).images
+    workflow = await load_workflow(db)
+    if not settings.url:
+        raise HTTPException(409, "Connect an image app in Settings first.")
+    try:
+        app = await image_apps.connect(settings.url)
+    except ImageAppError as error:
+        raise HTTPException(502, str(error)) from error
+    try:
+        if request.replace_from is not None:
+            await db.execute(delete(Message).where(
+                Message.chat_id == chat_id, Message.id >= request.replace_from
+            ))
+            await _forget_summaries(db, chat_id, request.replace_from)
+        user_message: Optional[Message] = None
+        existing = await _get_messages(db, chat_id)
+        replaced: Optional[int] = None
+        if request.content is not None:
+            user_message = Message(chat_id=chat_id, role="user", content=request.content)
+            db.add(user_message)
+            existing.append(user_message)
+            if chat.title == DEFAULT_TITLE:
+                chat.title = _title_from(request.content)
+        else:
+            while existing and existing[-1].role == "assistant":
+                replaced = existing.pop().id
+            if not existing:
+                raise HTTPException(400, "There is no message to make a picture of.")
+        chat.updated_at = utcnow()
+        await db.commit()
+        if request.replace_from is not None:
+            await _prune_unused_blobs(db)
+    except BaseException:
+        await app.close()
+        raise
+    title = chat.title
+    sent = MessageResponse.model_validate(user_message) if user_message else None
+
+    async def save(picture: bytes, description: str) -> Optional[MessageResponse]:
+        kind = "png" if picture.startswith(b"\x89PNG") else "jpeg"
+        url = f"data:image/{kind};base64,{base64.b64encode(picture).decode()}"
+        name = f"picture.{'png' if kind == 'png' else 'jpg'}"
+        files = await asyncio.to_thread(
+            attachments.store_files, [{"name": name, "picture": url}]
+        )
+        async with async_session_maker() as session:
+            if await session.get(Chat, chat_id) is None:
+                return None  # The chat was deleted in the meantime
+            new: Dict[str, Any] = {
+                "content": description, "thinking_content": None, "tokens": None,
+                "extra": {"files": files, "made_with": app.name},
+            }
+            message = await session.get(Message, replaced) if replaced else None
+            versions = _versions(message) if message else []
+            message = message or Message(chat_id=chat_id, role="assistant", content="")
+            _show_version(message, [*versions, new], len(versions))
+            message.created_at = utcnow()
+            session.add(message)
+            await session.commit()
+            return MessageResponse.model_validate(message)
+
+    async def stream() -> AsyncGenerator[str, None]:
+        yield _event("user", title=title, message=sent.model_dump(mode="json") if sent else None)
+        lent = False
+        try:
+            description = existing[-1].content
+            if settings.describe:
+                await services.card.returned()
+                if services.engine.state()["status"] == "ready":
+                    yield _event("picture", stage="describing", progress=None)
+                    try:
+                        async with services.card.chatting():
+                            description = await describe(services, existing) or description
+                    except EngineError as error:
+                        # The person's own words do as well.
+                        logger.warning("Couldn't describe a picture: {}", error)
+            leaves = settings.make_room and not await _both_fit(services)
+            yield _event("picture", stage="making_room", progress=None)
+            lent = True
+            async with services.card.lend(app.name, lambda: app.release(leaves), leaves):
+                picture: Optional[bytes] = None
+                async with aclosing(app.make(description, settings, workflow)) as steps:
+                    async for step in steps:
+                        if "picture" in step:
+                            picture = step["picture"]
+                        else:
+                            yield _event("picture", stage="making", progress=step["progress"])
+                if picture is None:
+                    raise ImageAppError(f"{app.name} finished without a picture.")
+            saved = await save(picture, description)
+            yield _event("done", message=saved.model_dump(mode="json") if saved else None)
+        except (ImageAppError, EngineError) as error:
+            yield _event("error", error=str(error))
+        except OperationalError as error:
+            logger.exception("Couldn't save a picture")
+            yield _event("error", error=why_not_saved(error))
+        finally:
+            if not lent:
+                await app.close()
+
+    return ClosingStream(stream(), media_type="application/x-ndjson")

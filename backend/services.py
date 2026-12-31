@@ -15,13 +15,16 @@ import lm_studio
 from database.db import async_session_maker
 from database.models import Setting
 from engine.server import Engine
+from graphics_card import GraphicsCard
 from hub import client
 from hub.downloads import DownloadManager
 from hub.fit import DEFAULT_CONTEXT
+from image_apps import ImageSettings
 from utils.hardware_detection import HardwareInfo, get_hardware_info
 from utils.portable_paths import get_data_dir, get_models_dir
 
 _SETTINGS_KEY = "app"
+_WORKFLOW_KEY = "image-workflow"
 _MODEL_PREFIX = "model:"
 _CHAT_PREFIX = "chat:"
 
@@ -56,6 +59,7 @@ class AppSettings(BaseModel):
     unload_after: Optional[int] = Field(30, ge=1, le=1440)  # Minutes, or never
     other_apps: bool = False  # Whether other programs on this PC may use the loaded model
     lm_studio: bool = True  # Whether to use the models that LM Studio has on this PC
+    images: ImageSettings = Field(default_factory=ImageSettings)  # The image app to use
     hf_token: str = Field("", max_length=500)  # Optional token for gated Hugging Face models
 
     @field_validator("hf_token")
@@ -279,6 +283,19 @@ async def save_model_settings(db: AsyncSession, model_id: str, chosen: ModelSett
     await db.commit()
 
 
+async def load_workflow(db: AsyncSession) -> Optional[Dict[str, Any]]:
+    """The ComfyUI workflow that the person took over, if any."""
+    row = await db.get(Setting, _WORKFLOW_KEY)
+    return row.value if row else None
+
+
+async def save_workflow(db: AsyncSession, workflow: Optional[Dict[str, Any]]) -> None:
+    await db.execute(delete(Setting).where(Setting.key == _WORKFLOW_KEY))
+    if workflow is not None:
+        db.add(Setting(key=_WORKFLOW_KEY, value=workflow))
+    await db.commit()
+
+
 async def load_settings(db: AsyncSession) -> AppSettings:
     row = await db.get(Setting, _SETTINGS_KEY)
     loaded = AppSettings.model_validate(row.value) if row else AppSettings()
@@ -305,15 +322,24 @@ class Services:
 
     def __init__(self) -> None:
         self.engine = Engine()
+        self.card = GraphicsCard(lambda: self.engine, self._load_again)
         self.downloads = DownloadManager(get_data_dir() / "downloads.json")
         self._hardware: Optional["asyncio.Task[HardwareInfo]"] = None
+
+    async def _load_again(self, model: str, context: Optional[int]) -> None:
+        from api.routes.models import load_now  # It needs this module itself
+
+        async with async_session_maker() as db:
+            # It ran before, so there is no need to ask whether it fits.
+            await load_now(self, db, model, context, force=True)
 
     async def hardware(self, refresh: bool = False) -> HardwareInfo:
         """
         The PC's hardware, including how much graphics memory other apps use. That is
-        only measured while no model is loaded, so that a model never counts itself.
+        only measured while no model is loaded, so that a model never counts itself. An
+        image model that borrows the card doesn't count either.
         """
-        idle = self.engine.status in ("idle", "error")
+        idle = self.engine.status in ("idle", "error") and self.card.lent_to is None
         if self._hardware is None or (refresh and idle and self._hardware.done()):
             self._hardware = asyncio.create_task(asyncio.to_thread(get_hardware_info))
         return await asyncio.shield(self._hardware)
@@ -338,6 +364,7 @@ class Services:
 
     async def shutdown(self) -> None:
         await self.downloads.shutdown()
+        await self.card.shutdown()
         await self.engine.unload()
 
 

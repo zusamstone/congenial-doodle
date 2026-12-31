@@ -174,7 +174,19 @@ async def load(
     services: Services, db: AsyncSession, model_id: str,
     context: Optional[int] = None, force: bool = False,
 ) -> None:
-    """Load a model with its own settings, unless it is a bad idea and not forced."""
+    """
+    Load a model with its own settings, unless it is a bad idea and not forced. While
+    another job uses the graphics card, this waits for the end of that.
+    """
+    await services.card.wait_to_load(model_id)
+    await load_now(services, db, model_id, context, force)
+
+
+async def load_now(
+    services: Services, db: AsyncSession, model_id: str,
+    context: Optional[int] = None, force: bool = False,
+) -> None:
+    """The same without waiting, for the job that has the graphics card."""
     settings = await load_settings(db)
     root = settings.folder_of(model_id)
     path = _find(settings, model_id)
@@ -213,6 +225,7 @@ async def load_model(
 @router.post("/unload")
 async def unload_model(services: Services = Depends(get_services)) -> Dict[str, Any]:
     """Unload the model and free its memory."""
+    await services.card.wait_to_load(None)
     try:
         await services.engine.unload()
     except EngineError as error:

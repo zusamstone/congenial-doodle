@@ -77,6 +77,7 @@ async def chat_completions(
         named = json.loads(body).get("model")
     except (ValueError, AttributeError):
         return _refuse(400, "The request isn't valid JSON.")
+    await services.card.returned()
     engine = services.engine
     ready = engine.state()["status"] == "ready"
     wanted = _match(named, await _models(services, db)) or (

@@ -205,7 +205,9 @@ async def _prune_unused_blobs(db: AsyncSession) -> None:
     keep = {
         file["blob"]
         for extra in rows
-        for file in (extra or {}).get("files", [])
+        # Other versions of a made picture have files too.
+        for version in [extra or {}, *(old["extra"] for old in (extra or {}).get("others", []))]
+        for file in version.get("files", [])
         if isinstance(file.get("blob"), str)
     }
     await asyncio.to_thread(attachments.prune_blobs, keep)
@@ -248,7 +250,11 @@ def _build_turns(
                 shown.append({"name": file["name"]})
         turns.append(Turn(
             message.id, message.role, attachments.with_files(message.content, shown),
-            tuple(file["picture"] for file in shown if isinstance(file.get("picture"), str)),
+            # Chat formats only have a place for pictures in what the person says.
+            tuple(
+                file["picture"] for file in shown
+                if message.role == "user" and isinstance(file.get("picture"), str)
+            ),
         ))
     return turns
 
@@ -569,6 +575,15 @@ class ClosingStream(StreamingResponse):
                 await self.body_iterator.aclose()  # type: ignore[attr-defined]
 
 
+async def _keeping_model(
+    services: Services, events: AsyncGenerator[str, None]
+) -> AsyncGenerator[str, None]:
+    """Pass these on, while no other job may take the model off the graphics card."""
+    async with services.card.chatting(), aclosing(events):
+        async for event in events:
+            yield event
+
+
 def _title_from(content: str) -> str:
     line = " ".join(content.split())
     return line if len(line) <= 60 else line[:57].rstrip() + "..."
@@ -679,6 +694,7 @@ async def compact(
     `shortening` with the progress, then `shortened` or `error`.
     """
     await _get_chat(db, chat_id)
+    await services.card.returned()
     if services.engine.state()["status"] != "ready":
         raise HTTPException(409, "Load a model first.")
     settings = await load_settings(db)
@@ -698,7 +714,7 @@ async def compact(
         except EngineError as error:
             yield _event("error", error=str(error))
 
-    return ClosingStream(stream(), media_type="application/x-ndjson")
+    return ClosingStream(_keeping_model(services, stream()), media_type="application/x-ndjson")
 
 
 def _shortening_event(piece: Dict[str, Any]) -> str:
@@ -720,6 +736,7 @@ async def reply(
     Closing the connection stops the reply and keeps what was written so far.
     """
     chat = await _get_chat(db, chat_id)
+    await services.card.returned()
     if services.engine.state()["status"] != "ready":
         raise HTTPException(409, "Load a model first.")
     settings = await load_settings(db)
@@ -869,4 +886,4 @@ async def reply(
                     except Exception:
                         logger.exception("Couldn't save a stopped reply")
 
-    return ClosingStream(stream(), media_type="application/x-ndjson")
+    return ClosingStream(_keeping_model(services, stream()), media_type="application/x-ndjson")
