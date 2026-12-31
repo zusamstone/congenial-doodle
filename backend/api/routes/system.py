@@ -11,7 +11,7 @@ import compaction
 import report
 from database.db import get_db
 from engine.runtime import EngineError, Wanted
-from hub import fit
+from hub import client, fit
 from services import AppSettings, Services, get_services, load_settings, save_settings
 from utils.config import settings as config_settings
 
@@ -40,7 +40,13 @@ async def hardware(
 @router.get("/engine")
 async def engine_state(services: Services = Depends(get_services)) -> Dict[str, Any]:
     """What the engine is doing, and which model is loaded."""
-    return services.engine.state()
+    return {**services.engine.state(), **services.card.state()}
+
+
+@router.post("/card/stop", status_code=204)
+async def stop_other_use(services: Services = Depends(get_services)) -> None:
+    """Stop another app or a job that is using the graphics card, so that a chat can go on."""
+    services.card.stop()
 
 
 @router.post("/engine/install")
@@ -49,9 +55,10 @@ async def install_engine(
 ) -> Dict[str, Any]:
     """Install llama.cpp, update it to the newest version, or change which build is used."""
     try:
-        await services.engine.install(
-            await services.hardware(), request.wanted if request else None
-        )
+        async with services.card.turn_for_change("Setting up the engine"):
+            await services.engine.install(
+                await services.hardware(), request.wanted if request else None
+            )
     except EngineError as error:
         raise HTTPException(502, str(error)) from error
     return services.engine.state()
@@ -126,7 +133,11 @@ async def update_settings(
         before = await load_settings(db)
         after = AppSettings.model_validate({**before.model_dump(), **changes})
         await asyncio.to_thread(_check_folders, before, after, changes)
+        if after.hf_token and after.hf_token != before.hf_token:
+            await client.check_token(after.hf_token)
         settings = await save_settings(db, changes)
+    except client.HubError as error:
+        raise HTTPException(422, str(error)) from error
     except ValidationError as error:
         message = error.errors()[0]["msg"].removeprefix("Value error, ")
         raise HTTPException(422, message) from error

@@ -130,6 +130,19 @@ async def test_engine_refuses_unload_while_replying(monkeypatch: pytest.MonkeyPa
             await eng._wait_until_idle(timeout=0.05)
 
 
+async def test_unloading_does_not_look_like_a_crash(monkeypatch: pytest.MonkeyPatch) -> None:
+    eng = Engine()
+    eng.status, eng.model = "ready", "acme/model.gguf"
+    seen: list[object] = []
+
+    async def stop_process() -> None:
+        seen.append(eng.state()["status"])
+
+    monkeypatch.setattr(eng, "_stop_process", stop_process)
+    await eng.unload()
+    assert seen == ["idle"] and eng.state()["error"] is None
+
+
 async def test_engine_forward_holds_slot_until_stream_closes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

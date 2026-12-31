@@ -341,7 +341,7 @@ it('writes a reply again with another model', async () => {
   window.history.pushState({}, '', '/chat/9');
   render(<App />);
   await userEvent.click(await screen.findByRole('button', { name: 'Try another model' }));
-  await userEvent.click(screen.getByRole('button', { name: /second-4B/ }));
+  await userEvent.click(screen.getByRole('button', { name: /second-4B.*GB/ }));
   await waitFor(() => expect(requests).toContain('/api/chat/9/reply'));
   expect(requests.indexOf('/api/models/load')).toBeLessThan(requests.indexOf('/api/chat/9/reply'));
 });
@@ -357,7 +357,7 @@ it('waits for the chosen model when a message is sent while it loads', async () 
   render(<App />);
   await waitFor(() => expect(requests).toContain('/api/models/'));
   await userEvent.keyboard('{Control>}m{/Control}');
-  await userEvent.click(await screen.findByRole('button', { name: /second-4B/ }));
+  await userEvent.click(await screen.findByRole('button', { name: /second-4B.*GB/ }));
   await userEvent.type(screen.getByRole('textbox', { name: 'Message' }), 'Hi{enter}');
   await waitFor(() => expect(requests).toContain('/api/chat/'));
   await new Promise((resolve) => setTimeout(resolve, 50));
@@ -500,4 +500,52 @@ it('shows where each model is on the disk', async () => {
   await userEvent.keyboard('{Control>}m{/Control}');
   expect(await screen.findByText(/in D:\\more/)).toBeTruthy();
   RESPONSES['/api/models/'] = [];
+});
+
+it('loads the model of a chat again when another app replaced it', async () => {
+  const chat = { id: 12, title: 'Mine', pinned: false, folder_id: null, model: LOCAL[1].id, system_prompt: null, created_at: '', updated_at: '2026-12-01T00:00:00Z' };
+  const engine = RESPONSES['/api/system/engine'];
+  RESPONSES['/api/system/engine'] = { status: 'ready', model: LOCAL[0].id, context: 4096, installed: true };
+  RESPONSES['/api/models/'] = LOCAL;
+  RESPONSES['/api/models/load'] = { status: 'ready', model: LOCAL[1].id };
+  RESPONSES['/api/chat/'] = [chat];
+  RESPONSES['/api/chat/12/messages'] = [];
+  RESPONSES['/api/chat/12/summaries'] = [];
+  RESPONSES['/api/chat/12/reply'] = { type: 'done', message: null };
+  window.history.pushState({}, '', '/chat/12');
+  render(<App />);
+  const picker = await screen.findByRole('button', { name: 'second-4B' });
+  await userEvent.click(picker);
+  expect(screen.getByText('second-4B loads when you send a message.')).toBeTruthy();
+  await userEvent.keyboard('{Escape}');
+  await userEvent.type(screen.getByRole('textbox', { name: 'Message' }), 'Hi{enter}');
+  await waitFor(() => expect(requests).toContain('/api/chat/12/reply'));
+  expect(bodies).toContainEqual({ model: LOCAL[1].id, force: false });
+
+  // Choosing a model in a chat keeps it for that chat.
+  await userEvent.click(screen.getByRole('button', { name: 'second-4B' }));
+  await userEvent.click(screen.getByRole('button', { name: /first-1B.*GB/ }));
+  await waitFor(() => expect(bodies).toContainEqual({ model: LOCAL[0].id }));
+  RESPONSES['/api/system/engine'] = engine;
+  RESPONSES['/api/models/'] = RESPONSES['/api/chat/'] = [];
+  localStorage.clear();
+});
+
+it('says what uses the graphics card and who waits, and can stop it', async () => {
+  const engine = RESPONSES['/api/system/engine'];
+  RESPONSES['/api/system/engine'] = {
+    status: 'idle', model: null, installed: true, waiting: [],
+    card: { kind: 'job', label: 'Making a picture', model: null, can_stop: true },
+  };
+  window.history.pushState({}, '', '/');
+  render(<App />);
+  expect(await screen.findByText('Making a picture.')).toBeTruthy();
+  await userEvent.click(screen.getByRole('button', { name: 'Stop it' }));
+  expect(requests).toContain('/api/system/card/stop');
+  RESPONSES['/api/system/engine'] = {
+    status: 'ready', model: 'a/mine.gguf', installed: true, card: null,
+    waiting: [{ kind: 'app', label: 'Another app', model: 'a/theirs.gguf' }],
+  };
+  expect(await screen.findByText(/Another app is waiting for theirs/)).toBeTruthy();
+  RESPONSES['/api/system/engine'] = engine;
 });

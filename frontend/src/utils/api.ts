@@ -109,6 +109,7 @@ export async function* streamReply(
     replace_from?: number;
     files?: Omit<AttachedFile, 'tokens'>[];
     continue_reply?: boolean;
+    model?: string;
   },
   signal: AbortSignal,
 ): AsyncGenerator<ReplyEvent> {
@@ -118,9 +119,10 @@ export async function* streamReply(
 
 export async function* streamShortening(
   chatId: number,
+  model: string,
   signal: AbortSignal,
 ): AsyncGenerator<ReplyEvent> {
-  const response = await send('POST', `/chat/${chatId}/compact`, {}, signal);
+  const response = await send('POST', `/chat/${chatId}/compact`, { model }, signal);
   if (response.body) yield* readEvents(response.body);
 }
 
