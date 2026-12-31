@@ -31,6 +31,18 @@ GPU_RESERVE = 1 * GIB
 COMPUTE_BUFFER = int(0.6 * GIB)
 # System memory for the engine itself when part of the model runs there.
 PROCESS_MEMORY = GIB // 2
+# Experts are stored with slightly fewer bits than the rest of a model. In Q4_K_M files of
+# five models their share of the bytes was 0.94 to 1.0 of their share of the parameters.
+EXPERT_BYTES = 0.94
+# The most of a file that counts as experts, so that the rest is never estimated at nothing.
+MOST_EXPERTS = 0.95
+# A lookup table takes at least this much for each row's number. The engine leaves a table
+# on the disk when it is bigger than 4 GiB, and reads the few rows that a word needs.
+TABLE_BYTES_PER_PARAM = 4.5 / 8
+TABLE_ON_DISK_FROM = 4 * GIB
+# The share of a file that is experts when only the model's name says that it has them.
+# The five measured models had 0.85 to 0.95.
+NAMED_EXPERTS = 0.85
 
 _QUANT = re.compile(
     r"(?<![A-Za-z0-9])((?:UD-)?(?:IQ|TQ|Q)\d(?:_[A-Z0-9]+)*|MXFP4|BF16|F16|F32)(?![A-Za-z0-9])",
@@ -39,6 +51,14 @@ _QUANT = re.compile(
 _SIZE_IN_NAME = re.compile(
     r"(?<![A-Za-z0-9.])(?:(\d+)x)?(\d+(?:\.\d+)?)([BM])(?![A-Za-z0-9])", re.IGNORECASE
 )
+# Names such as Qwen4-35B-A3B: 35 billion parameters, of which a word uses 3 billion.
+_ACTIVE_IN_NAME = re.compile(r"\d[BM]-A\d+(?:\.\d+)?B(?![A-Za-z0-9])", re.IGNORECASE)
+
+
+def named_with_experts(name: str) -> bool:
+    """Whether a model's name says that it is a mixture of experts. A search knows no more."""
+    return _ACTIVE_IN_NAME.search(name.rsplit("/", 1)[-1]) is not None
+
 
 
 def quant_of(filename: str) -> Optional[str]:
@@ -68,6 +88,23 @@ def params_from_name(name: str) -> Optional[int]:
     return int(count * int(match.group(1) or 1))
 
 
+def table_on_disk(file_size: int, shape: Optional[Shape]) -> int:
+    """The part of a file that stays on the disk: a lookup table, when it is a big one."""
+    if not shape or not shape.table_params:
+        return 0
+    table = min(int(shape.table_params * TABLE_BYTES_PER_PARAM), file_size // 2)
+    return table if table > TABLE_ON_DISK_FROM else 0
+
+
+def expert_memory(file_size: int, params: Optional[int], shape: Optional[Shape]) -> int:
+    """The part of a file's weights that is experts. 0 for a model without them."""
+    if not shape or not shape.expert_params:
+        return 0
+    weights = file_size - table_on_disk(file_size, shape)
+    share = shape.expert_params / (params or weights / Q4_BYTES_PER_PARAM)
+    return int(weights * min(MOST_EXPERTS, share * EXPERT_BYTES))
+
+
 def usable_context(context: int, shape: Optional[Shape]) -> int:
     """
     The context a model gets when this one is asked for. llama.cpp never lets a chat grow
@@ -87,6 +124,7 @@ def model_memory(
     The memory for a model's weights and its conversation cache. The cache is exact
     when the model's shape is known, and a guess before that.
     """
+    file_size -= table_on_disk(file_size, shape)
     if shape:
         cache = shape.cache_size(usable_context(context, shape))
     else:
@@ -123,6 +161,9 @@ class Estimate:
     ram_memory: int = 0
     gpu_share: float = 0  # The part of the model on the graphics card, from 0 to 1
     over_gpu: bool = False  # Whether a split chosen by hand asks too much of the card
+    # Whether the card has everything that each word needs, and only experts wait in
+    # system memory. That is much faster than a split through the layers.
+    experts_in_ram: bool = False
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -136,18 +177,39 @@ def estimate(
     shape: Optional[Shape] = None,
     gpu_layers: Optional[int] = None,
     small_cache: bool = False,
+    has_experts: bool = False,
 ) -> Estimate:
     """
     Say how a model file of this size would run on this PC.
 
     A model that is too big for the graphics card is split: as many whole layers as fit
     go on the card, and system memory must have room for the rest. `gpu_layers` is a
-    split that the person chose instead.
+    split that the person chose instead. `has_experts` is for a model whose shape isn't
+    known yet, but whose name says that it has experts.
+
+    A mixture-of-experts model is split another way, as llama.cpp does it: everything
+    but the experts goes on the card first, then the experts of as many layers as fit.
     """
     if not file_size:
         return Estimate(UNKNOWN)
     model = model_memory(file_size, params, context, shape, small_cache)
     gpu = gpu_budget(hardware)
+    experts = expert_memory(file_size, params, shape)
+    if has_experts and not shape:
+        experts = int(file_size * NAMED_EXPERTS)
+    always = model - experts + COMPUTE_BUFFER  # What every word needs
+    if (
+        experts and gpu_layers is None and not hardware.unified_memory
+        and hardware.used_gpus and always <= gpu < model + COMPUTE_BUFFER
+    ):
+        a_layer = experts / shape.layers if shape else 1
+        on_gpu = int(a_layer * math.floor((gpu - always) / a_layer))
+        ram = experts - on_gpu + PROCESS_MEMORY
+        return Estimate(
+            TOO_BIG if ram > ram_budget(hardware.ram_total) else PARTIAL,
+            always + on_gpu, ram, round((model - experts + on_gpu) / model, 3),
+            experts_in_ram=True,
+        )
     if gpu_layers is not None and shape and hardware.used_gpus:
         share = min(gpu_layers, shape.layers) / shape.layers
     elif model + COMPUTE_BUFFER <= gpu:
