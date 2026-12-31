@@ -68,6 +68,14 @@ def params_from_name(name: str) -> Optional[int]:
     return int(count * int(match.group(1) or 1))
 
 
+def usable_context(context: int, shape: Optional[Shape]) -> int:
+    """
+    The context a model gets when this one is asked for. llama.cpp never lets a chat grow
+    past what the model was trained for, but it does take the memory for all that was asked.
+    """
+    return min(context, shape.trained_context) if shape and shape.trained_context else context
+
+
 def model_memory(
     file_size: int,
     params: Optional[int] = None,
@@ -80,7 +88,7 @@ def model_memory(
     when the model's shape is known, and a guess before that.
     """
     if shape:
-        cache = shape.cache_size(min(context, shape.trained_context or context))
+        cache = shape.cache_size(usable_context(context, shape))
     else:
         effective_params = params or file_size / Q4_BYTES_PER_PARAM
         # About 1 GiB for an 8B model at 8K context, growing slower than the model does.

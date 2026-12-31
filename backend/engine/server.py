@@ -32,6 +32,30 @@ class ContextFullError(EngineError):
     """The conversation no longer fits in the model's context."""
 
 
+def _parts(content: Any) -> List[Dict[str, Any]]:
+    return content if isinstance(content, list) else [{"type": "text", "text": content}]
+
+
+def in_turns(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """
+    Join messages that follow one from the same side, such as a second question after a
+    reply that was stopped before its first word. The chat formats of Gemma, Mistral and
+    others refuse a conversation that doesn't take turns, and no model gains from one.
+    """
+    turns: List[Dict[str, Any]] = []
+    for message in messages:
+        if not turns or turns[-1]["role"] != message["role"]:
+            turns.append(dict(message))
+            continue
+        last, more = turns[-1], message["content"]
+        if isinstance(last["content"], str) and isinstance(more, str):
+            last["content"] = f"{last['content']}\n\n{more}"
+        else:
+            last["content"] = _parts(last["content"]) + _parts(more)
+        last.update({name: value for name, value in message.items() if name != "content"})
+    return turns
+
+
 def _free_port() -> int:
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
@@ -83,6 +107,8 @@ class Engine:
         self.memory: Optional[Dict[str, int]] = None
         self.unused_gpu = False  # Whether the model runs beside a card it should be on
         self.sees_pictures = False
+        # False when the file doesn't say how to format a chat, so that a common way is used
+        self.chat_format: Optional[bool] = None
         self._projector: Optional[Path] = None  # What the model was loaded with, or tried to be
         self.received = 0
         self.total = 0
@@ -113,6 +139,7 @@ class Engine:
             "backend": installed["backend"] if installed else None,
             "unused_gpu": self.unused_gpu,
             "sees_pictures": self.status == "ready" and self.sees_pictures,
+            "chat_format": self.chat_format if self.status == "ready" else None,
             "wanted": installed.get("wanted", "auto") if installed else "auto",
             "problem": installed.get("problem") if installed else None,
         }
@@ -274,7 +301,9 @@ class Engine:
                     await self._stop_process()
                     projector = None
                     await self._start(path, context, gpu_layers, small_cache, None)
-                self.sees_pictures = projector is not None
+                await self._learn(projector is not None)
+                facts = await asyncio.to_thread(gguf.facts_of_file, path)
+                self.chat_format = facts.has_chat_format
             except EngineError as error:
                 await self._stop()
                 self._fail(str(error))
@@ -372,6 +401,23 @@ class Engine:
             await asyncio.sleep(0.25)
         raise EngineError("The model took too long to load.")
 
+    async def _learn(self, has_projector: bool) -> None:
+        """Ask the server what it made of the model, which the files only suggest."""
+        self.sees_pictures = has_projector
+        try:
+            response = await self._http().get("/props", timeout=30)
+            response.raise_for_status()
+            told = response.json()
+            sees = (told.get("modalities") or {}).get("vision")
+            if isinstance(sees, bool):
+                self.sees_pictures = sees
+            # It never lets a chat grow past what the model was trained for.
+            real = (told.get("default_generation_settings") or {}).get("n_ctx")
+            if isinstance(real, int) and self.context and 0 < real < self.context:
+                self.context = real
+        except (httpx.HTTPError, ValueError, AttributeError) as error:
+            logger.warning("The engine didn't describe the model: {}", error)
+
     async def _stop_process(self) -> None:
         client, self._client = self._client, None
         if client is not None:
@@ -388,7 +434,7 @@ class Engine:
 
     async def _stop(self) -> None:
         await self._stop_process()
-        self.sees_pictures = False
+        self.sees_pictures, self.chat_format = False, None
         self.status, self.model, self.context, self.error = "idle", None, None, None
         self.memory = self.gpu_layers = None
         self.unused_gpu = False
@@ -398,7 +444,7 @@ class Engine:
         try:
             client = self._http()
             formatted = await client.post(
-                "/apply-template", json={"messages": messages}, timeout=60
+                "/apply-template", json={"messages": in_turns(messages)}, timeout=60
             )
             formatted.raise_for_status()
             found = await client.post(
@@ -462,7 +508,7 @@ class Engine:
             raise EngineError("No model is loaded.")
         body = {
             **sampling,
-            "messages": messages,
+            "messages": in_turns(messages),
             "stream": True,
             "stream_options": {"include_usage": True},
         }
@@ -516,7 +562,14 @@ class Engine:
                 "or choose a longer conversation length in the model's settings."
             )
         logger.error("llama-server error: {}", body[:2000])
-        raise EngineError(error.get("message") or "The model couldn't reply.")
+        message = str(error.get("message") or "")
+        if "Jinja" in message or "template" in message:
+            # The details are a page of the model's own chat format, which helps nobody.
+            raise EngineError(
+                "This model's chat format can't take this conversation. Start a new chat, or "
+                "use another model for this one."
+            )
+        raise EngineError(message or "The model couldn't reply.")
 
 
 def stop_leftover_server() -> None:

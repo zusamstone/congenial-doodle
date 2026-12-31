@@ -130,14 +130,21 @@ class ModelSettings(BaseModel):
         """These settings, with what was chosen for one chat in front of them."""
         return self.model_copy(update=style.model_dump(exclude_none=True))
 
-    def for_reply(self, usual: AppSettings) -> Dict[str, Any]:
-        """What to ask llama.cpp for with each reply. It decides whatever is left out."""
+    def for_reply(
+        self, usual: AppSettings, recommended: Optional[Dict[str, float]] = None
+    ) -> Dict[str, Any]:
+        """
+        What to ask llama.cpp for with each reply. It decides whatever is left out, and
+        uses what the model's maker recommends in the file (`recommended`) where there is
+        such a thing. So the usual settings are only for models that recommend nothing.
+        """
         names = {
             "temperature", "top_p", "top_k", "min_p", "repeat_penalty", "max_tokens", "seed",
             "stop",
         }
+        usually = {"temperature": usual.temperature, "top_p": usual.top_p}
         asked = {
-            "temperature": usual.temperature, "top_p": usual.top_p,
+            **{name: value for name, value in usually.items() if name not in (recommended or {})},
             **self.model_dump(include=names, exclude_none=True),
         }
         if self.thinking == "off":

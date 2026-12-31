@@ -27,6 +27,7 @@ from database.db import async_session_maker, get_db, why_not_saved
 from database.models import Chat, Folder, Message, Summary, utcnow
 from engine.runtime import EngineError
 from engine.server import ContextFullError
+from hub import gguf
 from services import (
     AppSettings,
     ReplyStyle,
@@ -724,7 +725,11 @@ async def reply(
         raise HTTPException(409, "Load a model first.")
     settings = await load_settings(db)
     chosen = await load_model_settings(db, services.engine.model or "")
-    sampling = chosen.with_style(await load_style(db, chat_id)).for_reply(settings)
+    file = settings.find_model(services.engine.model or "")
+    facts = await asyncio.to_thread(gguf.facts_of_file, file) if file else gguf.Facts()
+    sampling = chosen.with_style(await load_style(db, chat_id)).for_reply(
+        settings, facts.recommended
+    )
 
     raw_files = [file.model_dump(exclude_none=True) for file in request.files or []]
     files = await asyncio.to_thread(attachments.store_files, raw_files)
