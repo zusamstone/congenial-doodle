@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 import image_apps
 from database.db import get_db
 from image_apps import ComfyUI, ImageAppError
+from image_prompts import DEFAULTS, Kind, Reads, Style, Wording, wording
 from services import Services, get_services, load_settings, load_workflow, save_workflow
 
 router = APIRouter()
@@ -24,6 +25,15 @@ class ImageAppState(BaseModel):
     takes_workflows: bool = False
     has_workflow: bool = False
     recipe: Optional[image_apps.Recipe] = None
+    reads: Optional[Reads] = None  # What the model that will be used understands
+
+
+class Choices(BaseModel):
+    """The instructions and styles as they are now, with the person's changes."""
+
+    kinds: Dict[Kind, Wording]
+    defaults: Dict[Kind, Wording]
+    styles: List[Style]
 
 
 @router.get("/")
@@ -32,7 +42,8 @@ async def state(
 ) -> ImageAppState:
     """Look whether the chosen image app is open."""
     settings = (await load_settings(db)).images
-    has_workflow = await load_workflow(db) is not None
+    workflow = await load_workflow(db)
+    has_workflow = workflow is not None
     if not settings.url:
         return ImageAppState(connected=False, has_workflow=has_workflow)
     try:
@@ -42,11 +53,23 @@ async def state(
                 connected=True, name=app.name, note=services.image_note, models=await app.models(),
                 takes_workflows=isinstance(app, ComfyUI), has_workflow=has_workflow,
                 recipe=image_apps.recipe_for(await app.with_model(settings)),
+                reads=await app.reads(settings, workflow if isinstance(app, ComfyUI) else None),
             )
         finally:
             await app.close()
     except ImageAppError as error:
         return ImageAppState(connected=False, problem=str(error), has_workflow=has_workflow)
+
+
+@router.get("/choices")
+async def choices(db: AsyncSession = Depends(get_db)) -> Choices:
+    """What can be chosen and changed about descriptions, also while the image app is closed."""
+    settings = (await load_settings(db)).images
+    return Choices(
+        kinds={kind: Wording(**wording(kind, settings.wordings)._asdict()) for kind in DEFAULTS},
+        defaults={kind: Wording(**default._asdict()) for kind, default in DEFAULTS.items()},
+        styles=settings.all_styles(),
+    )
 
 
 @router.get("/find")

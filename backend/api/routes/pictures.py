@@ -31,7 +31,8 @@ from database.db import async_session_maker, get_db, why_not_saved
 from database.models import Chat, Message, utcnow
 from engine.runtime import EngineError
 from hub import fit
-from image_apps import ImageAppError
+from image_apps import ComfyUI, ImageAppError
+from image_prompts import LIST_SAMPLING, Kind, PromptWording, join, tidy, wording
 from services import NO_THINKING, Services, get_services, load_settings, load_workflow
 from utils.hardware_detection import free_graphics_memory
 
@@ -39,13 +40,6 @@ router = APIRouter()
 
 EARLIER_MESSAGES = 6
 EARLIER_CHARACTERS = 600  # Of each message. What a picture shows is rarely further down.
-DESCRIBE = """\
-You write descriptions for an image generator. It knows nothing about the conversation and \
-only sees your description.
-Describe the picture that the person asks for last, in two or three sentences: what is in it, how \
-it looks, the setting, the light and the style. Keep everything the person asked for, and what \
-still counts from earlier pictures. Write in English. Write only the description, without a list \
-of keywords."""
 
 
 class PictureRequest(BaseModel):
@@ -58,12 +52,19 @@ class PictureRequest(BaseModel):
     content: Optional[str] = Field(None, min_length=1, max_length=20_000)
     replace_from: Optional[int] = None
     description: Optional[str] = Field(None, min_length=1, max_length=20_000)
+    # The id of a style, or empty for none. Without it, a picture that is made again keeps
+    # its style, and a new one gets the usual style.
+    style: Optional[str] = Field(None, max_length=50)
 
 
-async def describe(services: Services, messages: List[Message]) -> Optional[str]:
+async def describe(
+    services: Services, messages: List[Message], kind: Kind, words: PromptWording,
+    style: str = "",
+) -> Optional[str]:
     """
     Let the chat model write what the image model gets, since that one can't look back:
-    "now at night" only means something in the chat. None if there is no use in it.
+    "now at night" only means something in the chat. It also turns the request into the
+    form that this kind of image model understands. None if there is no use in it.
     """
     lines = [
         f"{'Person' if message.role == 'user' else 'Answer'}: "
@@ -74,17 +75,23 @@ async def describe(services: Services, messages: List[Message]) -> Optional[str]
     request = (f"Conversation so far:\n{earlier}\n\n" if earlier else "") + (
         f"The person now asks for this picture:\n{messages[-1].content}"
     )
+    if style:
+        request += f"\n\nThis style gets added later, so describe nothing against it:\n{style}"
     text, cut = "", False
     pieces = services.engine.chat(
-        [{"role": "system", "content": DESCRIBE}, {"role": "user", "content": request}],
-        {"temperature": 0.5, "max_tokens": 300, **NO_THINKING},
+        [{"role": "system", "content": words.instruction}, {"role": "user", "content": request}],
+        {
+            "temperature": 0.5, "max_tokens": 300, **NO_THINKING,
+            **({} if kind == "sentences" else LIST_SAMPLING),
+        },
     )
     async with aclosing(pieces):
         async for piece in pieces:
             text += piece.get("text", "")
             cut = cut or piece.get("stats", {}).get("cut", False)
-    text = " ".join(text.split()).strip('"')
-    return None if cut or not text else text
+    if cut and kind != "sentences" and "," in text:
+        text, cut = text.rpartition(",")[0], False  # A shorter list is as good
+    return None if cut else tidy(text, kind, words.before) or None
 
 
 async def _both_fit(services: Services) -> bool:
@@ -129,6 +136,7 @@ async def make_picture(
         user_message: Optional[Message] = None
         existing = await _get_messages(db, chat_id)
         replaced: Optional[int] = None
+        style_id = request.style
         if request.content is not None:
             user_message = Message(chat_id=chat_id, role="user", content=request.content)
             db.add(user_message)
@@ -137,7 +145,10 @@ async def make_picture(
                 chat.title = _title_from(request.content)
         else:
             while existing and existing[-1].role == "assistant":
-                replaced = existing.pop().id
+                last = existing.pop()
+                replaced = last.id
+                if style_id is None and "made_with" in (last.extra or {}):
+                    style_id = (last.extra.get("style") or {}).get("id", "")
             if not existing:
                 raise HTTPException(400, "There is no message to make a picture of.")
         chat.updated_at = utcnow()
@@ -147,6 +158,10 @@ async def make_picture(
     except BaseException:
         await app.close()
         raise
+    if style_id is None:
+        style_id = settings.style
+    style = next((one for one in settings.all_styles() if one.id == style_id), None)
+    shown_style = {"style": {"id": style.id, "name": style.name}} if style else {}
     title = chat.title
     sent = MessageResponse.model_validate(user_message) if user_message else None
 
@@ -162,7 +177,7 @@ async def make_picture(
                 return None  # The chat was deleted in the meantime
             new: Dict[str, Any] = {
                 "content": description, "thinking_content": None, "tokens": None,
-                "extra": {"files": files, "made_with": app.name},
+                "extra": {"files": files, "made_with": app.name, **shown_style},
             }
             message = await session.get(Message, replaced) if replaced else None
             versions = _versions(message) if message else []
@@ -181,13 +196,19 @@ async def make_picture(
             services.image_note = await app.release(leaves)
 
         try:
+            own = workflow if isinstance(app, ComfyUI) else None
+            kind = (await app.reads(settings, own)).kind
+            words = wording(kind, settings.wordings)
+            look = style.for_kind(kind) if style else ""
             description = request.description or existing[-1].content
             if settings.describe and not request.description:
                 yield _event("picture", stage="describing", progress=None)
                 turn = await services.card.take("chat", "Describing a picture")
                 try:
                     if services.engine.state()["status"] == "ready":
-                        description = await describe(services, existing) or description
+                        description = await describe(
+                            services, existing, kind, words, look
+                        ) or description
                 except EngineError as error:
                     # The person's own words do as well.
                     logger.warning("Couldn't describe a picture: {}", error)
@@ -198,8 +219,10 @@ async def make_picture(
             async with services.lend_card("Making a picture", leaves, release) as turn:
                 lent = True
                 picture: Optional[bytes] = None
-                whole = ", ".join(filter(None, [description, settings.style.strip()]))
-                async with aclosing(app.make(whole, settings, workflow)) as steps:
+                whole = join(words.before, description, look)
+                # A workflow of the person's own avoids what they put there already.
+                avoid = join("" if own else words.avoid, style.avoid if style else "")
+                async with aclosing(app.make(whole, avoid, settings, own)) as steps:
                     while step := await turn.run(anext(steps, None)):
                         if "picture" in step:
                             picture = step["picture"]

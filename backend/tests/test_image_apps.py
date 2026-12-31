@@ -13,7 +13,15 @@ from pydantic import ValidationError
 
 import image_apps
 from card import GraphicsCard, Stopped
-from image_apps import ImageAppError, ImageSettings, basic_workflow, fill_workflow, find_prompt
+from image_apps import (
+    ImageAppError,
+    ImageSettings,
+    basic_workflow,
+    fill_workflow,
+    find_avoided,
+    find_prompt,
+)
+from image_prompts import DEFAULTS
 from tests.test_api import FakeEngine, client, engine, messages, new_chat, reply  # noqa: F401
 
 GIB = 1024**3
@@ -174,9 +182,9 @@ def test_guesses_numbers_from_the_name() -> None:
 
 
 def test_finds_the_description_in_a_workflow() -> None:
-    simple = basic_workflow("m", image_apps.recipe_for(ImageSettings()), "blurry")
+    simple = basic_workflow("m", image_apps.recipe_for(ImageSettings()))
     assert find_prompt(simple) == [("2", "text")]
-    filled = fill_workflow(simple, "a fox", 7)
+    filled = fill_workflow(simple, "a fox", 7, "blurry")
     assert filled["2"]["inputs"]["text"] == "a fox" and filled["3"]["inputs"]["text"] == "blurry"
     assert filled["5"]["inputs"]["seed"] == 7 and simple["2"]["inputs"]["text"] == ""
 
@@ -197,9 +205,14 @@ def test_finds_the_description_in_a_workflow() -> None:
         "s": {"class_type": "PrimitiveStringMultiline", "inputs": {"value": "old"}},
     }
     assert find_prompt(flux) == [("s", "value")]
+    assert find_avoided(flux) == [("neg", "text")]
     filled = fill_workflow(flux, "a fox", 9)
     assert filled["s"]["inputs"]["value"] == "a fox" and filled["n"]["inputs"]["noise_seed"] == 9
     assert filled["neg"]["inputs"]["text"] == "bad"
+    assert fill_workflow(flux, "a fox", 9, "text")["neg"]["inputs"]["text"] == "bad, text"
+    # Turned off this way in FLUX workflows. The description must not end up in both.
+    flux["neg"] = {"class_type": "ConditioningZeroOut", "inputs": {"conditioning": ["pos", 0]}}
+    assert find_avoided(flux) == []
     with pytest.raises(ImageAppError, match="didn't find"):
         fill_workflow({"1": {"class_type": "SaveImage", "inputs": {}}}, "a fox", 1)
 
@@ -240,8 +253,11 @@ def test_the_chat_model_writes_the_description(
     events = make(connected, chat, content="A fox")
     assert events[1]["stage"] == "describing"
     assert events[-1]["message"]["content"] == "Hello there"
-    assert app.jobs.popitem()[1]["prompt"][2]["2"]["inputs"]["text"] == "Hello there, watercolor"
-    make(connected, chat, content="Now at night")
+    text = app.jobs.popitem()[1]["prompt"][2]["2"]["inputs"]["text"]
+    assert text.startswith("Hello there, watercolor painting, ")
+    assert events[-1]["message"]["extra"]["style"] == {"id": "watercolor", "name": "Watercolor"}
+    make(connected, chat, content="Now at night", style="")
+    assert "watercolor" not in app.jobs.popitem()[1]["prompt"][2]["2"]["inputs"]["text"]
     assert "Hello there" in engine.requests[-1][-1]["content"]
 
     engine.fail = True  # Then the person's own words have to do
@@ -295,7 +311,7 @@ async def test_stops_only_its_own_job(app: FakeApp) -> None:
         made = await image_apps.connect(app.url)
         with pytest.raises(TimeoutError):
             async with asyncio.timeout(0.3):
-                async for _ in made.make("A fox", ImageSettings(), None):
+                async for _ in made.make("A fox", "", ImageSettings(), None):
                     pass
         assert await made.release(free=True) is None
         assert path in app.paths()
@@ -368,9 +384,43 @@ async def test_stop_in_the_note_ends_the_picture(app: FakeApp) -> None:
     card = GraphicsCard()
     turn = await card.take("job", "Making a picture")
     asyncio.get_running_loop().call_later(0.2, card.stop)
-    steps = made.make("A fox", ImageSettings(), None)
+    steps = made.make("A fox", "", ImageSettings(), None)
     with pytest.raises(Stopped):
         while await turn.run(anext(steps, None)):
             pass
     await made.release(free=False)
     assert "/interrupt" in app.paths()
+
+
+def test_converts_the_request_for_the_model(
+    connected: TestClient, app: FakeApp, engine: FakeEngine  # noqa: F811
+) -> None:
+    def text(node: str) -> str:
+        return app.jobs.popitem()[1]["prompt"][2][node]["inputs"]["text"]
+
+    images = {"url": app.url, "model": "ponyXL.safetensors", "styles": [
+        {"id": "mine", "name": "Mine", "words": "ink", "avoid": "color"}
+    ]}
+    connected.patch("/api/system/settings", json={"images": images}).raise_for_status()
+    reads = connected.get("/api/images/").json()["reads"]
+    assert reads == {"model": "ponyXL.safetensors", "kind": "pony", "sure": True}
+    chat = new_chat(connected)
+    make(connected, chat, content="A fox", style="mine")
+    assert engine.requests[-1][0]["content"] == DEFAULTS["pony"].instruction
+    assert "ink" in engine.requests[-1][1]["content"]
+    assert text("2").startswith("score_9, ") and app.jobs == {}
+    make(connected, chat)  # Again, in the same style
+    assert text("3") == "color"
+
+    # The person knows better, and changed the instruction.
+    images |= {"kinds": {"ponyXL.safetensors": "sentences"},
+               "wordings": {"sentences": {"instruction": "Rhyme."}}}
+    connected.patch("/api/system/settings", json={"images": images}).raise_for_status()
+    assert connected.get("/api/images/").json()["reads"]["kind"] == "sentences"
+    choices = connected.get("/api/images/choices").json()
+    assert choices["kinds"]["sentences"]["instruction"] == "Rhyme."
+    assert choices["defaults"]["sentences"]["instruction"] != "Rhyme."
+    assert [style["id"] for style in choices["styles"]] == ["mine"]
+    make(connected, chat, content="A cat", style="")
+    assert engine.requests[-1][0]["content"] == "Rhyme."
+    assert text("2") == "Hello there"

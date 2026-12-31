@@ -8,6 +8,7 @@ a picture takes, but both can be asked to free the graphics card.
 import asyncio
 import base64
 import copy
+import json
 import random
 import re
 import uuid
@@ -18,6 +19,8 @@ from urllib.parse import urlparse
 import httpx
 from loguru import logger
 from pydantic import BaseModel, Field, field_validator
+
+from image_prompts import STARTER_STYLES, Kind, Reads, Style, Wording, guess, join
 
 # Where these apps are found unless the person changed it.
 USUAL_PORTS = (8188, 8000, 7860, 7861, 8368, 1234)
@@ -73,8 +76,11 @@ class ImageSettings(BaseModel):
     height: Optional[int] = Field(None, ge=256, le=4096, multiple_of=8)
     steps: Optional[int] = Field(None, ge=1, le=150)
     guidance: Optional[float] = Field(None, ge=0, le=30)
-    style: str = Field("", max_length=2000)  # Goes along with every description
-    avoid: str = Field("", max_length=2000)  # What pictures shouldn't have
+    # What kind a model is, by its name, where the app's guess was wrong.
+    kinds: Dict[str, Kind] = Field(default_factory=dict, max_length=1000)
+    wordings: Dict[Kind, Wording] = {}  # What the person changed about a kind
+    styles: Optional[List[Style]] = Field(None, max_length=200)  # None for the starters
+    style: str = Field("", max_length=50)  # The id of the one that new chats begin with
     describe: bool = True  # Whether the chat model writes the description
     make_room: bool = True  # Whether the chat model leaves the graphics card if needed
 
@@ -82,6 +88,9 @@ class ImageSettings(BaseModel):
     @classmethod
     def _local(cls, value: Optional[str]) -> Optional[str]:
         return local_address(value) if value and value.strip() else None
+
+    def all_styles(self) -> List[Style]:
+        return STARTER_STYLES if self.styles is None else self.styles
 
 
 class Recipe(BaseModel):
@@ -113,12 +122,12 @@ def _picture(data: bytes) -> bytes:
 # Workflows of ComfyUI
 
 
-def basic_workflow(model: str, recipe: Recipe, avoid: str = "") -> Dict[str, Any]:
+def basic_workflow(model: str, recipe: Recipe) -> Dict[str, Any]:
     """The simplest workflow, for models that are one file, such as SDXL."""
     return {
         "1": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": model}},
         "2": {"class_type": "CLIPTextEncode", "inputs": {"text": "", "clip": ["1", 1]}},
-        "3": {"class_type": "CLIPTextEncode", "inputs": {"text": avoid, "clip": ["1", 1]}},
+        "3": {"class_type": "CLIPTextEncode", "inputs": {"text": "", "clip": ["1", 1]}},
         "4": {
             "class_type": "EmptyLatentImage",
             "inputs": {"width": recipe.width, "height": recipe.height, "batch_size": 1},
@@ -155,7 +164,10 @@ def find_prompt(workflow: Dict[str, Any]) -> List[Tuple[str, str]]:
     or save a picture and goes back to the nearest text, but never through a negative one.
     """
     used = {source for node in workflow.values() for _, source in _links(node, workflow)}
-    level = [key for key in workflow if key not in used]
+    return _nearest_text([key for key in workflow if key not in used], workflow)
+
+
+def _nearest_text(level: List[str], workflow: Dict[str, Any]) -> List[Tuple[str, str]]:
     # What decides the picture is closer than a text for, say, a file's name.
     seen = set(level)
     while level:
@@ -176,8 +188,24 @@ def find_prompt(workflow: Dict[str, Any]) -> List[Tuple[str, str]]:
     return []
 
 
-def fill_workflow(workflow: Dict[str, Any], prompt: str, seed: int) -> Dict[str, Any]:
-    """The workflow with this description, and a new seed so that it makes a new picture."""
+def find_avoided(workflow: Dict[str, Any]) -> List[Tuple[str, str]]:
+    """The fields that hold what the picture shouldn't have, if this workflow has any."""
+    for node in workflow.values():
+        for name, source in _links(node, workflow):
+            if name.lower().startswith("neg"):
+                fields = _nearest_text([source], workflow)
+                # Some get the description itself here, with its effect turned off.
+                return [] if set(fields) & set(find_prompt(workflow)) else fields
+    return []
+
+
+def fill_workflow(
+    workflow: Dict[str, Any], prompt: str, seed: int, avoid: str = ""
+) -> Dict[str, Any]:
+    """
+    The workflow with this description, and a new seed so that it makes a new picture.
+    `avoid` is added to what the workflow avoids already.
+    """
     fields = find_prompt(workflow)
     if not fields:
         raise ImageAppError(
@@ -187,11 +215,28 @@ def fill_workflow(workflow: Dict[str, Any], prompt: str, seed: int) -> Dict[str,
     filled = copy.deepcopy(workflow)
     for key, name in fields:
         filled[key]["inputs"][name] = prompt
+    for key, name in find_avoided(workflow) if avoid else ():
+        filled[key]["inputs"][name] = join(filled[key]["inputs"][name], avoid)
     for node in filled.values():
         for name in ("seed", "noise_seed"):
             if isinstance(node.get("inputs", {}).get(name), int):
                 node["inputs"][name] = seed
     return filled
+
+
+def _model_of(workflow: Dict[str, Any]) -> Tuple[str, str, str]:
+    """The model of a workflow, the folder it is in, and what its text encoder is for."""
+    inputs = [node.get("inputs", {}) for node in workflow.values()]
+    kinds = [
+        str(node.get("inputs", {}).get("type", "")) for node in workflow.values()
+        if "CLIPLoader" in str(node.get("class_type"))
+    ]
+    kind = next((one for one in kinds if one not in ("", "stable_diffusion")), "")
+    for field, folder in (("ckpt_name", "checkpoints"), ("unet_name", "diffusion_models")):
+        for one in inputs:
+            if isinstance(one.get(field), str):
+                return one[field], folder, kind
+    return "", "checkpoints", kind
 
 
 def _outputs(entry: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -241,8 +286,29 @@ class ImageApp:
         """The settings with the name of the model that will be used, as far as it is known."""
         raise NotImplementedError
 
+    async def _about(self, model: str, folder: str = "checkpoints") -> Dict[str, Any]:
+        """What the file of a model says about itself. Often that is nothing."""
+        raise NotImplementedError
+
+    async def reads(self, settings: ImageSettings, workflow: Optional[Dict[str, Any]]) -> Reads:
+        """What the model that will be used understands."""
+        folder, architecture = "checkpoints", ""
+        if workflow is not None:
+            model, folder, architecture = _model_of(workflow)
+        else:
+            model = (await self.with_model(settings)).model
+        metadata: Dict[str, Any] = {}
+        if model:
+            with suppress(ImageAppError, AttributeError, TypeError, ValueError):
+                metadata = dict(await self._about(model, folder))
+        guessed = guess(model, metadata, architecture)
+        if model in settings.kinds:
+            return Reads(model=model, kind=settings.kinds[model], sure=True)
+        return guessed
+
     def make(
-        self, prompt: str, settings: ImageSettings, workflow: Optional[Dict[str, Any]]
+        self, prompt: str, avoid: str, settings: ImageSettings,
+        workflow: Optional[Dict[str, Any]],
     ) -> AsyncGenerator[Dict[str, Any], None]:
         """Yields {progress}, from 0 to 1 or None when unknown, and then {picture}."""
         raise NotImplementedError
@@ -307,6 +373,9 @@ class ComfyUI(ImageApp):
         model = settings.model or next(iter(await self.models()), "")
         return settings.model_copy(update={"model": model})
 
+    async def _about(self, model: str, folder: str = "checkpoints") -> Dict[str, Any]:
+        return await self._get(f"/view_metadata/{folder}", params={"filename": model})
+
     async def last_workflow(self) -> Dict[str, Any]:
         """The newest workflow that made a picture, in the form that ComfyUI runs."""
         history = await self._get("/history", params={"max_items": 30})
@@ -320,7 +389,8 @@ class ComfyUI(ImageApp):
         )
 
     async def make(
-        self, prompt: str, settings: ImageSettings, workflow: Optional[Dict[str, Any]]
+        self, prompt: str, avoid: str, settings: ImageSettings,
+        workflow: Optional[Dict[str, Any]],
     ) -> AsyncGenerator[Dict[str, Any], None]:
         if workflow is None:
             settings = await self.with_model(settings)
@@ -329,8 +399,8 @@ class ComfyUI(ImageApp):
                     "ComfyUI has no model that is one file. Make a picture there first, and "
                     "take its workflow over in this app's settings."
                 )
-            workflow = basic_workflow(settings.model, recipe_for(settings), settings.avoid)
-        filled = fill_workflow(workflow, prompt, random.randrange(2**48))
+            workflow = basic_workflow(settings.model, recipe_for(settings))
+        filled = fill_workflow(workflow, prompt, random.randrange(2**48), avoid)
         # Chosen here, so that the job can be stopped even if the answer never arrives.
         self._job = str(uuid.uuid4())
         response = await self._ask(
@@ -452,15 +522,25 @@ class WebUI(ImageApp):
             return settings.model_copy(update={"model": chosen})
         return settings
 
+    async def _about(self, model: str, folder: str = "checkpoints") -> Dict[str, Any]:
+        # Lists models by their file's name, and only once its own page has shown them.
+        name = re.sub(r" \[[0-9a-f]+\]$", "", model).replace("\\", "/").rpartition("/")[2]
+        told = await self._get(
+            "/sd_extra_networks/metadata",
+            params={"page": "checkpoints", "item": name.rpartition(".")[0] or name},
+        )
+        return json.loads(told["metadata"]) if "metadata" in told else {}
+
     async def make(
-        self, prompt: str, settings: ImageSettings, workflow: Optional[Dict[str, Any]]
+        self, prompt: str, avoid: str, settings: ImageSettings,
+        workflow: Optional[Dict[str, Any]],
     ) -> AsyncGenerator[Dict[str, Any], None]:
         # Some keep an unloaded model in system memory and fail unless told to put it back.
         # Others do that by themselves and don't know this address.
         await self._ask("POST", "/sdapi/v1/reload-checkpoint", timeout=600)
         recipe = recipe_for(await self.with_model(settings))
         body: Dict[str, Any] = {
-            "prompt": prompt, "negative_prompt": settings.avoid,
+            "prompt": prompt, "negative_prompt": avoid,
             "width": recipe.width, "height": recipe.height,
             "steps": recipe.steps, "cfg_scale": recipe.guidance, "seed": -1,
             "sampler_name": "Euler", "batch_size": 1, "n_iter": 1,
