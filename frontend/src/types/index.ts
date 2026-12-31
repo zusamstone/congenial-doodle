@@ -22,6 +22,10 @@ export interface ModelChoices {
   pictures: boolean | null;
   /** Whether the engine keeps the experts that are used most on the graphics card. */
   expert_cache: boolean | null;
+  /** GB to leave free on the graphics card. Null is the usual 1 GB. */
+  gpu_free?: number | null;
+  /** Whether a helper guesses the next words, and the model checks them. */
+  guess_ahead?: boolean | null;
   temperature: number | null;
   thinking: 'off' | 'brief' | 'long' | null;
   max_tokens: number | null;
@@ -39,7 +43,7 @@ export interface ModelSettingsInfo {
   path?: string;
   chosen: ModelChoices;
   /** What applies where nothing was chosen: the maker's advice, or else the usual settings. */
-  defaults: { context: number; temperature: number; top_p: number };
+  defaults: { context: number; temperature: number; top_p: number; top_k?: number; min_p?: number; repeat_penalty?: number };
   /** The settings that the model's maker put in its file. */
   recommended?: Partial<Record<'temperature' | 'top_p' | 'top_k' | 'min_p' | 'repeat_penalty', number>>;
   /** False when the file doesn't say how to format a chat. Null when it can't be read. */
@@ -52,6 +56,31 @@ export interface ModelSettingsInfo {
   sees_pictures?: boolean;
   /** Whether the model is a mixture of experts, on a PC with a graphics card. */
   has_experts?: boolean;
+  /** Whether the model can think before it answers. Null when its file doesn't say. */
+  thinks?: boolean | null;
+  /** The conversation lengths to choose from, and how the model would run with each. */
+  lengths?: { tokens: number; fit: Fit; gpu_share: number }[];
+  /** All the memory of the graphics cards, and of the PC. */
+  gpu_total?: number;
+  ram_total?: number;
+  /** What can guess ahead: the model itself, a file beside it, or nothing on this PC. */
+  guesser?: 'model' | 'file' | null;
+  /** False when the engine is too old to guess ahead. */
+  engine_guesses?: boolean;
+}
+
+/** A file on Hugging Face that guesses ahead for a model. */
+export interface GuessHelper {
+  repo_id: string;
+  variant: string;
+  size: number;
+}
+
+/** How fast a model wrote, in tokens per second. */
+export interface TestedSpeed {
+  speed: number | null;
+  guesses: boolean;
+  error: string | null;
 }
 
 /** How replies in one chat are written. Null follows the model's settings. */
@@ -59,6 +88,10 @@ export interface ReplyStyle {
   temperature: number | null;
   thinking: ModelChoices['thinking'];
   max_tokens: number | null;
+  top_p?: number | null;
+  top_k?: number | null;
+  min_p?: number | null;
+  repeat_penalty?: number | null;
 }
 
 export interface Folder {

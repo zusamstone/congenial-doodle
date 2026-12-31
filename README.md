@@ -12,7 +12,7 @@ Chat with AI models that run on your own PC. Nothing you type leaves it.
 - **Know what fits**: the app reads your graphics card and memory, labels every model, and picks the version that suits your PC
 - **Already use LM Studio?** Its models show up here too, without downloading them again
 - **Compare models**: write a reply again with another one, and switch with Ctrl + M
-- **Adjust each model** with settings in plain words that show the memory they need, and warn before a choice won't fit
+- **Adjust each model** with settings in plain words that show the memory they need, and warn before a choice won't fit. Leave room on the graphics card for a game, and test how fast a model writes
 - **Other apps** on your PC can use your models through an OpenAI-style address, if you start the local server. Its page shows the loaded model and what is being asked, and can keep a log
 - **Download** with progress, resume and checksum checks
 

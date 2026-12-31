@@ -174,10 +174,7 @@ class AppSettings(BaseModel):
         self, hardware: HardwareInfo, chosen: Optional[Dict[str, "ModelSettings"]] = None
     ) -> List[Dict[str, Any]]:
         """Every model that can be used, with how it would run."""
-        own = {
-            model: (one.context, one.gpu_layers, bool(one.small_cache), one.pictures is not False)
-            for model, one in (chosen or {}).items()
-        }
+        own = {model: one.how_to_run() for model, one in (chosen or {}).items()}
         roots = self._roots()
         found: List[Dict[str, Any]] = []
         for prefix, root in roots.items():
@@ -215,6 +212,9 @@ class ModelSettings(BaseModel):
     small_cache: Optional[bool] = None  # 8 bits for the conversation cache, not 16
     pictures: Optional[bool] = None  # False leaves out the part that sees them
     expert_cache: Optional[bool] = None  # Keeps the busiest experts on the graphics card
+    # GB to leave free on the graphics card. Only counts while the app decides the layers.
+    gpu_free: Optional[int] = Field(None, ge=1, le=64)
+    guess_ahead: Optional[bool] = None  # A helper guesses words, and the model checks them
     temperature: Optional[float] = Field(None, ge=0, le=2)
     thinking: Optional[Literal["off", "brief", "long"]] = None
     max_tokens: Optional[int] = Field(None, ge=16, le=1_048_576)
@@ -226,6 +226,12 @@ class ModelSettings(BaseModel):
     stop: Optional[List[Annotated[str, Field(min_length=1, max_length=200)]]] = Field(
         None, max_length=8
     )
+
+    def how_to_run(self) -> library.HowToRun:
+        return library.HowToRun(
+            self.context, self.gpu_layers, bool(self.small_cache), self.pictures is not False,
+            self.gpu_free, bool(self.guess_ahead),
+        )
 
     def with_style(self, style: "ReplyStyle") -> "ModelSettings":
         """These settings, with what was chosen for one chat in front of them."""
@@ -258,46 +264,67 @@ class ModelSettings(BaseModel):
         return asked
 
 
-class ReplyStyle(BaseModel):
-    """How replies in one chat are written, whichever model writes them."""
+class Sampling(BaseModel):
+    """How a model picks its words. What suits one model is wrong for the next."""
 
     model_config = ConfigDict(extra="forbid")
 
     temperature: Optional[float] = Field(None, ge=0, le=2)
+    top_p: Optional[float] = Field(None, gt=0, le=1)
+    top_k: Optional[int] = Field(None, ge=0, le=1000)
+    min_p: Optional[float] = Field(None, ge=0, le=1)
+    repeat_penalty: Optional[float] = Field(None, ge=0.5, le=2)
+
+
+class ReplyStyle(Sampling):
+    """How replies in one chat are written, whichever model writes them."""
+
     thinking: Optional[Literal["off", "brief", "long"]] = None
     max_tokens: Optional[int] = Field(None, ge=16, le=1_048_576)
 
 
 class ChatStyle(ReplyStyle):
     """
-    A chat's style as it is stored. Creativity is remembered for each model that was used
-    in the chat, because the right one differs from model to model. `temperature` itself
-    is for any model: from saved instructions, or chosen before a model was loaded.
+    A chat's style as it is stored. How words are picked is remembered for each model that
+    was used in the chat. The fields themselves are for any model: from saved instructions,
+    or chosen before a model was loaded.
     """
 
-    temperatures: Optional[Dict[str, Annotated[float, Field(ge=0, le=2)]]] = None
+    by_model: Optional[Dict[str, Sampling]] = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _older(cls, value: Any) -> Any:
+        """A chat once kept only the creativity for each model."""
+        if isinstance(value, dict) and "temperatures" in value:
+            value = dict(value)
+            kept = value.pop("temperatures") or {}
+            value.setdefault("by_model", {m: {"temperature": t} for m, t in kept.items()})
+        return value
 
     def for_model(self, model: Optional[str]) -> ReplyStyle:
         """The style for replies that this model writes."""
-        own = (self.temperatures or {}).get(model or "")
-        return ReplyStyle(
-            temperature=self.temperature if own is None else own,
-            thinking=self.thinking, max_tokens=self.max_tokens,
-        )
+        style = ReplyStyle(**self.model_dump(exclude={"by_model"}))
+        own = (self.by_model or {}).get(model or "")
+        return style.model_copy(update=own.model_dump(exclude_none=True)) if own else style
 
     def with_choice(self, style: ReplyStyle, model: Optional[str]) -> "ChatStyle":
         """This style after the person chose `style` while this model was loaded."""
         if not model:
             return self.model_copy(update=style.model_dump())
-        own = {name: value for name, value in (self.temperatures or {}).items() if name != model}
-        for_any = self.temperature
-        if style.temperature is None:
-            for_any = None  # Or it would still apply, which isn't what was chosen
-        elif style.temperature != for_any:
-            own[model] = style.temperature
+        others = {name: one for name, one in (self.by_model or {}).items() if name != model}
+        for_any, own = {}, {}
+        for name in Sampling.model_fields:
+            chosen = getattr(style, name)
+            # Without a choice, what is for any model would still apply. So that goes too.
+            for_any[name] = None if chosen is None else getattr(self, name)
+            if chosen != for_any[name]:
+                own[name] = chosen
+        if own:
+            others[model] = Sampling(**own)
         return ChatStyle(
-            temperature=for_any, thinking=style.thinking, max_tokens=style.max_tokens,
-            temperatures=own or None,
+            **for_any, thinking=style.thinking, max_tokens=style.max_tokens,
+            by_model=others or None,
         )
 
 

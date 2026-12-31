@@ -25,10 +25,13 @@ UNKNOWN = "unknown"
 Q4_BYTES_PER_PARAM = 0.61
 # The size of a cache of 8-bit numbers (34 bytes for every 32), compared with 16 bits.
 SMALL_CACHE = 34 / 64
-# Memory the engine leaves free on the graphics card for the desktop.
+# Memory the engine leaves free on the graphics card for the desktop, unless the person chose.
 GPU_RESERVE = 1 * GIB
 # Working memory that llama.cpp needs besides the model and the conversation.
 COMPUTE_BUFFER = int(0.6 * GIB)
+# Working memory for guessing ahead, besides the helper's own file. It was 70 MB for Gemma 4
+# E2B, and the bigger models are wider.
+GUESS_BUFFER = GIB // 4
 # System memory for the engine itself when part of the model runs there.
 PROCESS_MEMORY = GIB // 2
 # Experts are stored with slightly fewer bits than the rest of a model. In Q4_K_M files of
@@ -77,6 +80,19 @@ def bits_of(quant: Optional[str]) -> Optional[int]:
         return 32
     match = re.search(r"\d", quant.replace("MXFP", ""))
     return int(match.group()) if match else None
+
+
+def helps(file: str, model: str) -> bool:
+    """
+    Whether a file is the helper that guesses ahead for a model, by their names. Such as
+    MTP/mtp-gemma-4-12b-it-Q8_0.gguf for gemma-4-12b-it-Q4_K_M.gguf.
+    """
+    name = file.rsplit("/", 1)[-1].lower()
+    if not name.startswith("mtp-") or not name.endswith(".gguf"):
+        return False
+    whose = _QUANT.sub("", name.removeprefix("mtp-").removesuffix(".gguf")).strip("-_.")
+    rest = model.rsplit("/", 1)[-1].lower()
+    return rest.startswith(whose) and not (whose and rest[len(whose) :][:1].isalnum())
 
 
 def params_from_name(name: str) -> Optional[int]:
@@ -139,7 +155,7 @@ def ram_budget(ram_total: int) -> int:
     return int(0.75 * min(ram_total, 16 * GIB) + 0.85 * max(0, ram_total - 16 * GIB))
 
 
-def gpu_budget(hardware: HardwareInfo) -> int:
+def gpu_budget(hardware: HardwareInfo, reserve: int = GPU_RESERVE) -> int:
     """
     Graphics memory a model may use: what other apps leave free, minus a margin.
 
@@ -147,7 +163,7 @@ def gpu_budget(hardware: HardwareInfo) -> int:
     but that is system memory reached the slow way.
     """
     return sum(
-        max(0, (card.vram_total if card.vram_free is None else card.vram_free) - GPU_RESERVE)
+        max(0, (card.vram_total if card.vram_free is None else card.vram_free) - reserve)
         for card in hardware.used_gpus
     )
 
@@ -178,6 +194,8 @@ def estimate(
     gpu_layers: Optional[int] = None,
     small_cache: bool = False,
     has_experts: bool = False,
+    reserve: int = GPU_RESERVE,
+    helper: Optional[int] = None,
 ) -> Estimate:
     """
     Say how a model file of this size would run on this PC.
@@ -185,7 +203,9 @@ def estimate(
     A model that is too big for the graphics card is split: as many whole layers as fit
     go on the card, and system memory must have room for the rest. `gpu_layers` is a
     split that the person chose instead. `has_experts` is for a model whose shape isn't
-    known yet, but whose name says that it has experts.
+    known yet, but whose name says that it has experts. `reserve` is what stays free on
+    each graphics card. `helper` is the size of the file that guesses ahead: None when
+    nothing guesses, and 0 when the model does it by itself.
 
     A mixture-of-experts model is split another way, as llama.cpp does it: everything
     but the experts goes on the card first, then the experts of as many layers as fit.
@@ -193,14 +213,16 @@ def estimate(
     if not file_size:
         return Estimate(UNKNOWN)
     model = model_memory(file_size, params, context, shape, small_cache)
-    gpu = gpu_budget(hardware)
+    gpu = gpu_budget(hardware, reserve)
+    # What goes on the card first, however the model is split
+    buffer = COMPUTE_BUFFER + (0 if helper is None else helper + GUESS_BUFFER)
     experts = expert_memory(file_size, params, shape)
     if has_experts and not shape:
         experts = int(file_size * NAMED_EXPERTS)
-    always = model - experts + COMPUTE_BUFFER  # What every word needs
+    always = model - experts + buffer  # What every word needs
     if (
         experts and gpu_layers is None and not hardware.unified_memory
-        and hardware.used_gpus and always <= gpu < model + COMPUTE_BUFFER
+        and hardware.used_gpus and always <= gpu < model + buffer
     ):
         a_layer = experts / shape.layers if shape else 1
         on_gpu = int(a_layer * math.floor((gpu - always) / a_layer))
@@ -212,18 +234,18 @@ def estimate(
         )
     if gpu_layers is not None and shape and hardware.used_gpus:
         share = min(gpu_layers, shape.layers) / shape.layers
-    elif model + COMPUTE_BUFFER <= gpu:
+    elif model + buffer <= gpu:
         share = 1.0
     else:
-        share = max(0, gpu - COMPUTE_BUFFER) / model
+        share = max(0, gpu - buffer) / model
         if shape:
             share = math.floor(share * shape.layers) / shape.layers
     on_gpu = int(model * share)
-    needs_gpu = on_gpu + COMPUTE_BUFFER if share else 0
+    needs_gpu = on_gpu + buffer if share else 0
     if share == 1 and needs_gpu <= gpu:
         return Estimate(GPU, needs_gpu, 0, 1)
     over_gpu = needs_gpu > gpu
-    ram = 0 if share == 1 else model - on_gpu + PROCESS_MEMORY + (0 if share else COMPUTE_BUFFER)
+    ram = 0 if share == 1 else model - on_gpu + PROCESS_MEMORY + (0 if share else buffer)
     # With unified memory, both parts come out of the graphics budget.
     room = gpu - needs_gpu if hardware.unified_memory else ram_budget(hardware.ram_total)
     fit = TOO_BIG if over_gpu or ram > room else PARTIAL if share else CPU

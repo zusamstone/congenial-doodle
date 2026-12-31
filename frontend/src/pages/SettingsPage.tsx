@@ -12,6 +12,7 @@ import type { Settings } from '@/types';
 import { api, errorText } from '@/utils/api';
 import { ShorteningSettings } from '@/components/ShorteningSettings';
 
+const USUAL_CREATIVITY = 0.7;
 const CONTEXTS = [4096, 8192, 16384, 32768, 65536, 131072];
 
 const SHORTCUTS: [string, string][] = [
@@ -117,24 +118,17 @@ export function SettingsPage() {
                   }
                 />
               </Row>
-              <Row
-                title={`Creativity: ${settings.temperature}`}
-                hint="Lower is more focused and predictable. Higher is more varied. Only for models whose maker recommends none: most newer models come with their own, and the app uses that. You can set your own for one model under My models, and for one chat in its instructions."
-              >
-                <input
-                  type="range"
-                  className="w-full accent-accent"
-                  min={0}
-                  max={1.5}
-                  step={0.1}
-                  value={settings.temperature}
-                  onChange={(event) =>
-                    setSettings({ ...settings, temperature: Number(event.target.value) })
-                  }
-                  onPointerUp={() => void save({ temperature: settings.temperature })}
-                  onKeyUp={() => void save({ temperature: settings.temperature })}
-                />
-              </Row>
+              {/* Creativity is set for each model and each chat. This was a setting for all once. */}
+              {settings.temperature !== USUAL_CREATIVITY && (
+                <Row
+                  title={`Creativity: ${settings.temperature}`}
+                  hint="You set this earlier, and it applies to models whose maker recommends none. Creativity is now set for each model, in its settings under My models, and for each chat."
+                >
+                  <button className="btn-plain" onClick={() => void save({ temperature: USUAL_CREATIVITY })}>
+                    Go back to {USUAL_CREATIVITY}
+                  </button>
+                </Row>
+              )}
             </Section>
             <Section title="Memory" icon={MemoryStick}>
               <Row

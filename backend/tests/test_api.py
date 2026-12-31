@@ -47,7 +47,9 @@ class FakeEngine:
     def state(self) -> dict[str, Any]:
         names = ("installed", "problem", "error", "memory", "gpu_layers", "context")
         nothing = dict.fromkeys(names)
-        return {**nothing, "status": self.status, "model": self.model}
+        return {
+            **nothing, "status": self.status, "model": self.model, "guesses": self.guesses
+        }
 
     async def chat(
         self, messages: list[dict[str, str]], _sampling: dict[str, Any]
@@ -75,6 +77,8 @@ class FakeEngine:
     def has_loaded(self, *_: Any) -> bool:
         return False
 
+    guesses = False
+
     def ram_in_use(self) -> int:
         return 0
 
@@ -101,6 +105,11 @@ def reply(client: TestClient, chat: int, **body: Any) -> list[dict[str, Any]]:
     response = client.post(f"/api/chat/{chat}/reply", json=body)
     assert response.status_code == 200, response.text
     return [json.loads(line) for line in response.text.splitlines()]
+
+
+def chosen_in(style: dict[str, Any]) -> dict[str, Any]:
+    """What was chosen in a style or a model's settings, without what wasn't."""
+    return {name: value for name, value in style.items() if value is not None}
 
 
 def new_chat(client: TestClient) -> int:
@@ -295,7 +304,7 @@ def test_each_model_keeps_its_own_settings(
     listed = {m["id"]: m for m in client.get("/api/models/").json()}
     assert listed[model]["gpu_share"] == round(10 / 32, 3)
     assert client.post("/api/models/load", json={"model": model}).is_success
-    assert engine.loaded_with == (4096, 10, False, True, True)
+    assert engine.loaded_with == (4096, 10, False, True, True, None, False)
     reply(client, new_chat(client), content="Hi")
     assert engine.sampling["temperature"] == 0.2
 
@@ -368,7 +377,7 @@ def test_a_chat_can_have_its_own_style(client: TestClient, engine: FakeEngine) -
     assert engine.sampling["temperature"] == 0.1 and engine.sampling["reasoning_effort"] == "none"
     assert "max_tokens" not in engine.sampling
     copy = client.post(f"/api/chat/{chat}/copy", json={}).json()["id"]
-    assert client.get(f"/api/chat/{copy}/style").json() == style
+    assert chosen_in(client.get(f"/api/chat/{copy}/style").json()) == chosen_in(style)
     client.delete(f"/api/chat/{copy}")
     # SQLite gives the number of the last chat to the next one.
     again = new_chat(client)

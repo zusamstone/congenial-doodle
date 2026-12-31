@@ -45,7 +45,7 @@ beforeEach(() => {
   vi.stubGlobal('fetch', (url: string, init?: RequestInit) => {
     requests.push(url);
     if (init?.method === 'PUT' || init?.method === 'PATCH') bodies.push(JSON.parse(String(init.body)));
-    if (url === '/api/models/load') bodies.push(JSON.parse(String(init?.body)));
+    if (['/api/models/load', '/api/hub/downloads'].includes(url) && init?.method === 'POST') bodies.push(JSON.parse(String(init?.body)));
     const fits = String(init?.body).includes('second-4B') || String(init?.body).includes('"force":true');
     if (url === '/api/models/load' && !fits) {
       return Promise.resolve(Response.json({ detail: 'It needs 40 GB.' }, { status: 409 }));
@@ -143,15 +143,16 @@ it('previews memory, warns, and saves settings for one model', async () => {
   };
   const info = {
     chosen, defaults: { context: 8192, temperature: 0.7 }, estimate, warning: null,
-    layers: 32, max_context: 40960,
+    layers: 32, max_context: 40960, gpu_total: 8 * GIB, ram_total: 32 * GIB, thinks: true,
+    lengths: [8192, 32768, 40960].map((tokens) => ({ tokens, fit: 'partial', gpu_share: tokens > 8192 ? 0.5 : 0.75 })),
   };
   RESPONSES['/api/models/settings'] = info;
   RESPONSES['/api/models/settings/preview'] = info;
   window.history.pushState({}, '', '/library');
   render(<App />);
   await userEvent.click(await screen.findByRole('button', { name: 'Settings for m' }));
-  expect(await screen.findByText('32 of 32 layers')).toBeTruthy();
-  expect(screen.getByText('Needs about 6 GB graphics memory')).toBeTruthy();
+  expect(await screen.findByText('32 of 32 layers fit')).toBeTruthy();
+  expect(screen.getByText('6.0 of 8 GB')).toBeTruthy();
   expect(screen.queryByRole('option', { name: /65,536/ })).toBeNull();
 
   RESPONSES['/api/models/settings/preview'] = { ...info, warning: 'Too much.' };
@@ -159,15 +160,20 @@ it('previews memory, warns, and saves settings for one model', async () => {
     screen.getByRole('combobox', { name: 'Conversation length' }), '40960',
   );
   expect(await screen.findByText('Too much.')).toBeTruthy();
-  await userEvent.click(screen.getByRole('checkbox', { name: 'Let the app choose' }));
+  expect(screen.getByRole('option', { name: '32,768 tokens, about 49 pages, 50% on the card' })).toBeTruthy();
+  await userEvent.click(screen.getByRole('radio', { name: '3 GB' }));
+  expect(screen.getByText('You changed 2 settings')).toBeTruthy();
+  expect(screen.queryByRole('switch', { name: 'Let the app choose the layers' })).toBeNull();
+  await userEvent.click(screen.getByRole('switch', { name: 'Advanced settings' }));
+  await userEvent.click(screen.getByRole('switch', { name: 'Let the app choose the layers' }));
   expect(screen.getByRole('slider', { name: 'Layers on the graphics card' })).toBeTruthy();
   await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Thinking' }), 'off');
-  await userEvent.type(screen.getByLabelText('Longest reply'), '900');
+  await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Longest reply' }), 'About a page');
   await userEvent.type(screen.getByLabelText('Stop at'), 'END{enter}');
   await userEvent.click(screen.getByRole('button', { name: 'Save' }));
   await waitFor(() => expect(screen.queryByText('Model settings')).toBeNull());
   expect(bodies.at(-1)).toEqual({
-    ...chosen, context: 40960, gpu_layers: 32, thinking: 'off', max_tokens: 900, stop: ['END'],
+    ...chosen, context: 40960, gpu_layers: 32, gpu_free: 3, thinking: 'off', max_tokens: 1000, stop: ['END'],
   });
 });
 
@@ -439,11 +445,11 @@ it('skips the initial duplicate preview and resets Creativity individually', asy
   window.history.pushState({}, '', '/library');
   render(<App />);
   await userEvent.click(await screen.findByRole('button', { name: 'Settings for m' }));
-  await screen.findByText('32 of 32 layers');
+  await screen.findByText('0.2, focused');
   await new Promise((resolve) => setTimeout(resolve, 200));
   expect(requests.filter((url) => url.startsWith('/api/models/settings/preview'))).toHaveLength(0);
 
-  await userEvent.click(screen.getByRole('button', { name: 'Use your usual setting (0.7)' }));
+  await userEvent.click(screen.getByRole('button', { name: 'Use the usual 0.7' }));
   await userEvent.click(screen.getByRole('button', { name: 'Save' }));
   await waitFor(() => expect(screen.queryByText('Model settings')).toBeNull());
   expect(bodies.at(-1)).toMatchObject({ temperature: null });
@@ -459,7 +465,7 @@ it("shows what a model's maker recommends, and warns about a file with no chat f
   };
   RESPONSES['/api/models/'] = [model];
   RESPONSES['/api/models/settings'] = {
-    chosen, defaults: { context: 4096, temperature: 1, top_p: 0.95 },
+    chosen, defaults: { context: 4096, temperature: 1, top_p: 0.95, top_k: 64, min_p: 0.05, repeat_penalty: 1 },
     recommended: { temperature: 1, top_k: 64 }, chat_format: false,
     estimate: { fit: 'gpu', gpu_memory: 4 * GIB, ram_memory: 0, gpu_share: 1 },
     warning: null, layers: 32, max_context: 4096,
@@ -467,17 +473,27 @@ it("shows what a model's maker recommends, and warns about a file with no chat f
   window.history.pushState({}, '', '/library');
   render(<App />);
   await userEvent.click(await screen.findByRole('button', { name: 'Settings for m' }));
-  expect(await screen.findByText("1, varied (recommended by the model's maker)")).toBeTruthy();
-  expect(screen.getByRole('option', { name: 'The most it was trained for (4,096 tokens)' })).toBeTruthy();
+  expect(await screen.findByText('1, varied')).toBeTruthy();
+  expect(screen.getByRole('option', { name: '4,096 tokens, about 6 pages, the most it was trained for' })).toBeTruthy();
   expect(screen.getByText(/doesn't say how to format a chat/)).toBeTruthy();
   // What the maker recommends is shown as it is, and can't be changed.
-  expect(screen.getByText('Creativity 1, Top K 64')).toBeTruthy();
-  await userEvent.click(screen.getByText('Advanced'));
-  expect(screen.getByLabelText('Top K').getAttribute('placeholder')).toBe("64, recommended by the model's maker");
-  expect(screen.getByLabelText('Min P').getAttribute('placeholder')).toBe('Decided by the engine');
+  expect(screen.getByText("1, the maker's advice")).toBeTruthy();
+  await userEvent.click(screen.getByRole('switch', { name: 'Advanced settings' }));
+  expect(screen.getByText("64, the maker's advice")).toBeTruthy();
+  expect(screen.getByRole('slider', { name: 'Top K' })).toHaveProperty('value', '64');
+  expect(screen.getByText('0.05')).toBeTruthy(); // Min P, as the engine has it
+
+  // Each setting says what up and down do.
+  const about = screen.getByRole('button', { name: 'About Top K' });
+  await userEvent.click(about);
+  expect(screen.getByText(/more words to choose from/)).toBeTruthy();
+  await userEvent.keyboard('{Escape}');
+  expect(screen.queryByText(/more words to choose from/)).toBeNull();
+  expect(screen.getByText('Model settings')).toBeTruthy();
 
   fireEvent.change(screen.getByLabelText('Creativity'), { target: { value: '0.3' } });
-  expect(screen.getByRole('button', { name: 'Use the recommended setting (1)' })).toBeTruthy();
+  await userEvent.click(screen.getByRole('button', { name: "Use the maker's" }));
+  expect(screen.getByText('1, varied')).toBeTruthy();
   await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
   RESPONSES['/api/models/'] = [];
 });
@@ -707,4 +723,41 @@ it('says what uses the graphics card and who waits, and can stop it', async () =
   };
   expect(await screen.findByText(/Another app is waiting for theirs/)).toBeTruthy();
   RESPONSES['/api/system/engine'] = engine;
+});
+
+it('downloads the helper that guesses ahead, and compares the speed', async () => {
+  const id = 'a/b/m.gguf';
+  const file = { repo_id: 'a/b', variant: 'mtp-m.gguf' };
+  RESPONSES['/api/models/'] = [{ id, name: 'm', quant: null, size: 4e9, params: null, fit: 'gpu', gpu_share: 1 }];
+  const info = {
+    chosen: { context: null, gpu_layers: null, small_cache: null, pictures: null, expert_cache: null, gpu_free: null, guess_ahead: null, temperature: null, thinking: null, max_tokens: null, top_p: null, top_k: null, min_p: null, repeat_penalty: null, seed: null, stop: null },
+    defaults: { context: 8192, temperature: 0.7, top_p: 0.95 }, warning: null, layers: 32, max_context: 8192,
+    estimate: { fit: 'gpu', gpu_memory: 4 * GIB, ram_memory: 0, gpu_share: 1 }, guesser: null, engine_guesses: true,
+  };
+  RESPONSES['/api/models/settings'] = info;
+  RESPONSES['/api/models/settings/preview'] = { ...info, guesser: 'file' };
+  RESPONSES['/api/models/settings/helper'] = { ...file, size: 5e8 };
+  RESPONSES['/api/models/settings/test'] = {
+    new: { speed: 20, guesses: true, error: null }, saved: { speed: 40, guesses: false, error: null },
+  };
+  window.history.pushState({}, '', '/library');
+  render(<App />);
+  await userEvent.click(await screen.findByRole('button', { name: 'Settings for m' }));
+  expect(await screen.findByText('Needs an extra file for this model, 500 MB.')).toBeTruthy();
+  const guess = () => screen.getByRole('switch', { name: 'Guess ahead to write faster' });
+  expect(guess()).toHaveProperty('disabled', true);
+  const before = RESPONSES['/api/hub/downloads'];
+  RESPONSES['/api/hub/downloads'] = [{ ...file, id: '1', status: 'done', error: null, received: 5e8, total: 5e8, speed: 0 }];
+  await userEvent.click(screen.getByRole('button', { name: 'Download' }));
+  expect(bodies).toContainEqual({ ...file, model: id });
+  await waitFor(() => expect(guess()).toHaveProperty('disabled', false));
+  await userEvent.click(guess());
+  await userEvent.click(screen.getByRole('button', { name: 'Test speed' }));
+  expect(await screen.findByText('15 words a second')).toBeTruthy();
+  expect(screen.getByText('30 words a second')).toBeTruthy();
+  // The numbers are for these settings only.
+  await userEvent.click(guess());
+  expect(screen.queryByText('15 words a second')).toBeNull();
+  RESPONSES['/api/hub/downloads'] = before;
+  RESPONSES['/api/models/'] = [];
 });
