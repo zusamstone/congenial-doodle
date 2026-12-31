@@ -135,8 +135,8 @@ class BuiltIn(ImageApp):
         advised, used = await super().recipes(model, kind, own)
         if kind != "sentences":
             return advised, used
-        # The engine knows how each of the newer models has to work, by its files. ComfyUI's
-        # advice for Z-Image, res_multistep, gives a picture full of noise here.
+        # The engine knows how each of the newer models has to work, by its files. Its own
+        # res_multistep, for one, gives a picture full of noise with Z-Image.
         changes: Dict[str, Any] = {"sampler": "", "scheduler": ""}
         if not fit.gpu_budget(await self._services.image_hardware()):
             changes |= {name: min(getattr(advised, name), PROCESSOR_SIDE)
