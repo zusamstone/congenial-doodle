@@ -55,3 +55,23 @@ export function FitBadge({ model }: { model: Shown }) {
     </span>
   );
 }
+
+const PICTURE_HINTS: Partial<Record<Fit, string>> = {
+  gpu: 'Everything fits on your graphics card, which is fastest.',
+  partial: "Works, but parts of the model go back and forth between system memory and your graphics card.",
+  cpu: 'A picture can take many minutes on the processor.',
+};
+
+/** The same for a model that makes pictures. */
+export function PictureFitBadge({ fit }: { fit: Fit }) {
+  const { text, hint, color, icon: Icon } = LABELS[fit];
+  return (
+    <span
+      title={PICTURE_HINTS[fit] ?? hint}
+      className={clsx('inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs font-medium whitespace-nowrap', color)}
+    >
+      <Icon className="size-3" aria-hidden="true" />
+      {fit === 'cpu' ? 'Slow, on processor' : text}
+    </span>
+  );
+}

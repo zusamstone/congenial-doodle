@@ -4,6 +4,7 @@ import base64
 from contextlib import aclosing
 from typing import Any, AsyncGenerator, Dict, List, Optional
 
+import psutil
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from loguru import logger
@@ -13,7 +14,6 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import attachments
-import image_apps
 from api.routes.chat import (
     DEFAULT_TITLE,
     ClosingStream,
@@ -27,11 +27,12 @@ from api.routes.chat import (
     _title_from,
     _versions,
 )
+from built_in_images import open_app
 from database.db import async_session_maker, get_db, why_not_saved
 from database.models import Chat, Message, utcnow
 from engine.runtime import EngineError
 from hub import fit
-from image_apps import ComfyUI, ImageAppError
+from image_apps import ComfyUI, ImageAppError, NothingChosen
 from image_prompts import LIST_SAMPLING, Kind, PromptWording, join, tidy, wording
 from services import NO_THINKING, Services, get_services, load_settings, load_workflow
 from utils.hardware_detection import free_graphics_memory
@@ -94,13 +95,14 @@ async def describe(
     return None if cut else tidy(text, kind, words.before) or None
 
 
-async def _both_fit(services: Services) -> bool:
+async def _both_fit(services: Services, needed: Optional[fit.Estimate]) -> bool:
     memory = services.engine.state().get("memory") or {}
     if services.engine.state()["status"] != "ready" or not memory:
         return False
-    return fit.room_for_pictures(
-        memory.get("gpu", 0), await asyncio.to_thread(free_graphics_memory)
-    )
+    on_gpu, free = memory.get("gpu", 0), await asyncio.to_thread(free_graphics_memory)
+    if needed is None:
+        return fit.room_for_pictures(on_gpu, free)
+    return fit.room_beside(needed, on_gpu, free, psutil.virtual_memory().available)
 
 
 async def _nothing_after() -> None:
@@ -116,15 +118,16 @@ async def make_picture(
 ) -> StreamingResponse:
     """
     Make a picture. Streams `user`, then `picture` with the stage and how far it is, and
-    finally `done` or `error`. Closing the connection stops the image app.
+    finally `done` or `error`. Closing the connection stops it.
     """
     chat = await _get_chat(db, chat_id)
-    settings = (await load_settings(db)).images
+    chosen = await load_settings(db)
+    settings = chosen.images
     workflow = await load_workflow(db)
-    if not settings.url:
-        raise HTTPException(409, "Connect an image app in Settings first.")
     try:
-        app = await image_apps.connect(settings.url)
+        app = await open_app(services, chosen)
+    except NothingChosen as error:
+        raise HTTPException(409, str(error)) from error
     except ImageAppError as error:
         raise HTTPException(502, str(error)) from error
     try:
@@ -216,7 +219,12 @@ async def make_picture(
                     logger.warning("Couldn't describe a picture: {}", error)
                 finally:
                     turn.release()
-            leaves = settings.make_room and not await _both_fit(services)
+            async with aclosing(app.set_up()) as downloading:
+                async for progress in downloading:
+                    yield _event("picture", stage="setting_up", progress=progress)
+            leaves = settings.make_room and not await _both_fit(
+                services, await app.estimate(settings)
+            )
             yield _event("picture", stage="making_room", progress=None)
             async with services.lend_card("Making a picture", leaves, release) as turn:
                 lent = True

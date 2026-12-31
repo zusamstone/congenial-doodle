@@ -15,6 +15,7 @@ import { api, errorText } from '@/utils/api';
 
 const STAGES: Record<PictureStage, string> = {
   describing: 'Writing the description',
+  setting_up: 'Setting up the image engine',
   making_room: 'Making room on the graphics card',
   making: 'Making the picture',
 };

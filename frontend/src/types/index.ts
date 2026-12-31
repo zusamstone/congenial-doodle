@@ -166,7 +166,7 @@ export interface AttachedFile {
 }
 
 /** What happens on the way to a picture. */
-export type PictureStage = 'describing' | 'making_room' | 'making';
+export type PictureStage = 'describing' | 'setting_up' | 'making_room' | 'making';
 
 export type ReplyEvent =
   | { type: 'user'; title: string; message: Message | null }
@@ -248,6 +248,10 @@ export interface ImageChoices {
 
 /** How pictures are made. Null is decided by the app. */
 export interface ImageSettings {
+  /** Null for the built-in generator, unless there is an address. */
+  source: 'built_in' | 'app' | null;
+  /** The id of a model of the built-in generator. Empty for the first one that is there. */
+  built_in_model: string;
   url: string | null;
   /** Empty for the one that is chosen in the image app. */
   model: string;
@@ -271,6 +275,8 @@ export interface ImageSettings {
 /** Whether pictures can be made right now, and with what. */
 export interface ImageAppState {
   connected: boolean;
+  /** Whether the app itself makes the pictures. Then connected means that it has a model. */
+  built_in?: boolean;
   name: string | null;
   problem: string | null;
   /** What went wrong when it gave the graphics card back. */
@@ -281,6 +287,43 @@ export interface ImageAppState {
   recipe: { width: number; height: number; steps: number; guidance: number } | null;
   /** What the model that will be used understands. */
   reads: { model: string; kind: ImageKind; sure: boolean } | null;
+}
+
+/** A model for the built-in image generator, and how it would run on this PC. */
+export interface ImageModel {
+  id: string;
+  name: string;
+  about: string;
+  /** Null for a file that the person added. */
+  license: string | null;
+  page: string | null;
+  size: number;
+  /** Less than the size when another model brought some of its files. */
+  to_download: number;
+  downloaded: boolean;
+  own: boolean;
+  /** Why a file that the person added doesn't work. */
+  problem: string | null;
+  fit: Fit;
+  gpu_memory: number;
+  ram_memory: number;
+}
+
+export interface BuiltInImagesState {
+  engine: {
+    status: 'idle' | 'installing' | 'error';
+    error: string | null;
+    received: number;
+    total: number;
+    installed: boolean;
+    backend: string | null;
+  };
+  models: ImageModel[];
+  recommended: string | null;
+  /** The id of the model that makes the pictures. */
+  chosen: string | null;
+  /** Where the person can put files of their own. */
+  folder: string;
 }
 
 export type ServerRecord = 'off' | 'requests' | 'text';

@@ -79,6 +79,13 @@ def get_engine_dir() -> Path:
     return get_data_dir() / "engine"
 
 
+def get_image_engine_dir() -> Path:
+    """
+    Get the directory that holds the downloaded stable-diffusion.cpp build
+    """
+    return get_data_dir() / "image-engine"
+
+
 def get_attachments_dir() -> Path:
     """
     Get the directory that holds externalized chat attachment blobs
@@ -114,6 +121,7 @@ def ensure_data_directories() -> None:
         get_database_dir(),
         get_attachments_dir(),
         get_engine_dir(),
+        get_image_engine_dir(),
         get_logs_dir(),
     ]
 

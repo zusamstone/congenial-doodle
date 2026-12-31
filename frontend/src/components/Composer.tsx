@@ -196,9 +196,12 @@ export function Composer({ starters = false, running, model, unsent = null, onSe
       )}
       {picture && imageApp && !imageApp.connected && (
         <p role="status" className="px-5 pt-2 text-xs text-warn">
-          {imageApp.problem ?? 'Pictures come from an image app on this PC, such as ComfyUI or Forge.'}{' '}
+          {imageApp.problem ??
+            (imageApp.built_in
+              ? 'Making pictures needs an image model.'
+              : 'Pictures come from an image app on this PC, such as ComfyUI or Forge.')}{' '}
           <Link className="underline" to="/settings#pictures">
-            {imageApp.problem ? 'Picture settings' : 'Connect one'}
+            {imageApp.problem ? 'Picture settings' : imageApp.built_in ? 'Choose one' : 'Connect one'}
           </Link>
         </p>
       )}

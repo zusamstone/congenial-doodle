@@ -34,6 +34,11 @@ PROCESS_MEMORY = GIB // 2
 # What common image models need to run without being moved in and out of the card, such as
 # FLUX.2 klein 4B, Z-Image Turbo in 8 bits and SDXL. Image apps don't tell it in advance.
 PICTURE_MEMORY = 12 * GIB
+# Working memory of the built-in image generator besides the files, for a picture of 1024 by
+# 1024: while it reads the description, draws, and turns the result into a picture.
+READING_BUFFER = GIB // 2
+DRAWING_BUFFER = 1 * GIB
+PAINTING_BUFFER = 3 * GIB
 # Experts are stored with slightly fewer bits than the rest of a model. In Q4_K_M files of
 # five models their share of the bytes was 0.94 to 1.0 of their share of the parameters.
 EXPERT_BYTES = 0.94
@@ -155,6 +160,20 @@ def gpu_budget(hardware: HardwareInfo) -> int:
     )
 
 
+def room_beside(
+    picture: "Estimate", chat_model_on_gpu: int, free: Optional[int], ram_free: int
+) -> bool:
+    """
+    The same for the built-in image generator, whose needs are known. Both can also run in
+    system memory.
+    """
+    if picture.ram_memory > ram_free:
+        return False
+    if not picture.gpu_memory or not chat_model_on_gpu:
+        return True
+    return free is not None and free >= picture.gpu_memory + GPU_RESERVE
+
+
 def room_for_pictures(chat_model_on_gpu: int, free: Optional[int]) -> bool:
     """
     Whether an image model can work next to the chat model that is loaded. `free` is the
@@ -239,6 +258,38 @@ def estimate(
     room = gpu - needs_gpu if hardware.unified_memory else ram_budget(hardware.ram_total)
     fit = TOO_BIG if over_gpu or ram > room else PARTIAL if share else CPU
     return Estimate(fit, needs_gpu, ram, round(share, 3), over_gpu)
+
+
+@dataclass(frozen=True)
+class PictureNeeds:
+    """The files of an image model, in bytes, and the side of the pictures it makes."""
+
+    reading: int  # The part that understands the description
+    drawing: int
+    side: int
+
+
+def estimate_picture(needs: PictureNeeds, hardware: HardwareInfo) -> Estimate:
+    """
+    Say how the built-in image generator would run a model. It does one thing after the
+    other, reading, drawing and painting, and only has the files for that in memory. What
+    doesn't fit on the card waits in system memory, which is slower.
+    """
+    area = (needs.side / 1024) ** 2
+    most = max(
+        needs.reading + READING_BUFFER,
+        needs.drawing + int(DRAWING_BUFFER * area),
+        int(PAINTING_BUFFER * area),
+    )
+    gpu = gpu_budget(hardware)
+    if gpu >= most:
+        return Estimate(GPU, most, 0, 1)
+    ram = max(needs.reading, needs.drawing) + PROCESS_MEMORY
+    # Less than this doesn't even hold what is being calculated.
+    if gpu < int(DRAWING_BUFFER * area) + GIB // 2:
+        ram, gpu = most + PROCESS_MEMORY, 0
+    fit = TOO_BIG if ram > ram_budget(hardware.ram_total) else PARTIAL if gpu else CPU
+    return Estimate(fit, gpu, ram, round(gpu / most, 3))
 
 
 @dataclass

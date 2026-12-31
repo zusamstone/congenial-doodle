@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { LoaderCircle } from 'lucide-react';
 import type { ImageAppState, ImageSettings } from '@/types';
 import { api, errorText } from '@/utils/api';
+import { BuiltInImages } from './BuiltInImages';
 import { ImageStyles } from './ImageStyles';
 import { ImageWording } from './ImageWording';
 
@@ -16,7 +17,7 @@ interface Props {
   save: (images: ImageSettings) => Promise<boolean>;
 }
 
-/** Connects the image app that makes the pictures, and chooses how it makes them. */
+/** Chooses the built-in generator or an image app to make the pictures, and chooses how it makes them. */
 export function ImageAppSettings({ images, save }: Props) {
   const [app, setApp] = useState<ImageAppState | null>(null);
   const [busy, setBusy] = useState(false);
@@ -42,14 +43,18 @@ export function ImageAppSettings({ images, save }: Props) {
     during(async () => {
       if (await save({ ...images, ...changes })) await look();
     });
-  const connect = (url: string) => change({ url, model: '' });
+  const connect = (url: string) => change({ url, model: '', source: 'app' });
+  const builtIn = images.source === 'built_in' || (!images.source && !images.url);
+  // Numbers that were chosen for the models of one are wrong for those of the other.
+  const choose = (source: 'built_in' | 'app') =>
+    change({ source, width: null, height: null, steps: null, guidance: null });
 
   const find = () =>
     during(async () => {
       const found = await api.get<{ url: string; name: string }[]>('/images/find');
       if (!found.length) {
         setNote({ text: 'No open image app found. Start it, or enter its address below.', bad: true });
-      } else if (await save({ ...images, url: found[0].url, model: '' })) await look();
+      } else if (await save({ ...images, url: found[0].url, model: '', source: 'app' })) await look();
     });
   const takeWorkflow = () =>
     during(async () => {
@@ -89,12 +94,33 @@ export function ImageAppSettings({ images, save }: Props) {
   const sizes = SIZES.map(([width, height]) => `${width}x${height}`);
   return (
     <>
-      <p className="text-sm text-muted">
-        Pictures in chats are made by an image app that you run on this PC: ComfyUI, or a Stable
-        Diffusion web UI such as Forge, SD.Next or AUTOMATIC1111. Those web UIs have to be started
-        with <code>--api</code>.
-      </p>
-      <div className="space-y-1.5">
+      <fieldset className="space-y-2">
+        <legend className="mb-1.5 text-sm font-medium">What makes the pictures in chats</legend>
+        {([
+          ['built_in', 'Congenial Doodle', 'Nothing else to install. You only download an image model.'],
+          ['app', 'An image app that you run', 'ComfyUI, or a Stable Diffusion web UI such as Forge, SD.Next or AUTOMATIC1111, on this PC.'],
+        ] as const).map(([source, name, hint]) => (
+          <label key={source} className="flex gap-3 text-sm">
+            <input
+              type="radio"
+              name="image-source"
+              className="mt-1 accent-accent"
+              checked={builtIn === (source === 'built_in')}
+              disabled={busy}
+              onChange={() => void choose(source)}
+            />
+            <span>
+              {name}
+              <span className="block text-xs text-muted">{hint}</span>
+            </span>
+          </label>
+        ))}
+      </fieldset>
+
+      {builtIn && <BuiltInImages busy={busy} change={change} onModels={look} />}
+      {builtIn && note && <p role="alert" className="text-xs text-bad">{note.text}</p>}
+
+      {!builtIn && <div className="space-y-1.5">
         <label htmlFor="image-app" className="block text-sm font-medium">
           Address of the image app
         </label>
@@ -127,7 +153,10 @@ export function ImageAppSettings({ images, save }: Props) {
             {note.text}
           </p>
         )}
-      </div>
+        <p className="text-xs text-muted">
+          Web UIs have to be started with <code>--api</code>.
+        </p>
+      </div>}
 
       {app?.connected && app.takes_workflows && (
         <div className="space-y-1.5">
@@ -152,7 +181,7 @@ export function ImageAppSettings({ images, save }: Props) {
 
       {app?.connected && !usesWorkflow && (
         <>
-          <label className="block space-y-1.5">
+          {!builtIn && <label className="block space-y-1.5">
             <span className="block text-sm font-medium">Image model</span>
             <select
               className="field"
@@ -169,7 +198,7 @@ export function ImageAppSettings({ images, save }: Props) {
                 </option>
               ))}
             </select>
-          </label>
+          </label>}
           <label className="block space-y-1.5">
             <span className="block text-sm font-medium">Size</span>
             <select
@@ -181,7 +210,9 @@ export function ImageAppSettings({ images, save }: Props) {
                 void change(height ? { width, height } : { width: null, height: null });
               }}
             >
-              <option value="">Automatic</option>
+              <option value="">
+                Automatic{app.recipe && !size ? ` (${app.recipe.width} × ${app.recipe.height})` : ''}
+              </option>
               {[...new Set([...sizes, ...(size ? [size] : [])])].map((value) => {
                 const [width, height] = value.split('x').map(Number);
                 return (
@@ -231,7 +262,7 @@ export function ImageAppSettings({ images, save }: Props) {
         </label>
         <p className="text-xs text-muted">
           If both models don't fit, the chat model leaves while a picture is made and comes back by
-          itself. Turn it off if your image app uses another graphics card.
+          itself.{!builtIn && ' Turn it off if your image app uses another graphics card.'}
         </p>
       </div>
     </>

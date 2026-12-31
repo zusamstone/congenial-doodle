@@ -306,14 +306,14 @@ def _extract(archive: Path, folder: Path) -> None:
             bundle.extractall(folder, filter="data")
 
 
-def _unpack(archives: List[Path], folder: Path) -> Path:
-    """Unpack all archives and return the server. Libraries must sit next to it."""
+def _unpack(archives: List[Path], folder: Path, name: str = SERVER_NAME) -> Path:
+    """Unpack all archives and return the program. Libraries must sit next to it."""
     for archive in archives:
         _extract(archive, folder)
         archive.unlink()
-    server = next(folder.rglob(SERVER_NAME), None)
+    server = next(folder.rglob(name), None)
     if server is None:
-        raise EngineError("The llama.cpp download didn't contain its server.")
+        raise EngineError(f"The engine's download didn't contain {name}.")
     for library in [*folder.rglob("*.dll"), *folder.rglob("*.so*")]:
         if library.parent != server.parent:
             shutil.move(str(library), server.parent / library.name)
@@ -334,7 +334,7 @@ async def _download(
                 report(len(chunk))
     expected = asset.get("digest") or ""
     if expected.startswith("sha256:") and digest.hexdigest() != expected[7:]:
-        raise EngineError("The llama.cpp download was damaged. Try again.")
+        raise EngineError("The engine's download was damaged. Try again.")
 
 
 async def install(

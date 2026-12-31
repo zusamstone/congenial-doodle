@@ -26,7 +26,7 @@ function describe(download: Download): string {
   }
 }
 
-function Item({ download }: { download: Download }) {
+export function Item({ download }: { download: Download }) {
   const { refreshDownloads } = useApp();
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);

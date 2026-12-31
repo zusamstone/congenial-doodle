@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
+import image_models
 from database.db import get_db
 from hub import client
 from hub.downloads import DownloadError, DownloadManager, safe_target
@@ -76,14 +77,41 @@ def _folder_for(
     return settings.download_path()
 
 
+async def _download_image_model(
+    name: str, services: Services, settings: AppSettings
+) -> Dict[str, Any]:
+    model = next((one for one in image_models.CATALOG if one.name == name), None)
+    if model is None:
+        raise HTTPException(404, "There is no such image model.")
+    # One that isn't finished goes on where it is, also when new models go elsewhere now.
+    begun = next((
+        one for one in services.downloads.downloads.values()
+        if (one.repo_id, one.variant) == (image_models.DOWNLOAD, name) and one.status != "done"
+        and one.root in settings.image_folders()
+    ), None)
+    if begun:
+        root, files = begun.root, begun.files
+    else:
+        root = settings.image_folder()
+        left = await asyncio.to_thread(image_models.missing, model, settings.image_folders())
+        files = [file.to_download() for file in left]
+    if not files:
+        raise HTTPException(409, "This image model is there already.")
+    # So that the first picture doesn't have to wait for it.
+    services.image_engine.prepare_soon(await services.hardware())
+    return services.downloads.start(image_models.DOWNLOAD, name, files, root).to_dict()
+
+
 @router.post("/downloads", status_code=202)
 async def start_download(
     request: DownloadRequest,
     services: Services = Depends(get_services),
     db: AsyncSession = Depends(get_db),
 ) -> Dict[str, Any]:
-    """Download one version of a model."""
+    """Download one version of a model, or an image model for the built-in generator."""
     try:
+        if request.repo_id == image_models.DOWNLOAD:
+            return await _download_image_model(request.variant, services, await load_settings(db))
         # Look the files up again rather than trusting the request for them.
         model = await client.details(request.repo_id, await services.usable_hardware())
         variant = next((v for v in model["variants"] if v["name"] == request.variant), None)
@@ -108,7 +136,19 @@ async def pause_download(download_id: str, services: Services = Depends(get_serv
 
 
 @router.delete("/downloads/{download_id}", status_code=204)
-async def remove_download(download_id: str, services: Services = Depends(get_services)) -> None:
+async def remove_download(
+    download_id: str, services: Services = Depends(get_services),
+    db: AsyncSession = Depends(get_db),
+) -> None:
     """Clear a finished download, or give up on one and delete what is there of it."""
+    download = services.downloads.downloads.get(download_id)
     if not await services.downloads.remove(download_id):
         raise HTTPException(404, "Download not found")
+    if download and download.repo_id == image_models.DOWNLOAD and download.status != "done":
+        # Its complete files are only of use to another image model.
+        model = next((one for one in image_models.CATALOG if one.name == download.variant), None)
+        keep = services.downloads.unfinished(image_models.DOWNLOAD)
+        if model:
+            await asyncio.to_thread(
+                image_models.delete, model, (await load_settings(db)).image_folders(), keep
+            )

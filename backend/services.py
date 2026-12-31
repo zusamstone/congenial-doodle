@@ -24,11 +24,14 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+import image_models
 import library
 import lm_studio
 from card import GraphicsCard, Turn
 from database.db import async_session_maker
 from database.models import Setting
+from engine import image_runtime
+from engine.image_runtime import ImageEngine
 from engine.runtime import EngineError
 from engine.server import Engine
 from hub import client
@@ -125,6 +128,14 @@ class AppSettings(BaseModel):
         """The folder for new models."""
         return Path(self.download_dir) if self.download_dir else self.models_path()
 
+    def image_folders(self) -> List[Path]:
+        """Where the built-in image generator looks for models."""
+        return image_models.folders(self.own_folders())
+
+    def image_folder(self) -> Path:
+        """The folder for new image models."""
+        return self.download_path() / image_models.FOLDER
+
     def lm_studio_path(self) -> Optional[Path]:
         """LM Studio's folder, unless its models are in the models folder already."""
         folder = lm_studio.models_folder() if self.lm_studio else None
@@ -186,7 +197,9 @@ class AppSettings(BaseModel):
         for prefix, root in roots.items():
             try:
                 found += library.list_models(
-                    root, hardware, self.context, own, prefix, self._within(root, roots)
+                    root, hardware, self.context, own, prefix,
+                    # One part of an image model is a small chat model, but not for chats.
+                    [*self._within(root, roots), root / image_models.FOLDER],
                 )
             except OSError as error:
                 # Such as a drive that was unplugged. The other folders still work.
@@ -382,6 +395,7 @@ class Services:
 
     def __init__(self) -> None:
         self.engine = Engine()
+        self.image_engine = ImageEngine()
         self.card = GraphicsCard()  # Take a turn before using or changing the loaded model
         self.image_note: Optional[str] = None  # What went wrong when the image app gave it back
         self._endings: Set["asyncio.Task[None]"] = set()
@@ -405,6 +419,14 @@ class Services:
         """The hardware that models can really run on, for every estimate of what fits."""
         hardware = await self.hardware()
         return replace(hardware, gpus=[]) if self.engine.gpu_unusable() else hardware
+
+    async def image_hardware(self) -> HardwareInfo:
+        """The same for the built-in image generator, whose engine is another one."""
+        installed = await asyncio.to_thread(image_runtime.installed)
+        if installed is None:
+            return await self.usable_hardware()
+        hardware = await self.hardware()
+        return hardware if installed["devices"] else replace(hardware, gpus=[])
 
     async def unload_when_idle(self) -> None:
         """Free the memory of a model that hasn't been used for a while. Runs forever."""
@@ -506,6 +528,7 @@ class Services:
     async def shutdown(self) -> None:
         for ending in self._endings:
             ending.cancel()
+        await self.image_engine.shutdown()
         await self.downloads.shutdown()
         await self.engine.unload()
 

@@ -13,13 +13,25 @@ import random
 import re
 import uuid
 from contextlib import suppress
-from typing import Any, AsyncGenerator, Awaitable, Callable, Dict, Iterator, List, Optional, Tuple
+from typing import (
+    Any,
+    AsyncGenerator,
+    Awaitable,
+    Callable,
+    Dict,
+    Iterator,
+    List,
+    Literal,
+    Optional,
+    Tuple,
+)
 from urllib.parse import urlparse
 
 import httpx
 from loguru import logger
 from pydantic import BaseModel, Field, field_validator
 
+from hub.fit import Estimate
 from image_prompts import STARTER_STYLES, Kind, Reads, Style, Wording, guess, join
 
 # Where these apps are found unless the person changed it.
@@ -40,6 +52,10 @@ _SMALL = re.compile(
 
 class ImageAppError(Exception):
     """A problem with the image app, worded for the person."""
+
+
+class NothingChosen(ImageAppError):
+    """There is no image app or image model yet."""
 
 
 async def _wait_for_memory(
@@ -70,6 +86,9 @@ def local_address(value: str) -> str:
 class ImageSettings(BaseModel):
     """How pictures are made. What is None is decided by the app."""
 
+    # None for the built-in generator, unless there is an address from before it existed.
+    source: Optional[Literal["built_in", "app"]] = None
+    built_in_model: str = Field("", max_length=500)  # Empty for the first one that is there
     url: Optional[str] = None
     model: str = Field("", max_length=500)  # Empty for the one that is chosen in the app
     width: Optional[int] = Field(None, ge=256, le=4096, multiple_of=8)
@@ -88,6 +107,9 @@ class ImageSettings(BaseModel):
     @classmethod
     def _local(cls, value: Optional[str]) -> Optional[str]:
         return local_address(value) if value and value.strip() else None
+
+    def uses_built_in(self) -> bool:
+        return self.source == "built_in" or (self.source is None and not self.url)
 
     def all_styles(self) -> List[Style]:
         return STARTER_STYLES if self.styles is None else self.styles
@@ -285,6 +307,19 @@ class ImageApp:
     async def with_model(self, settings: ImageSettings) -> ImageSettings:
         """The settings with the name of the model that will be used, as far as it is known."""
         raise NotImplementedError
+
+    async def recipe(self, settings: ImageSettings) -> Recipe:
+        """The numbers for a picture with these settings."""
+        return recipe_for(await self.with_model(settings))
+
+    async def estimate(self, settings: ImageSettings) -> Optional[Estimate]:
+        """The memory that a picture takes, or None because most apps don't tell."""
+        return None
+
+    async def set_up(self) -> AsyncGenerator[Optional[float], None]:
+        """Yields how far it is, if something has to be downloaded first."""
+        return
+        yield
 
     async def _about(self, model: str, folder: str = "checkpoints") -> Dict[str, Any]:
         """What the file of a model says about itself. Often that is nothing."""

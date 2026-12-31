@@ -38,7 +38,7 @@ def safe_target(root: Path, repo_id: str, file_path: str) -> Path:
 
 @dataclass
 class Download:
-    """One model version being downloaded."""
+    """One model version being downloaded. A file can be from a repository of its own."""
 
     repo_id: str
     variant: str
@@ -55,11 +55,15 @@ class Download:
     def total(self) -> int:
         return sum(file["size"] for file in self.files)
 
+    def target(self, file: Dict[str, Any]) -> Path:
+        """Where a file goes."""
+        return safe_target(self.root, file.get("repo_id") or self.repo_id, file["path"])
+
     def on_disk(self) -> int:
         """How much of it is there already."""
         size = 0
         for file in self.files:
-            target = safe_target(self.root, self.repo_id, file["path"])
+            target = self.target(file)
             for path in (target, _part_of(target)):
                 if path.is_file():
                     size += min(path.stat().st_size, file["size"])
@@ -133,6 +137,13 @@ class DownloadManager:
     def list(self) -> List[Dict[str, Any]]:
         return [download.to_dict() for download in self.downloads.values()]
 
+    def unfinished(self, repo_id: str) -> List[str]:
+        """The versions of a repository that are still being downloaded, or may be continued."""
+        return [
+            download.variant for download in self.downloads.values()
+            if download.repo_id == repo_id and download.status != "done"
+        ]
+
     def start(
         self, repo_id: str, variant: str, files: List[Dict[str, Any]], root: Path
     ) -> Download:
@@ -143,9 +154,9 @@ class DownloadManager:
                     return existing
                 self._forget_changed(existing, files)
                 del self.downloads[existing.id]
-        for file in files:
-            safe_target(root, repo_id, file["path"])
         download = Download(repo_id=repo_id, variant=variant, files=files, root=root)
+        for file in files:
+            download.target(file)
         self.downloads[download.id] = download
         download.task = asyncio.create_task(self._run(download))
         self._write_notes()
@@ -162,9 +173,7 @@ class DownloadManager:
             new = now.get(file["path"])
             same = new and (new["size"], new.get("sha256")) == (file["size"], file.get("sha256"))
             if not same:
-                _part_of(safe_target(earlier.root, earlier.repo_id, file["path"])).unlink(
-                    missing_ok=True
-                )
+                _part_of(earlier.target(file)).unlink(missing_ok=True)
 
     async def pause(self, download_id: str) -> bool:
         """Stop a download. What is there already stays, to continue later."""
@@ -191,10 +200,10 @@ class DownloadManager:
     @staticmethod
     def _delete_files(download: Download) -> None:
         for file in download.files:
-            target = safe_target(download.root, download.repo_id, file["path"])
+            target = download.target(file)
             _part_of(target).unlink(missing_ok=True)
         for file in download.files:
-            target = safe_target(download.root, download.repo_id, file["path"])
+            target = download.target(file)
             library.delete_incomplete(download.root, target)
 
     async def shutdown(self) -> None:
@@ -233,7 +242,7 @@ class DownloadManager:
         download.root.mkdir(parents=True, exist_ok=True)
         remaining = 0
         for file in download.files:
-            target = safe_target(download.root, download.repo_id, file["path"])
+            target = download.target(file)
             if target.exists():
                 continue
             part = _part_of(target)
@@ -246,14 +255,15 @@ class DownloadManager:
             )
 
     async def _fetch(self, download: Download, file: Dict[str, Any], before: int) -> None:
-        target = safe_target(download.root, download.repo_id, file["path"])
+        target = download.target(file)
         if target.exists() and target.stat().st_size == file["size"]:
             return
         target.parent.mkdir(parents=True, exist_ok=True)
         part = _part_of(target)
         # The exact version that the size and checksum are of, when that is known.
         revision = quote(str(file.get("revision") or "main"), safe="")
-        url = f"{client.HUB_URL}/{download.repo_id}/resolve/{revision}/{quote(file['path'])}"
+        repo_id = file.get("repo_id") or download.repo_id
+        url = f"{client.HUB_URL}/{repo_id}/resolve/{revision}/{quote(file['path'])}"
 
         attempt = 0
         while not part.exists() or part.stat().st_size < file["size"]:
