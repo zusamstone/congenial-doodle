@@ -222,7 +222,9 @@ async def _prune_unused_blobs(db: AsyncSession) -> None:
     keep = {
         file["blob"]
         for extra in rows
-        for file in (extra or {}).get("files", [])
+        # Other versions of a made picture have files too.
+        for version in [extra or {}, *(old["extra"] for old in (extra or {}).get("others", []))]
+        for file in version.get("files", [])
         if isinstance(file.get("blob"), str)
     }
     await asyncio.to_thread(attachments.prune_blobs, keep)
@@ -265,7 +267,11 @@ def _build_turns(
                 shown.append({"name": file["name"]})
         turns.append(Turn(
             message.id, message.role, attachments.with_files(message.content, shown),
-            tuple(file["picture"] for file in shown if isinstance(file.get("picture"), str)),
+            # Chat formats only have a place for pictures in what the person says.
+            tuple(
+                file["picture"] for file in shown
+                if message.role == "user" and isinstance(file.get("picture"), str)
+            ),
         ))
     return turns
 
