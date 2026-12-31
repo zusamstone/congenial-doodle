@@ -105,6 +105,14 @@ def expert_memory(file_size: int, params: Optional[int], shape: Optional[Shape])
     return int(weights * min(MOST_EXPERTS, share * EXPERT_BYTES))
 
 
+def usable_context(context: int, shape: Optional[Shape]) -> int:
+    """
+    The context a model gets when this one is asked for. llama.cpp never lets a chat grow
+    past what the model was trained for, but it does take the memory for all that was asked.
+    """
+    return min(context, shape.trained_context) if shape and shape.trained_context else context
+
+
 def model_memory(
     file_size: int,
     params: Optional[int] = None,
@@ -118,7 +126,7 @@ def model_memory(
     """
     file_size -= table_on_disk(file_size, shape)
     if shape:
-        cache = shape.cache_size(min(context, shape.trained_context or context))
+        cache = shape.cache_size(usable_context(context, shape))
     else:
         effective_params = params or file_size / Q4_BYTES_PER_PARAM
         # About 1 GiB for an 8B model at 8K context, growing slower than the model does.

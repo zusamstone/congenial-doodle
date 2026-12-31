@@ -138,9 +138,12 @@ def check(client: httpx.Client) -> None:
     saved = ok(client.put("/api/models/settings", params=which, json=chosen)).json()
     print("Settings:", saved)
     assert saved["max_context"] >= 4096 and saved["estimate"]["ram_memory"] > 0
+    # Read from the file itself, past its vocabulary.
+    assert saved["chat_format"] is True and saved["recommended"] == {}, saved
     state = ok(client.post("/api/models/load", json=which)).json()
     print("Engine:", state)
     assert state["status"] == "ready" and state["context"] == 4096
+    assert state["chat_format"] is True, state
     assert state["memory"]["ram"] > 50e6, "The engine's memory report wasn't understood"
 
     chat = ok(client.post("/api/chat/", json={})).json()
@@ -155,6 +158,23 @@ def check(client: httpx.Client) -> None:
     print("Reply:", text)
     assert text.strip()
     assert len(ok(client.get(f"/api/chat/{chat['id']}/messages")).json()) == 2
+
+    # More context than the model was trained for is never asked of the engine.
+    ok(client.put("/api/models/settings", params=which, json={**chosen, "context": 65536}))
+    state = ok(client.post("/api/models/load", json={**which, "force": True})).json()
+    assert state["context"] == saved["max_context"], state
+    ok(client.put("/api/models/settings", params=which, json=chosen))
+    ok(client.post("/api/models/load", json=which))
+
+    # A question that got no answer must not block a chat, whatever the model's format.
+    stopped = ok(client.post("/api/chat/", json={})).json()["id"]
+    with client.stream(
+        "POST", f"/api/chat/{stopped}/reply", json={"content": "My name is Anna."}
+    ) as response:
+        next(response.iter_lines())  # Closed before the first word
+    time.sleep(1)
+    events = ok(client.post(f"/api/chat/{stopped}/reply", json={"content": "Say hi."}))
+    assert json.loads(events.text.splitlines()[-1])["type"] == "done", events.text
 
     # Another program names the model. Off until it is turned on.
     ask = {"model": Path(which["model"]).stem, "max_tokens": 8,

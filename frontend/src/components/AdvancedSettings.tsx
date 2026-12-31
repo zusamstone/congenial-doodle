@@ -7,13 +7,18 @@ interface Props {
   defaults: ModelSettingsInfo['defaults'];
   /** Whether the model has experts that the graphics card could keep. */
   hasExperts?: boolean;
+  recommended: NonNullable<ModelSettingsInfo['recommended']>;
   change: (changes: Partial<ModelChoices>) => void;
 }
 
 type NumberName = 'max_tokens' | 'top_p' | 'top_k' | 'min_p' | 'repeat_penalty' | 'seed';
 
 /** Everything most people never need, folded away. An empty field is decided for them. */
-export function AdvancedSettings({ choices, defaults, hasExperts, change }: Props) {
+export function AdvancedSettings({ choices, defaults, recommended, hasExperts, change }: Props) {
+  /** What applies while a field is empty. */
+  const usual = (name: 'top_p' | 'top_k' | 'min_p' | 'repeat_penalty', otherwise: string) =>
+    recommended[name] === undefined ? otherwise : `${recommended[name]}, recommended by the model's maker`;
+
   // One stop text per line. Kept as typed, so that a new line doesn't disappear.
   const [stop, setStop] = useState((choices.stop ?? []).join('\n'));
   const shownStop = choices.stop === null && !stop.trim() ? '' : stop;
@@ -82,10 +87,10 @@ export function AdvancedSettings({ choices, defaults, hasExperts, change }: Prop
           </label>
         )}
         {number('max_tokens', 'Longest reply', 'In tokens. A token is about three quarters of a word. Thinking counts too.', 'No limit', { min: 16, max: 1048576, step: 1 })}
-        {number('top_p', 'Top P', 'Only picks from the likeliest words that together reach this chance. Lower is safer.', `${defaults.top_p}`, { min: 0.01, max: 1, step: 0.01 })}
-        {number('top_k', 'Top K', 'Only picks from this many of the likeliest words. 0 turns it off.', 'Decided by the engine', { min: 0, max: 1000, step: 1 })}
-        {number('min_p', 'Min P', 'Leaves out words that are this much less likely than the best one.', 'Decided by the engine', { min: 0, max: 1, step: 0.01 })}
-        {number('repeat_penalty', 'Repeat penalty', 'Above 1 makes the model repeat itself less. Try 1.1 when it goes in circles.', 'Decided by the engine', { min: 0.5, max: 2, step: 0.05 })}
+        {number('top_p', 'Top P', 'Only picks from the likeliest words that together reach this chance. Lower is safer.', usual('top_p', `${defaults.top_p}`), { min: 0.01, max: 1, step: 0.01 })}
+        {number('top_k', 'Top K', 'Only picks from this many of the likeliest words. 0 turns it off.', usual('top_k', 'Decided by the engine'), { min: 0, max: 1000, step: 1 })}
+        {number('min_p', 'Min P', 'Leaves out words that are this much less likely than the best one.', usual('min_p', 'Decided by the engine'), { min: 0, max: 1, step: 0.01 })}
+        {number('repeat_penalty', 'Repeat penalty', 'Above 1 makes the model repeat itself less. Try 1.1 when it goes in circles.', usual('repeat_penalty', 'Decided by the engine'), { min: 0.5, max: 2, step: 0.05 })}
         {number('seed', 'Seed', 'The same number gives the same answer to the same question. Empty gives a new one each time.', 'Random', { min: 0, max: 4294967294, step: 1 })}
         <label className="block space-y-1">
           <span className="block text-sm font-medium">Stop at</span>
