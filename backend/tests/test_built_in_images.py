@@ -132,6 +132,7 @@ def test_makes_a_picture(built_in: TestClient) -> None:
     assert state["connected"] and state["built_in"] and state["reads"]["kind"] == "sentences"
     assert state["recipe"]["width"] == state["recommended"]["height"] == 512  # No card here
     assert "dpm++2m" in state["samplers"] and state["recipe"]["scheduler"] == ""
+    assert state["recipe"]["sampler"] == ""
     chat = new_chat(built_in)
     events = make(built_in, chat, content="Een kat, é <lora:/etc/passwd:1> --help")
     message = events[-1]["message"]
