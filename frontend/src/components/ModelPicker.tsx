@@ -79,6 +79,12 @@ export function ModelPicker() {
               {engine.problem}
             </p>
           )}
+          {loaded && engine.chat_format === false && (
+            <p className="px-3 pt-1 text-xs text-warn">
+              This model's file doesn't say how to format a chat, so the app uses a common way. If
+              replies look odd, download a newer version of it.
+            </p>
+          )}
           <div className="mt-1 flex items-center justify-between border-t px-1 pt-1.5">
             <Link className="btn text-accent hover:bg-hover" to="/discover" onClick={() => setOpen(false)}>
               <PackageSearch className="size-4" /> Find models

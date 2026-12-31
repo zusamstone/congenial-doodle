@@ -8,6 +8,8 @@ export interface Estimate {
   gpu_share: number;
   /** Whether a split chosen by hand asks too much of the graphics card. */
   over_gpu?: boolean;
+  /** Whether only the model's experts wait in system memory, which costs less speed. */
+  experts_in_ram?: boolean;
 }
 
 /** What the person chose for one model. Null is decided for them. */
@@ -18,6 +20,8 @@ export interface ModelChoices {
   small_cache: boolean | null;
   /** False leaves out the part of the model that sees pictures. */
   pictures: boolean | null;
+  /** Whether the engine keeps the experts that are used most on the graphics card. */
+  expert_cache: boolean | null;
   temperature: number | null;
   thinking: 'off' | 'brief' | 'long' | null;
   max_tokens: number | null;
@@ -34,13 +38,20 @@ export interface ModelSettingsInfo {
   /** Where the model's file is on the disk. */
   path?: string;
   chosen: ModelChoices;
+  /** What applies where nothing was chosen: the maker's advice, or else the usual settings. */
   defaults: { context: number; temperature: number; top_p: number };
+  /** The settings that the model's maker put in its file. */
+  recommended?: Partial<Record<'temperature' | 'top_p' | 'top_k' | 'min_p' | 'repeat_penalty', number>>;
+  /** False when the file doesn't say how to format a chat. Null when it can't be read. */
+  chat_format?: boolean | null;
   estimate: Estimate;
   warning: string | null;
   /** Null when there is no graphics card to put layers on. */
   layers: number | null;
   max_context: number | null;
   sees_pictures?: boolean;
+  /** Whether the model is a mixture of experts, on a PC with a graphics card. */
+  has_experts?: boolean;
 }
 
 /** How replies in one chat are written. Null follows the model's settings. */
@@ -188,6 +199,8 @@ export interface EngineState {
   card?: (CardUse & { can_stop: boolean }) | null;
   /** The other apps and jobs that wait for their turn. */
   waiting?: CardUse[];
+  /** False when the loaded model's file doesn't say how to format a chat. */
+  chat_format?: boolean | null;
   /** Why the best engine for this PC can't use its graphics card. */
   problem?: string | null;
 }

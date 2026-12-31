@@ -30,6 +30,7 @@ from database.db import async_session_maker, get_db, why_not_saved
 from database.models import Chat, Folder, Message, Summary, utcnow
 from engine.runtime import EngineError
 from engine.server import ContextFullError
+from hub import gguf
 from services import (
     AppSettings,
     ReplyStyle,
@@ -375,20 +376,32 @@ async def delete_chat(chat_id: int, db: AsyncSession = Depends(get_db)) -> None:
 
 
 @router.get("/{chat_id}/style")
-async def get_style(chat_id: int, db: AsyncSession = Depends(get_db)) -> ReplyStyle:
-    """How replies in this chat are written. What is left out follows the model's settings."""
+async def get_style(
+    chat_id: int,
+    model: Optional[str] = Query(None, max_length=1000),
+    db: AsyncSession = Depends(get_db),
+) -> ReplyStyle:
+    """
+    How replies in this chat are written when this model writes them. What is left out
+    follows the model's settings.
+    """
     await _get_chat(db, chat_id)
-    return await load_style(db, chat_id)
+    return (await load_style(db, chat_id)).for_model(model)
 
 
 @router.put("/{chat_id}/style")
 async def put_style(
-    chat_id: int, style: ReplyStyle, db: AsyncSession = Depends(get_db)
+    chat_id: int,
+    style: ReplyStyle,
+    model: Optional[str] = Query(None, max_length=1000),
+    db: AsyncSession = Depends(get_db),
 ) -> ReplyStyle:
+    """Save the style. The creativity is kept for this model, and for this chat only."""
     await _get_chat(db, chat_id)
-    await save_style(db, chat_id, style)
+    stored = (await load_style(db, chat_id)).with_choice(style, model)
+    await save_style(db, chat_id, stored)
     await db.commit()
-    return style
+    return stored.for_model(model)
 
 
 @router.get("/{chat_id}/messages", response_model=List[MessageResponse])
@@ -809,7 +822,12 @@ async def _reply(
             )
     settings = await load_settings(db)
     chosen = await load_model_settings(db, services.engine.model or "")
-    sampling = chosen.with_style(await load_style(db, chat_id)).for_reply(settings)
+    file = settings.find_model(services.engine.model or "")
+    facts = await asyncio.to_thread(gguf.facts_of_file, file) if file else gguf.Facts()
+    style = (await load_style(db, chat_id)).for_model(services.engine.model)
+    sampling = chosen.with_style(style).for_reply(
+        settings, facts.recommended
+    )
 
     raw_files = [file.model_dump(exclude_none=True) for file in request.files or []]
     files = await asyncio.to_thread(attachments.store_files, raw_files)
