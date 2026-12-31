@@ -7,6 +7,7 @@ Chat with AI models that run on your own PC. Nothing you type leaves it.
 - **Chat** with streamed replies, visible thinking, editing, retrying, and saved chats
 - **Long chats keep going**: the app shortens them with a summary that you can read and change
 - **Files and pictures**: ask about documents, even long ones, and show pictures to models that can see
+- **Making pictures**: ask for one in a chat, and ComfyUI or a Stable Diffusion web UI on your PC makes it. The chat model leaves the graphics card meanwhile, and comes back
 - **Find models** on Hugging Face, sorted by trend, downloads, likes or date
 - **Know what fits**: the app reads your graphics card and memory, labels every model, and picks the version that suits your PC
 - **Already use LM Studio?** Its models show up here too, without downloading them again

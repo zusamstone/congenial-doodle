@@ -147,6 +147,10 @@ export function ChatPage() {
           following.current = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
           setAway(!following.current);
         }}
+        onLoadCapture={({ currentTarget: box }) => {
+          // A picture only gets its height now.
+          if (following.current) box.scrollTo({ top: box.scrollHeight });
+        }}
       >
         <div className="mx-auto max-w-3xl space-y-6 px-4 py-6">
           {shown?.map((message) => (

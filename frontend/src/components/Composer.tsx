@@ -98,6 +98,7 @@ export function Composer({ starters = false, running, model, unsent = null, onSe
     onSend(text.trim(), files, picture);
     setText('');
     setFiles([]);
+    setPicture(false); // Each picture is asked for, or a normal question would become one
     setProblem(null);
   };
 
