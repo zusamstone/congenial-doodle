@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from database.db import async_session_maker
 from database.models import Setting
 from engine.server import Engine
+from hub import client
 from hub.downloads import DownloadManager
 from hub.fit import DEFAULT_CONTEXT
 from utils.hardware_detection import HardwareInfo, get_hardware_info
@@ -41,6 +42,15 @@ class AppSettings(BaseModel):
     compact_prompt: str = Field("", max_length=10_000)  # Empty for the app's own
     unload_after: Optional[int] = Field(30, ge=1, le=1440)  # Minutes, or never
     other_apps: bool = False  # Whether other programs on this PC may use the loaded model
+    hf_token: str = Field("", max_length=500)  # Optional token for gated Hugging Face models
+
+    @field_validator("hf_token")
+    @classmethod
+    def _clean_token(cls, value: str) -> str:
+        token = value.strip()
+        if token.lower().startswith("bearer "):
+            token = token[7:].strip()
+        return token
 
     @field_validator("models_dir")
     @classmethod
@@ -125,7 +135,9 @@ async def save_model_settings(db: AsyncSession, model_id: str, chosen: ModelSett
 
 async def load_settings(db: AsyncSession) -> AppSettings:
     row = await db.get(Setting, _SETTINGS_KEY)
-    return AppSettings.model_validate(row.value) if row else AppSettings()
+    loaded = AppSettings.model_validate(row.value) if row else AppSettings()
+    client.set_token(loaded.hf_token)
+    return loaded
 
 
 async def save_settings(db: AsyncSession, changes: Dict[str, Any]) -> AppSettings:
@@ -138,6 +150,7 @@ async def save_settings(db: AsyncSession, changes: Dict[str, Any]) -> AppSetting
     else:
         db.add(Setting(key=_SETTINGS_KEY, value=updated.model_dump()))
     await db.commit()
+    client.set_token(updated.hf_token)
     return updated
 
 
