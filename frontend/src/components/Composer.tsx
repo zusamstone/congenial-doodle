@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  ArrowUp, Code, FileText, Lightbulb, LoaderCircle, Paperclip, PenLine, Square, Telescope, X,
+  ArrowUp, Code, FileText, FolderOpen, Lightbulb, LoaderCircle, Paperclip, PenLine, Square, Telescope, X,
 } from 'lucide-react';
 import clsx from 'clsx';
 import { useApp, type Unsent } from '@/state/app';
@@ -23,9 +23,12 @@ interface Props {
   unsent?: Unsent | null;
   onSend: (text: string, files: AttachedFile[]) => void;
   onStop: () => void;
+  /** The folder that the model may work in, if there is one. */
+  workspace?: string | null;
+  onWorkspace: () => void;
 }
 
-export function Composer({ starters = false, running, unsent = null, onSend, onStop }: Props) {
+export function Composer({ starters = false, running, unsent = null, onSend, onStop, workspace = null, onWorkspace }: Props) {
   const { engine } = useApp();
   const [text, setText] = useState(unsent?.text ?? '');
   const [files, setFiles] = useState<AttachedFile[]>(unsent?.files ?? []);
@@ -80,6 +83,8 @@ export function Composer({ starters = false, running, unsent = null, onSend, onS
     engine?.status === 'ready' && !engine.sees_pictures && files.some((file) => file.picture);
   // The backend decides this exactly, and says so with the reply.
   const tooLong = engine?.context && tokens > engine.context * 0.5 ? engine.context : null;
+
+  const workspaceName = workspace?.split(/[\\/]/).findLast(Boolean);
 
   const box = (
     <div
@@ -146,6 +151,20 @@ export function Composer({ starters = false, running, unsent = null, onSend, onS
           about the whole text, choose a longer conversation length in the model's settings.
         </p>
       )}
+      {workspace && (
+        <div className="px-4 pt-3">
+          <button
+            className="flex max-w-full items-center gap-1.5 rounded-lg border bg-bg px-2.5 py-1 text-xs hover:bg-hover"
+            aria-label={`Workspace: ${workspaceName}`}
+            title={`The model can read ${workspace} and propose changes`}
+            disabled={running}
+            onClick={onWorkspace}
+          >
+            <FolderOpen className="size-3.5 shrink-0 text-accent" aria-hidden="true" />
+            <span className="truncate">{workspaceName}</span>
+          </button>
+        </div>
+      )}
       <div className="flex items-end gap-1 p-2">
         <button
           className="btn-icon size-10 shrink-0"
@@ -155,6 +174,17 @@ export function Composer({ starters = false, running, unsent = null, onSend, onS
         >
           <Paperclip className="size-4.5" />
         </button>
+        {!workspace && (
+          <button
+            className="btn-icon size-10 shrink-0"
+            aria-label="Choose a workspace"
+            title="Choose a folder that the model can work in"
+            disabled={running}
+            onClick={onWorkspace}
+          >
+            <FolderOpen className="size-4.5" />
+          </button>
+        )}
         <input
           ref={picker}
           type="file"

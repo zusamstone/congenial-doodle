@@ -5,7 +5,7 @@ import re
 from contextlib import aclosing
 from dataclasses import replace
 from datetime import datetime, timezone
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import Annotated, Any, AsyncGenerator, Dict, List, Optional, Tuple
 from urllib.parse import quote
 
@@ -37,10 +37,15 @@ from services import (
     load_style,
     save_style,
 )
+from workspace import changes, place
+from workspace.run import instructions as with_workspace
+from workspace.run import past_steps, work
+from workspace.tools import Change, Workspace
 
 router = APIRouter()
 
 DEFAULT_TITLE = "New chat"
+WORKSPACE_SHARE = 0.9  # Characters of a file per token of the chat, about a quarter of it
 
 
 def _as_utc(value: datetime) -> datetime:
@@ -59,6 +64,7 @@ class ChatResponse(BaseModel):
     folder_id: Optional[int]
     model: Optional[str]
     system_prompt: Optional[str]
+    workspace: Optional[str]
     created_at: UtcDatetime
     updated_at: UtcDatetime
 
@@ -393,7 +399,7 @@ async def copy_chat(
     ]
     copy = Chat(
         title=f"{chat.title[:240]} (copy)", model=chat.model, system_prompt=chat.system_prompt,
-        folder_id=chat.folder_id,
+        folder_id=chat.folder_id, workspace=chat.workspace,
     )
     db.add(copy)
     await db.flush()
@@ -716,12 +722,20 @@ async def reply(
 ) -> StreamingResponse:
     """
     Stream a reply as one JSON object per line: `user`, `thinking`, `text`, and
-    finally `done` or `error`. A long chat first gets `shortening` and `shortened`.
+    finally `done` or `error`. In a workspace, `step` tells about every tool that was used.
+    A long chat first gets `shortening` and `shortened`.
     Closing the connection stops the reply and keeps what was written so far.
     """
     chat = await _get_chat(db, chat_id)
     if services.engine.state()["status"] != "ready":
         raise HTTPException(409, "Load a model first.")
+    root: Optional[Path] = None
+    if chat.workspace and not request.continue_reply:
+        root = await asyncio.to_thread(place.still_there, chat.workspace)
+        if root is None:
+            raise HTTPException(
+                409, f"The workspace {chat.workspace} can't be opened. Choose another, or none."
+            )
     settings = await load_settings(db)
     chosen = await load_model_settings(db, services.engine.model or "")
     sampling = chosen.with_style(await load_style(db, chat_id)).for_reply(settings)
@@ -736,6 +750,8 @@ async def reply(
             delete(Message).where(Message.chat_id == chat_id, Message.id >= request.replace_from)
         )
         await _forget_summaries(db, chat_id, request.replace_from)
+        await changes.take_back(db, chat_id, request.replace_from)
+    question = 0  # The message that this reply answers
     user_message: Optional[Message] = None
     unfinished: Optional[Message] = None
     replaced_ids: List[int] = []
@@ -750,6 +766,8 @@ async def reply(
             extra={"files": files} if files else None,
         )
         db.add(user_message)
+        await db.flush()
+        question = user_message.id
         if chat.title == DEFAULT_TITLE:
             chat.title = _title_from(request.content)
     else:
@@ -759,6 +777,8 @@ async def reply(
             replaced_ids.append(existing.pop().id)
         if not existing:
             raise HTTPException(400, "There is no message to reply to.")
+        question = existing[-1].id
+        await changes.take_back(db, chat_id, question)
     model = services.engine.model
     chat.model = model
     chat.updated_at = utcnow()
@@ -780,15 +800,33 @@ async def reply(
     unfinished_id = unfinished.id if unfinished else None
     system = settings.system_prompt if chat.system_prompt is None else chat.system_prompt
     title = chat.title
+    workspace: Optional[Workspace] = None
+    earlier_steps: Dict[int, List[Dict[str, Any]]] = {}
+    if root:
+        workspace = Workspace(
+            root, room=int((services.engine.context or settings.context) * WORKSPACE_SHARE)
+        )
+        earlier_steps = {
+            message.id: (message.extra or {}).get("steps") or []
+            for message in await _get_messages(db, chat_id)
+        }
     sent = MessageResponse.model_validate(user_message) if user_message else None
 
     async def stream() -> AsyncGenerator[str, None]:
         text, thinking, stats, left_out = "", "", {}, 0
         summary, recent = earlier, turns
         saved: Optional[MessageResponse] = None
+        steps: List[Dict[str, Any]] = []
+        stopped: Optional[str] = None
+
+        async def store_changes() -> None:
+            if root and workspace:
+                async with async_session_maker() as session:
+                    if await session.get(Chat, chat_id) is not None:
+                        await changes.store(session, chat_id, root, question, workspace.changes)
 
         async def save() -> Optional[MessageResponse]:
-            if not text and not thinking:
+            if not text and not thinking and not steps:
                 return None
             async with async_session_maker() as session:
                 if await session.get(Chat, chat_id) is None:
@@ -815,6 +853,8 @@ async def reply(
                     "context_used": stats.get("context_used"),
                     "left_out": left_out, "cut": stats.get("cut", False),
                     "partly_read": partly_read,
+                    **({"steps": steps} if steps else {}),
+                    **({"stopped": stopped} if stopped else {}),
                 }
                 session.add(message)
                 await session.commit()
@@ -822,7 +862,15 @@ async def reply(
 
         yield _event("user", title=title, message=sent.model_dump(mode="json") if sent else None)
         finished = False
+        if workspace:
+            changes.busy.add(chat_id)
         try:
+            if workspace:
+                async with async_session_maker() as session:
+                    workspace.changes = {
+                        row.path: Change(row.before, row.after)
+                        for row in await changes.waiting(session, chat_id)
+                    }
             shortening = _shorten_if_long(services, chat_id, turns, earlier, system, settings)
             async with aclosing(shortening):
                 async for piece in shortening:
@@ -831,12 +879,21 @@ async def reply(
                         recent = [turn for turn in turns if turn.id > piece["saved"].until]
                     yield _shortening_event(piece)
             sees = services.engine.sees_pictures
-            history = [
-                turn.message_with_pictures() if sees else turn.message() for turn in recent
-            ]
+            history: List[Dict[str, Any]] = []
+            for turn in recent:
+                history += past_steps(earlier_steps.get(turn.id, []), turn.id)
+                history.append(turn.message_with_pictures() if sees else turn.message())
             history += started
             instructions = compaction.system_with(system, summary)
-            async with aclosing(_generate(services, history, instructions, sampling)) as pieces:
+            if workspace and root:
+                writing = work(
+                    services.engine, history,
+                    with_workspace(instructions, root.name, list(workspace.changes)),
+                    sampling, workspace, store_changes,
+                )
+            else:
+                writing = _generate(services, history, instructions, sampling)
+            async with aclosing(writing) as pieces:
                 async for piece in pieces:
                     if "text" in piece:
                         text += piece["text"]
@@ -846,6 +903,11 @@ async def reply(
                         yield _event("thinking", text=piece["thinking"])
                     elif "left_out" in piece:
                         left_out = piece["left_out"]
+                    elif "step" in piece:
+                        steps.append(piece["step"])
+                        yield _event("step", step=piece["step"])
+                    elif "stopped" in piece:
+                        stopped = piece["stopped"]
                     else:
                         known = {k: v for k, v in piece["stats"].items() if v is not None}
                         stats = {**stats, **known}
@@ -868,5 +930,6 @@ async def reply(
                         await save()
                     except Exception:
                         logger.exception("Couldn't save a stopped reply")
+            changes.busy.discard(chat_id)
 
     return ClosingStream(stream(), media_type="application/x-ndjson")

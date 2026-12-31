@@ -1,11 +1,13 @@
 import { createContext, useContext } from 'react';
-import type { AttachedFile, Chat, ChatSummary, Download, EngineChoice, EngineState, Hardware, LocalModel, Message } from '@/types';
+import type { AttachedFile, Chat, ChatSummary, Download, EngineChoice, EngineState, Hardware, LocalModel, Message, Step, Workspace } from '@/types';
 
 /** The reply being written, or the one that just failed. */
 export interface LiveReply {
   chatId: number;
   text: string;
   thinking: string;
+  /** What the model has done in the workspace so far. */
+  steps?: Step[];
   error: string | null;
   running: boolean;
   /** From 0 to 1 while the chat is being shortened. */
@@ -30,6 +32,8 @@ export interface AppState {
   messages: Record<number, Message[]>;
   /** Where each chat was shortened for the model. */
   summaries: Record<number, ChatSummary[]>;
+  /** The workspace of each chat that was opened, with the changes that wait. */
+  workspaces: Record<number, Workspace>;
   live: LiveReply | null;
   unsent: Unsent | null;
 
@@ -68,6 +72,12 @@ export interface AppState {
   shorten: (chatId: number) => Promise<void>;
   /** Change what the model sees in place of older messages, or undo that with null. */
   updateSummary: (chatId: number, id: number, text: string | null) => Promise<void>;
+  /** Let the model work in a folder, or in none. */
+  chooseWorkspace: (chatId: number, path: string | null) => Promise<void>;
+  /** Write a proposed change to the disk, drop it, or undo one that was written. */
+  decideChange: (chatId: number, id: number, action: 'keep' | 'discard' | 'undo') => Promise<void>;
+  /** Load the model from last time, unless one is loaded. */
+  ensureModel: () => Promise<void>;
   stop: () => void;
 }
 

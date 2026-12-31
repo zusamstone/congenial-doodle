@@ -456,7 +456,10 @@ class Engine:
     async def chat(
         self, messages: List[Dict[str, Any]], sampling: Dict[str, Any]
     ) -> AsyncGenerator[Dict[str, Any], None]:
-        """Stream a reply as {thinking}, {text} and {stats} pieces."""
+        """
+        Stream a reply as {thinking}, {text} and {stats} pieces. With `tools` in the
+        sampling, {calls} at the end has those that the model wants to use.
+        """
         if self.status != "ready" or not self._running():
             raise EngineError("No model is loaded.")
         body = {
@@ -465,6 +468,7 @@ class Engine:
             "stream": True,
             "stream_options": {"include_usage": True},
         }
+        calls: Dict[int, Dict[str, str]] = {}  # They arrive in small parts
         try:
             async with self._slot:
                 with self._in_use():
@@ -486,6 +490,15 @@ class Engine:
                                     yield {"thinking": delta["reasoning_content"]}
                                 if delta.get("content"):
                                     yield {"text": delta["content"]}
+                                for part in delta.get("tool_calls") or []:
+                                    at = part.get("index") or 0
+                                    call = calls.setdefault(
+                                        at, {"id": f"call{at}", "name": "", "arguments": ""}
+                                    )
+                                    function = part.get("function") or {}
+                                    call["id"] = part.get("id") or call["id"]
+                                    call["name"] += function.get("name") or ""
+                                    call["arguments"] += function.get("arguments") or ""
                             if chunk.get("usage") or chunk.get("timings"):
                                 yield {
                                     "stats": {
@@ -500,6 +513,8 @@ class Engine:
                                         ),
                                     }
                                 }
+            if calls:
+                yield {"calls": [calls[at] for at in sorted(calls)]}
         except httpx.HTTPError as error:
             raise EngineError("The engine stopped while replying. Load the model again.") from error
 

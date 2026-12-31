@@ -62,6 +62,8 @@ export interface Chat {
   folder_id: number | null;
   model: string | null;
   system_prompt: string | null;
+  /** The folder that the model may work in. */
+  workspace?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -89,8 +91,44 @@ export interface Message {
     version?: number;
     /** Names of files that were too long, so the model saw parts of them. */
     partly_read?: string[];
+    /** What the model did in the workspace for this reply. */
+    steps?: Step[];
+    /** Why the app ended the reply before the model was done. */
+    stopped?: 'steps' | 'stuck';
   } | null;
   created_at: string;
+}
+
+/** One use of a tool in a workspace. */
+export interface Step {
+  tool: string;
+  path: string | null;
+  ok: boolean;
+}
+
+/** A file as the model wants it. Nothing is written until the person keeps it. */
+export interface FileChange {
+  id: number;
+  path: string;
+  new: boolean;
+  kept: boolean;
+  lines: { kind: 'same' | 'added' | 'removed' | 'gap'; text: string }[];
+  added: number;
+  removed: number;
+  /** Whether there are more lines than these. */
+  cut: boolean;
+  loses_most?: boolean;
+}
+
+export interface Workspace {
+  path: string | null;
+  waiting: FileChange[];
+  /** Newest first. */
+  kept: FileChange[];
+}
+
+export interface WorkspaceCheck {
+  tasks: { name: string; passed: boolean }[];
 }
 
 /** What the model sees in place of every message up to and including `until`. */
@@ -113,6 +151,7 @@ export interface AttachedFile {
 export type ReplyEvent =
   | { type: 'user'; title: string; message: Message | null }
   | { type: 'text' | 'thinking'; text: string }
+  | { type: 'step'; step: Step }
   | { type: 'shortening'; progress: number }
   | { type: 'shortened'; summary: ChatSummary }
   | { type: 'done'; message: Message | null }
