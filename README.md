@@ -7,7 +7,7 @@ Chat with AI models that run on your own PC. Nothing you type leaves it.
 - **Chat** with streamed replies, visible thinking, editing, retrying, and saved chats
 - **Long chats keep going**: the app shortens them with a summary that you can read and change
 - **Files and pictures**: ask about documents, even long ones, and show pictures to models that can see
-- **Making pictures**: ask for one in a chat, and ComfyUI or a Stable Diffusion web UI on your PC makes it. The chat model leaves the graphics card meanwhile, and comes back
+- **Making pictures**: ask for one in a chat. The app has its own generator and a short list of image models that says what your PC can run, or it uses ComfyUI or a Stable Diffusion web UI. The chat model leaves the graphics card meanwhile, and comes back
 - **Work with your files**: let a model read a folder and propose changes, which wait until you have looked at them
 - **Find models** on Hugging Face, sorted by trend, downloads, likes or date
 - **Know what fits**: the app reads your graphics card and memory, labels every model, and picks the version that suits your PC
@@ -17,7 +17,7 @@ Chat with AI models that run on your own PC. Nothing you type leaves it.
 - **Other apps** on your PC can use your models through an OpenAI-style address, if you start the local server. Its page shows the loaded model and what is being asked, and can keep a log
 - **Download** with progress, resume and checksum checks
 
-It runs models with [llama.cpp](https://github.com/ggml-org/llama.cpp), which the app downloads ready-made for your graphics card. No compiler is needed.
+It runs models with [llama.cpp](https://github.com/ggml-org/llama.cpp), and makes pictures with [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp). The app downloads both ready-made for your graphics card, the second one only if you want pictures. No compiler is needed.
 
 ## Install on Windows
 

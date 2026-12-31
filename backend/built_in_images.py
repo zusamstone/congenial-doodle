@@ -13,6 +13,7 @@ import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, AsyncGenerator, Dict, List, Optional, Union
 
+import psutil
 from loguru import logger
 
 import image_apps
@@ -23,6 +24,7 @@ from hub import fit
 from image_apps import ImageApp, ImageAppError, ImageSettings, NothingChosen, Recipe
 from image_models import ImageModel, OwnModel
 from image_prompts import Reads
+from utils.hardware_detection import free_graphics_memory
 from utils.portable_paths import get_image_engine_dir, get_logs_dir
 
 if TYPE_CHECKING:
@@ -32,6 +34,9 @@ if TYPE_CHECKING:
 _STEP = re.compile(r"\|[=> ]*\| (\d+)/(\d+) - ")
 # This asks the engine to open a file, which words from a chat must not do.
 _FILE_IN_PROMPT = re.compile(r"<lora:[^>]*>", re.IGNORECASE)
+# A picture of 1024 by 1024 can take half an hour without a graphics card. The newer models
+# also draw well at this size, the others don't.
+PROCESSOR_SIDE = 512
 _LOG_END = 200_000
 
 
@@ -117,8 +122,11 @@ class BuiltIn(ImageApp):
         model = await self._model(settings)
         if not isinstance(model, ImageModel):
             return await super().recipe(settings)
+        side = model.side
+        if model.kind == "sentences" and not fit.gpu_budget(await self._services.image_hardware()):
+            side = min(side, PROCESSOR_SIDE)
         return Recipe(
-            width=settings.width or model.side, height=settings.height or model.side,
+            width=settings.width or side, height=settings.height or side,
             steps=settings.steps or model.steps,
             guidance=model.guidance if settings.guidance is None else settings.guidance,
         )
@@ -166,6 +174,8 @@ class BuiltIn(ImageApp):
             # It would put the folders of this PC into a picture that people pass on.
             "--disable-image-metadata",
         ]
+        if fit.paints_in_tiles(recipe.width, recipe.height, await self._free_memory()):
+            command += ["--vae-tiling", "--vae-tile-size", f"{fit.TILE_SIDE}x{fit.TILE_SIDE}"]
         if avoid and recipe.guidance > 1:  # Without guidance it has no effect
             (job / "avoid.txt").write_bytes(_FILE_IN_PROMPT.sub("", avoid).encode("utf-8"))
             command += ["--negative-prompt-file", str(job / "avoid.txt")]
@@ -182,6 +192,14 @@ class BuiltIn(ImageApp):
             logger.error("The image engine ended with {}", process.returncode)
             raise ImageAppError(why_failed(await self._log()))
         yield {"picture": image_apps._picture(await asyncio.to_thread(picture.read_bytes))}
+
+    async def _free_memory(self) -> int:
+        """What is free where the picture gets made, now that the chat model has left."""
+        hardware = await self._services.image_hardware()
+        if not fit.gpu_budget(hardware):
+            return (await asyncio.to_thread(psutil.virtual_memory)).available
+        free = await asyncio.to_thread(free_graphics_memory)
+        return fit.gpu_budget(hardware) if free is None else free
 
     @staticmethod
     async def _log() -> str:

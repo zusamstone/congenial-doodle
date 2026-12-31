@@ -34,11 +34,14 @@ PROCESS_MEMORY = GIB // 2
 # What common image models need to run without being moved in and out of the card, such as
 # FLUX.2 klein 4B, Z-Image Turbo in 8 bits and SDXL. Image apps don't tell it in advance.
 PICTURE_MEMORY = 12 * GIB
-# Working memory of the built-in image generator besides the files, for a picture of 1024 by
-# 1024: while it reads the description, draws, and turns the result into a picture.
-READING_BUFFER = GIB // 2
-DRAWING_BUFFER = 1 * GIB
-PAINTING_BUFFER = 3 * GIB
+# Working memory of the built-in image generator besides the files, measured with the engine's
+# `--dry-run` for five models: while it reads the description, draws a picture of 1024 by
+# 1024, and turns the result into a picture. That last step takes 2.6 GiB on cards with a
+# short cut for it and 6.7 GiB without, so where that is too much it goes in tiles.
+READING_BUFFER = int(0.2 * GIB)
+DRAWING_BUFFER = int(1.1 * GIB)
+PAINTING_BUFFER = 7 * GIB
+TILE_SIDE = 512
 # Experts are stored with slightly fewer bits than the rest of a model. In Q4_K_M files of
 # five models their share of the bytes was 0.94 to 1.0 of their share of the parameters.
 EXPERT_BYTES = 0.94
@@ -269,6 +272,12 @@ class PictureNeeds:
     side: int
 
 
+def paints_in_tiles(width: int, height: int, free: int) -> bool:
+    """Whether the last step for a picture of this size has to go in tiles to fit."""
+    area = width * height
+    return area > TILE_SIDE ** 2 and PAINTING_BUFFER * area / 1024 ** 2 > free
+
+
 def estimate_picture(needs: PictureNeeds, hardware: HardwareInfo) -> Estimate:
     """
     Say how the built-in image generator would run a model. It does one thing after the
@@ -279,7 +288,7 @@ def estimate_picture(needs: PictureNeeds, hardware: HardwareInfo) -> Estimate:
     most = max(
         needs.reading + READING_BUFFER,
         needs.drawing + int(DRAWING_BUFFER * area),
-        int(PAINTING_BUFFER * area),
+        int(PAINTING_BUFFER * min(area, (TILE_SIDE / 1024) ** 2)),
     )
     gpu = gpu_budget(hardware)
     if gpu >= most:

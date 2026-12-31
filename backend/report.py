@@ -7,7 +7,7 @@ from contextlib import aclosing
 from pathlib import Path, PurePosixPath
 from typing import Dict, List
 
-from engine import runtime
+from engine import image_runtime, runtime
 from engine.runtime import EngineError
 from hub import fit
 from services import NO_THINKING, Services
@@ -101,6 +101,11 @@ async def write(services: Services) -> str:
         lines += ["", "What the engine finds:"]
         name = Path(installed["server"]).parent.name
         lines += _tail(get_logs_dir() / f"devices-{name}.log", 15)
+    if images := image_runtime.installed():
+        lines += [
+            "", f"Image engine: stable-diffusion.cpp {images['version']}, {images['backend']}",
+            *_tail(get_logs_dir() / "image-engine-devices.log", 10),
+        ]
     lines += ["", "From the engine's log:"]
     for line in _tail(get_logs_dir() / "llama-server.log", 5000):
         if "listening" in line:

@@ -130,7 +130,7 @@ posix = pytest.mark.skipif(sys.platform == "win32", reason="The stand-in is a sc
 def test_makes_a_picture(built_in: TestClient) -> None:
     state = built_in.get("/api/images/").json()
     assert state["connected"] and state["built_in"] and state["reads"]["kind"] == "sentences"
-    assert state["recipe"] == {"width": 1024, "height": 1024, "steps": 4, "guidance": 1}
+    assert state["recipe"] == {"width": 512, "height": 512, "steps": 4, "guidance": 1}
     chat = new_chat(built_in)
     events = make(built_in, chat, content="Een kat, é <lora:/etc/passwd:1> --help")
     message = events[-1]["message"]
@@ -388,3 +388,10 @@ def test_reads_the_log() -> None:
     assert steps_done(log, 4) == 0.75 and steps_done("", 4) == 0
     assert "isn't enough memory" in why_failed("CUDA error: Out of memory")
     assert "Details are in" in why_failed("something else")
+
+
+def test_paints_in_tiles_only_where_memory_is_short():
+    six = 5 * fit.GIB  # What is free on a card with 6 GB
+    assert fit.paints_in_tiles(1024, 1024, six)
+    assert not fit.paints_in_tiles(1024, 1024, 8 * fit.GIB)
+    assert not fit.paints_in_tiles(512, 512, fit.GIB)  # One tile has that size
