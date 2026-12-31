@@ -34,6 +34,9 @@ COMPUTE_BUFFER = int(0.6 * GIB)
 GUESS_BUFFER = GIB // 4
 # System memory for the engine itself when part of the model runs there.
 PROCESS_MEMORY = GIB // 2
+# What common image models need to run without being moved in and out of the card, such as
+# FLUX.2 klein 4B, Z-Image Turbo in 8 bits and SDXL. Image apps don't tell it in advance.
+PICTURE_MEMORY = 12 * GIB
 # Experts are stored with slightly fewer bits than the rest of a model. In Q4_K_M files of
 # five models their share of the bytes was 0.94 to 1.0 of their share of the parameters.
 EXPERT_BYTES = 0.94
@@ -166,6 +169,14 @@ def gpu_budget(hardware: HardwareInfo, reserve: int = GPU_RESERVE) -> int:
         max(0, (card.vram_total if card.vram_free is None else card.vram_free) - reserve)
         for card in hardware.used_gpus
     )
+
+
+def room_for_pictures(chat_model_on_gpu: int, free: Optional[int]) -> bool:
+    """
+    Whether an image model can work next to the chat model that is loaded. `free` is the
+    graphics memory left beside it, or None when nobody can tell.
+    """
+    return chat_model_on_gpu == 0 or (free is not None and free >= PICTURE_MEMORY)
 
 
 @dataclass(frozen=True)

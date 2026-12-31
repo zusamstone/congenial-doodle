@@ -135,6 +135,12 @@ export interface Message {
     version?: number;
     /** Names of files that were too long, so the model saw parts of them. */
     partly_read?: string[];
+    /** The image app that made the picture in this reply. */
+    made_with?: string;
+    /** The style of that picture. */
+    style?: { id: string; name: string };
+    /** Set on a message that asked for a picture, with the id of its style or none. */
+    picture?: { style: string };
     /** What the model did in the workspace for this reply. */
     steps?: Step[];
     /** Why the app ended the reply before the model was done. */
@@ -192,9 +198,13 @@ export interface AttachedFile {
   tokens: number;
 }
 
+/** What happens on the way to a picture. */
+export type PictureStage = 'describing' | 'making_room' | 'making';
+
 export type ReplyEvent =
   | { type: 'user'; title: string; message: Message | null }
   | { type: 'text' | 'thinking'; text: string }
+  | { type: 'picture'; stage: PictureStage; progress: number | null }
   | { type: 'step'; step: Step }
   | { type: 'shortening'; progress: number }
   | { type: 'shortened'; summary: ChatSummary }
@@ -236,6 +246,74 @@ export interface EngineState {
   chat_format?: boolean | null;
   /** Why the best engine for this PC can't use its graphics card. */
   problem?: string | null;
+}
+
+/** What an image model understands. */
+export type ImageKind = 'sentences' | 'sdxl' | 'phrases' | 'tags' | 'pony' | 'anima';
+
+/** What goes to one kind of image model. */
+export interface Wording {
+  /** For the chat model, which writes the description. */
+  instruction: string;
+  /** In front of every description. */
+  before: string;
+  /** What pictures shouldn't have. */
+  avoid: string;
+}
+
+export interface ImageStyle {
+  id: string;
+  name: string;
+  /** For models that read lists. */
+  words: string;
+  /** For models that read sentences. */
+  sentence: string;
+  avoid: string;
+}
+
+/** The instructions and styles as they are now, with the person's changes. */
+export interface ImageChoices {
+  kinds: Record<ImageKind, Wording>;
+  defaults: Record<ImageKind, Wording>;
+  styles: ImageStyle[];
+  style: string;
+}
+
+/** How pictures are made. Null is decided by the app. */
+export interface ImageSettings {
+  url: string | null;
+  /** Empty for the one that is chosen in the image app. */
+  model: string;
+  width: number | null;
+  height: number | null;
+  steps: number | null;
+  guidance: number | null;
+  /** What kind a model is, by its name, where the app's guess was wrong. */
+  kinds: Record<string, ImageKind>;
+  /** What the person changed about a kind. */
+  wordings: Partial<Record<ImageKind, Partial<Wording>>>;
+  /** Null for those that the app starts with. */
+  styles: ImageStyle[] | null;
+  /** The id of the style that new chats begin with, or empty. */
+  style: string;
+  /** Whether the chat model writes the description. */
+  describe: boolean;
+  make_room: boolean;
+}
+
+/** Whether pictures can be made right now, and with what. */
+export interface ImageAppState {
+  connected: boolean;
+  name: string | null;
+  problem: string | null;
+  /** What went wrong when it gave the graphics card back. */
+  note: string | null;
+  models: string[];
+  takes_workflows: boolean;
+  has_workflow: boolean;
+  recipe: { width: number; height: number; steps: number; guidance: number } | null;
+  /** What the model that will be used understands. */
+  reads: { model: string; kind: ImageKind; sure: boolean } | null;
 }
 
 export type ServerRecord = 'off' | 'requests' | 'text';
@@ -376,6 +454,7 @@ export interface Settings {
   /** Minutes, or null to keep models loaded. */
   unload_after: number | null;
   other_apps: boolean;
+  images?: ImageSettings;
   /** Where other apps find the models. */
   server_port: number;
   /** What is kept of their requests: nothing, or with or without what was written. */

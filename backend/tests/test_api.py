@@ -37,6 +37,7 @@ class FakeEngine:
     memory: dict[str, int] | None = None
     sees_pictures = False
     last_model: str | None = None
+    memory: dict[str, int] | None = None
 
     def is_replying(self) -> bool:
         return False
@@ -67,6 +68,7 @@ class FakeEngine:
 
     async def load(self, model: str, _path: Any, _hardware: Any, *settings: Any) -> None:
         self.model, self.loaded_with = model, settings
+        self.status = "ready"
 
     async def prepare(self, _hardware: Any) -> None:
         self.unusable = self.unusable_after_check
@@ -83,7 +85,7 @@ class FakeEngine:
         return 0
 
     async def unload(self) -> None:
-        pass
+        self.model, self.status = "", "stopped"
 
 
 @pytest.fixture
