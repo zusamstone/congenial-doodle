@@ -243,6 +243,21 @@ async def test_condensing_that_fails_loses_no_new_notes(condensed: str, cut: boo
     assert len(await condense(engine, LONG_NOTES * 20)) < 1000 * 4 / 2
 
 
+async def test_quotes_what_the_person_said_and_the_model_left_out() -> None:
+    engine = Summarizer()  # noqa: F811
+    engine.summary = "- Dana plans a trip. The budget is 4200 euros."
+    turns = [
+        Turn(1, "user", "Hi, I'm Dana. Our budget is 4200 euros. Is 17 days too long?"),
+        Turn(2, "assistant", "It is fine for 99 reasons."),
+        Turn(3, "user", "It got expensive. The budget is now 3600 euros, not 4200."),
+        Turn(4, "user", "I read this: " + "In 1755 there was an earthquake. " * 20),
+    ]
+    results = [p async for p in compaction.shorten(engine, turns, None, "Sum up.", 4)]
+    assert results[-1]["summary"] == (
+        '- The person said: "The budget is now 3600 euros, not 4200."\n' + engine.summary
+    )
+
+
 async def test_a_model_that_always_thinks_gets_room_and_progress_is_shown() -> None:
     class Thinker(Summarizer):
         async def chat(

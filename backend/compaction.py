@@ -31,20 +31,21 @@ WORTH_SHARE = 0.15  # Shortening less than this isn't worth the wait
 MIN_PIECE = 400  # Characters
 FULL = 1.5  # How far notes may outgrow the room for a summary before they are condensed
 LONG_LINE = 200  # Characters, more than a note usually has
+OWN_WORDS = 400  # Characters. Longer messages are mostly pasted, and full of other numbers.
 
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
 _CODE = re.compile(r"`[^`\n]+`")
 _WORD = re.compile(r"[\w/.:-]*\w")
 
 
-def _exact(sentence: str) -> List[str]:
-    """What must not change when notes are condensed: code, numbers and names."""
+def _lacks(notes: str, sentence: str) -> bool:
+    """Whether code, a number or a name of this sentence is missing in the notes."""
     words = _WORD.findall(sentence)
     # The first word has a capital anyway.
-    names = [word for word in words[1:] if word[0].isupper()]
-    return _CODE.findall(sentence) + names + [
-        word for word in words if any(character.isdigit() for character in word)
-    ]
+    exact = {word for word in words[1:] if word[0].isupper() and len(word) > 1}
+    exact |= {word for word in words if any(character.isdigit() for character in word)}
+    code = _CODE.findall(sentence)
+    return not exact <= set(_WORD.findall(notes)) or any(part not in notes for part in code)
 
 
 class CannotShorten(EngineError):
@@ -184,12 +185,30 @@ def _with_lost_facts(notes: str, condensed: str, longest: int) -> str:
     room, back = longest - len(condensed), []
     seen = condensed
     for sentence in reversed(sentences):
-        lost = any(exact not in seen for exact in _exact(sentence))
-        if lost and len(sentence) < room:
+        if len(sentence) < room and _lacks(seen, sentence):
             back.append(sentence)
             seen += f"\n{sentence}"
             room -= len(sentence) + 1
     return "\n".join([*reversed(back), condensed])
+
+
+def _left_out(messages: List[str], notes: str, longest: int) -> str:
+    """
+    What the person said in their own words, but the notes lack, as quotes. Small models
+    often leave out a change, and then go on with how it was before.
+    """
+    quotes: List[str] = []
+    for message in reversed(messages):
+        if len(message) > OWN_WORDS:
+            continue
+        for sentence in reversed(_SENTENCE_END.split(" ".join(message.split()))):
+            quote = f'- The person said: "{sentence}"'
+            if sentence.endswith("?") or len(quote) >= longest or not _lacks(notes, sentence):
+                continue
+            quotes.append(quote)
+            notes += f"\n{sentence}"
+            longest -= len(quote) + 1
+    return "\n".join(reversed(quotes))
 
 
 def _newest(notes: str, longest: int) -> str:
@@ -242,9 +261,13 @@ async def shorten(
     room = max(128, min(1500, context // 6))
     # With "Person:" in front of messages, small models go on in that style and retell them.
     tags = {"user": "person", "assistant": "answer"}
-    text = "\n\n".join(
-        "<{0}>\n{1}\n</{0}>".format(tags.get(turn.role, turn.role), turn.content) for turn in turns
-    )
+    text = ""
+    said: List[Tuple[int, str]] = []  # Where the person's messages end, and what they say
+    for turn in turns:
+        text += "\n\n" if text else ""
+        text += "<{0}>\n{1}\n</{0}>".format(tags.get(turn.role, turn.role), turn.content)
+        if turn.role == "user":
+            said.append((len(text), turn.content))
     original = len(text) + len(earlier or "")
     size = max(MIN_PIECE, int(context * 0.55 * characters_per_token))
     summary, at = earlier, 0
@@ -271,6 +294,12 @@ async def shorten(
             continue
         if not written:
             raise CannotShorten("The model didn't write a summary.")
+        # In front of what the model wrote, because the later one of two notes counts.
+        quotes = _left_out(
+            [content for place, content in said if at < place <= end],
+            _add(summary, written), int(room * characters_per_token / 3),
+        )
+        written = _add(quotes, written)
         notes = _add(summary, written)
         if summary and len(notes) > room * FULL * characters_per_token:
             # Only the older ones. The newest are kept as they were written.
