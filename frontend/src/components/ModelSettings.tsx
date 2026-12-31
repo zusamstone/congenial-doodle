@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { TriangleAlert } from 'lucide-react';
 import { useApp } from '@/state/app';
 import type { ModelChoices, ModelSettingsInfo } from '@/types';
@@ -46,6 +46,7 @@ export function ModelSettings({ id, onClose }: { id: string; onClose: () => void
   const [draft, setDraft] = useState<ModelChoices | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const previewed = useRef<string | null>(null);
   const dialog = useDialog();
   const query = new URLSearchParams({ model: id }).toString();
 
@@ -54,6 +55,9 @@ export function ModelSettings({ id, onClose }: { id: string; onClose: () => void
     api
       .get<ModelSettingsInfo>(`/models/settings?${query}`, controller.signal)
       .then((found) => {
+        previewed.current = JSON.stringify([
+          found.chosen.context, found.chosen.gpu_layers, found.chosen.small_cache, found.chosen.pictures,
+        ]);
         setInfo(found);
         setSaved(found.chosen);
         setDraft(found.chosen);
@@ -69,6 +73,8 @@ export function ModelSettings({ id, onClose }: { id: string; onClose: () => void
   const pictures = draft?.pictures;
   useEffect(() => {
     if (context === undefined || layers === undefined || smallCache === undefined) return;
+    const nextKey = JSON.stringify([context, layers, smallCache, pictures]);
+    if (previewed.current === nextKey) return;
     const controller = new AbortController();
     const timer = setTimeout(() => {
       api
@@ -78,6 +84,7 @@ export function ModelSettings({ id, onClose }: { id: string; onClose: () => void
           controller.signal,
         )
         .then((found) => {
+          previewed.current = nextKey;
           setInfo(found);
           setError(null);
         })
@@ -203,6 +210,15 @@ export function ModelSettings({ id, onClose }: { id: string; onClose: () => void
             value={temperature}
             onChange={(event) => change({ temperature: Number(event.target.value) })}
           />
+          {choices.temperature !== null && (
+            <button
+              type="button"
+              className="text-xs text-accent hover:underline"
+              onClick={() => change({ temperature: null })}
+            >
+              Use your usual setting ({defaults.temperature})
+            </button>
+          )}
         </Control>
 
         <Control

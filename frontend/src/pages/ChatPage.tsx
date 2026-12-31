@@ -89,11 +89,15 @@ export function ChatPage() {
     );
   }
 
-  const edit = async (message: Message, text: string) => {
+  const edit = async (message: Message, text: string): Promise<boolean> => {
     if (message.role === 'user') return reply(chatId, text, message.id);
-    await editReply(chatId, message.id, text).catch((caught) =>
-      setProblem({ chatId, text: errorText(caught) }),
-    );
+    try {
+      await editReply(chatId, message.id, text);
+      return true;
+    } catch (caught) {
+      setProblem({ chatId, text: errorText(caught) });
+      return false;
+    }
   };
   const branch = async (until: number) => {
     try {
@@ -130,7 +134,7 @@ export function ChatPage() {
                 message={message}
                 chatId={chatId}
                 busy={running}
-                onEdit={(text) => void edit(message, text)}
+                onEdit={(text) => edit(message, text)}
                 onVersion={(version) =>
                   void chooseVersion(chatId, message.id, version).catch((caught) =>
                     setProblem({ chatId, text: errorText(caught) }),

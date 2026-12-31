@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import App from './App';
@@ -36,6 +36,7 @@ let gate: Promise<void> | null = null;
 
 beforeEach(() => {
   requests.length = 0;
+  bodies.length = 0;
   vi.stubGlobal('matchMedia', () => ({ matches: false }));
   Element.prototype.scrollTo = () => undefined;
   HTMLDialogElement.prototype.showModal = function () {
@@ -43,7 +44,7 @@ beforeEach(() => {
   };
   vi.stubGlobal('fetch', (url: string, init?: RequestInit) => {
     requests.push(url);
-    if (init?.method === 'PUT') bodies.push(JSON.parse(String(init.body)));
+    if (init?.method === 'PUT' || init?.method === 'PATCH') bodies.push(JSON.parse(String(init.body)));
     if (url === '/api/models/load') bodies.push(JSON.parse(String(init?.body)));
     const fits = String(init?.body).includes('second-4B') || String(init?.body).includes('"force":true');
     if (url === '/api/models/load' && !fits) {
@@ -345,4 +346,77 @@ it('waits for the chosen model when a message is sent while it loads', async () 
   await waitFor(() => expect(requests).toContain('/api/chat/7/reply'));
   expect(bodies.filter((body) => JSON.stringify(body).includes('"force"'))).toHaveLength(1);
   gate = null;
+  RESPONSES['/api/models/'] = [];
+});
+
+it('keeps an edited user message open when no model can load', async () => {
+  const message = { thinking_content: null, tokens: 1, created_at: '2026-12-01T00:00:00Z' };
+  RESPONSES['/api/chat/9/messages'] = [
+    { ...message, id: 1, role: 'user', content: 'Original', extra: null },
+  ];
+  RESPONSES['/api/chat/9/summaries'] = [];
+  const engine = RESPONSES['/api/system/engine'];
+  RESPONSES['/api/system/engine'] = { status: 'idle', model: null, installed: false, received: 0, total: 0 };
+  window.history.pushState({}, '', '/chat/9');
+  render(<App />);
+  await screen.findByText('Original');
+  await userEvent.click(screen.getByRole('button', { name: 'Edit' }));
+  const box = screen.getByRole('textbox', { name: 'Edit message' });
+  await userEvent.clear(box);
+  await userEvent.type(box, 'Edited question');
+  await userEvent.click(within(box.parentElement!).getByRole('button', { name: 'Send' }));
+  expect(await screen.findByText(/Download a model first/)).toBeTruthy();
+  expect(screen.getByRole('textbox', { name: 'Edit message' })).toHaveProperty('value', 'Edited question');
+  RESPONSES['/api/system/engine'] = engine;
+});
+
+it('skips the initial duplicate preview and resets Creativity individually', async () => {
+  const model = { id: 'a/b/m.gguf', name: 'm', quant: null, size: 4e9, params: null, fit: 'gpu', gpu_share: 1 };
+  const chosen = {
+    context: null, gpu_layers: null, small_cache: null, pictures: null, temperature: 0.2,
+    thinking: null, max_tokens: null, top_p: null, top_k: null, min_p: null,
+    repeat_penalty: null, seed: null, stop: null,
+  };
+  RESPONSES['/api/models/'] = [model];
+  RESPONSES['/api/models/settings'] = {
+    chosen, defaults: { context: 8192, temperature: 0.7, top_p: 0.95 },
+    estimate: { fit: 'gpu', gpu_memory: 4 * GIB, ram_memory: 0, gpu_share: 1 },
+    warning: null, layers: 32, max_context: 40960,
+  };
+  window.history.pushState({}, '', '/library');
+  render(<App />);
+  await userEvent.click(await screen.findByRole('button', { name: 'Settings for m' }));
+  await screen.findByText('32 of 32 layers');
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  expect(requests.filter((url) => url.startsWith('/api/models/settings/preview'))).toHaveLength(0);
+
+  await userEvent.click(screen.getByRole('button', { name: 'Use your usual setting (0.7)' }));
+  await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+  await waitFor(() => expect(screen.queryByText('Model settings')).toBeNull());
+  expect(bodies.at(-1)).toMatchObject({ temperature: null });
+  RESPONSES['/api/models/'] = [];
+});
+
+it('saves and removes a Hugging Face token in Settings', async () => {
+  const base = {
+    context: 8192, temperature: 0.7, system_prompt: '', models_dir: null, models_path: '',
+    unload_after: 30, other_apps: false, compact: false, compact_share: 0.8, compact_tokens: null,
+    compact_prompt: '', default_compact_prompt: '', has_hf_token: false, hf_token_from_env: false,
+  };
+  RESPONSES['/api/system/settings'] = base;
+  RESPONSES['PATCH /api/system/settings'] = { ...base, has_hf_token: true };
+  window.history.pushState({}, '', '/settings');
+  render(<App />);
+  const input = await screen.findByLabelText('Hugging Face token');
+  await userEvent.type(input, 'hf_test_token');
+  await userEvent.click(screen.getByRole('button', { name: 'Save token' }));
+  await waitFor(() => expect(bodies).toEqual([{ hf_token: 'hf_test_token' }]));
+  expect(await screen.findByText(/A token is saved for gated models/)).toBeTruthy();
+
+  RESPONSES['PATCH /api/system/settings'] = base;
+  await userEvent.click(screen.getByRole('button', { name: 'Remove token' }));
+  await waitFor(() => expect(bodies).toEqual([{ hf_token: 'hf_test_token' }, { hf_token: '' }]));
+  expect(await screen.findByText(/Only needed for models that ask you to accept terms/)).toBeTruthy();
+  delete RESPONSES['/api/system/settings'];
+  delete RESPONSES['PATCH /api/system/settings'];
 });

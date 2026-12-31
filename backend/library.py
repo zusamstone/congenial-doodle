@@ -48,21 +48,33 @@ def estimate(
     return fit.estimate(size, hardware, params, context, shape, gpu_layers, small_cache)
 
 
-def projector_of(path: Path) -> Optional[Path]:
+def projector_of(path: Path, root: Optional[Path] = None) -> Optional[Path]:
     """
     The file that lets a model see pictures, if there is one. It is beside the model, or one
     folder up when a repository has a folder for each version.
     """
-    for folder in (path.parent, path.parent.parent):
+    if root is None:
+        folders = (path.parent, path.parent.parent)
+    else:
+        base = root.resolve()
+        parent = path.resolve().parent
+        up = parent.parent
+        candidates: List[Path] = []
+        if parent.is_relative_to(base):
+            candidates.append(parent)
+        if up.is_relative_to(base) and up not in (base, base / "added"):
+            candidates.append(up)
+        folders = tuple(candidates)
+    for folder in folders:
         for file in sorted(folder.glob("*.gguf")):
             if _PROJECTOR.search(file.name):
                 return file
     return None
 
 
-def size_of(path: Path, pictures: bool = True) -> int:
+def size_of(path: Path, pictures: bool = True, root: Optional[Path] = None) -> int:
     """The size of a model with all its parts. Raises OSError if one is missing."""
-    projector = projector_of(path) if pictures else None
+    projector = projector_of(path, root) if pictures else None
     files = [*_parts(path), *([projector] if projector else [])]
     return sum(file.stat().st_size for file in files)
 
@@ -88,14 +100,14 @@ def list_models(
         if leave_out and path.is_relative_to(leave_out):
             continue
         try:
-            size = size_of(path)
+            size = size_of(path, True, root)
         except OSError:
             continue  # A part is missing, so the model can't load
         model_id = prefix + path.relative_to(root).as_posix()
         own_context, gpu_layers, small, pictures = (chosen or {}).get(
             model_id, (None, None, False, True)
         )
-        needed = size if pictures else size_of(path, pictures=False)
+        needed = size if pictures else size_of(path, False, root)
         found = estimate(
             path, needed, hardware, own_context or context, gpu_layers, small_cache=small
         )
@@ -106,7 +118,7 @@ def list_models(
                 "quant": fit.quant_of(_PART.sub("", path.name)),
                 "size": size,
                 "params": fit.params_from_name(path.stem),
-                "pictures": projector_of(path) is not None,
+                "pictures": projector_of(path, root) is not None,
                 "from_lm_studio": prefix == lm_studio.PREFIX,
                 **found.to_dict(),
             }
@@ -143,7 +155,7 @@ def delete_incomplete(root: Path, path: Path) -> None:
     if not all(part.is_file() for part in parts):
         for part in parts:
             part.unlink(missing_ok=True)
-    _delete_unused_projector(root, projector_of(path))
+    _delete_unused_projector(root, projector_of(path, root))
     _remove_empty(root, path.parent)
 
 
@@ -165,7 +177,7 @@ def _remove_empty(root: Path, start: Path) -> None:
 
 def delete(root: Path, path: Path) -> None:
     """Delete a model's files, and the folders that leaves empty."""
-    projector = projector_of(path)
+    projector = projector_of(path, root)
     for part in _parts(path):
         part.unlink(missing_ok=True)
     _delete_unused_projector(root, projector)

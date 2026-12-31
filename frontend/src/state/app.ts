@@ -47,13 +47,13 @@ export interface AppState {
   createChat: () => Promise<Chat>;
   updateChat: (id: number, changes: Partial<Pick<Chat, 'title' | 'pinned' | 'folder_id' | 'system_prompt'>>) => Promise<void>;
   deleteChat: (id: number) => Promise<void>;
-  /** Send a message, or write the last reply again when there is no content. */
+  /** Send a message, or write the last reply again when there is no content. Returns false if sending failed before the message arrived. */
   reply: (
     chatId: number,
     content?: string,
     replaceFrom?: number,
     files?: AttachedFile[],
-  ) => Promise<void>;
+  ) => Promise<boolean>;
   /** Load another model and write the last reply again with it. */
   retryWith: (chatId: number, model: string) => Promise<void>;
   /** Go on with the last reply where it stopped. */

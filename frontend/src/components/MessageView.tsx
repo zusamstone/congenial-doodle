@@ -22,7 +22,7 @@ interface Props {
   message: Message;
   chatId: number;
   busy: boolean;
-  onEdit: (text: string) => void;
+  onEdit: (text: string) => Promise<boolean> | void;
   /** Set on the last reply only. */
   onRegenerate?: () => void;
   onRetryWith?: (model: string) => void;
@@ -66,8 +66,9 @@ export function MessageView({ message, chatId, busy, onEdit, onRegenerate, onRet
             className="btn-primary"
             disabled={!draft.trim() || busy}
             onClick={() => {
-              onEdit(draft.trim());
-              setDraft(null);
+              void Promise.resolve(onEdit(draft.trim())).then((ok) => {
+                if (ok !== false) setDraft(null);
+              });
             }}
           >
             {reply ? 'Save' : 'Send'}

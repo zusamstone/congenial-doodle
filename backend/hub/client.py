@@ -41,10 +41,19 @@ _SPLIT = re.compile(r"-(\d{5})-of-(\d{5})\.gguf$", re.IGNORECASE)
 CACHE_SECONDS = 300
 _cache: Dict[str, tuple[float, httpx.Response]] = {}
 _shapes: Dict[str, Optional[gguf.Shape]] = {}
+_token: str = ""
 
 
 class HubError(Exception):
     """A problem with Hugging Face, worded for the person using the app."""
+
+
+def set_token(token: str) -> None:
+    """Update the Hugging Face token used for Hub requests, clearing cached answers on change."""
+    global _token
+    if token != _token:
+        _token = token
+        _cache.clear()
 
 
 def valid_repo_id(repo_id: str) -> bool:
@@ -52,7 +61,8 @@ def valid_repo_id(repo_id: str) -> bool:
 
 
 def auth_headers() -> Dict[str, str]:
-    return {"Authorization": f"Bearer {settings.HF_TOKEN}"} if settings.HF_TOKEN else {}
+    token = _token or settings.HF_TOKEN
+    return {"Authorization": f"Bearer {token}"} if token else {}
 
 
 def http_client(**kwargs: Any) -> httpx.AsyncClient:
@@ -82,7 +92,10 @@ async def _fetch(url: str, params: Any) -> httpx.Response:
     except httpx.HTTPError as error:
         raise HubError("Couldn't reach Hugging Face. Check your internet connection.") from error
     if response.status_code in (401, 403):
-        raise HubError("This model needs a Hugging Face account that has accepted its terms.")
+        raise HubError(
+            "This model needs a Hugging Face token. Accept its terms on huggingface.co, "
+            "then add a token in Settings."
+        )
     if response.status_code == 404:
         raise HubError("This model doesn't exist on Hugging Face.")
     if response.status_code == 429:

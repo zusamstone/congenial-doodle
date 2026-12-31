@@ -7,7 +7,7 @@ import socket
 import subprocess
 import time
 from contextlib import contextmanager
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, AsyncGenerator, Dict, Iterator, List, Optional, Tuple
 
 import httpx
@@ -15,6 +15,7 @@ import psutil
 from loguru import logger
 
 import library
+import lm_studio
 from engine import runtime
 from engine.runtime import EngineError
 from hub import gguf
@@ -89,6 +90,8 @@ class Engine:
         self._port = 0
         self._key = ""
         self._lock = asyncio.Lock()
+        self._slot = asyncio.Lock()
+        self._client: Optional[httpx.AsyncClient] = None
         self._replies = 0  # How many are being written
         self._last_used = 0.0
 
@@ -158,11 +161,30 @@ class Engine:
     def _on_progress(self, received: int, total: int) -> None:
         self.received, self.total = received, total
 
+    def _http(self) -> httpx.AsyncClient:
+        if self._client is None:
+            self._client = httpx.AsyncClient(
+                trust_env=False,
+                timeout=httpx.Timeout(None, connect=10),
+                base_url=f"http://127.0.0.1:{self._port}",
+                headers={"Authorization": f"Bearer {self._key}"},
+            )
+        return self._client
+
+    async def _wait_until_idle(self, timeout: float = 2.0) -> None:
+        """Let a just-stopped reply finish closing, or refuse to interrupt an active one."""
+        deadline = asyncio.get_running_loop().time() + timeout
+        while self.is_replying():
+            if asyncio.get_running_loop().time() >= deadline:
+                raise EngineError("Stop the current reply before changing the loaded model.")
+            await asyncio.sleep(0.05)
+
     async def install(
         self, hardware: HardwareInfo, wanted: Optional[runtime.Wanted] = None
     ) -> None:
         """Install or update llama.cpp, for what the person wants models to run on."""
         async with self._lock:
+            await self._wait_until_idle()
             await self._stop()
             await self._install(hardware, wanted)
             self.status = "idle"
@@ -224,11 +246,17 @@ class Engine:
     ) -> None:
         """Load a model, installing llama.cpp first if this is the first time."""
         async with self._lock:
-            projector = library.projector_of(path) if pictures else None
+            parts = PurePosixPath(model_id.removeprefix(lm_studio.PREFIX)).parts
+            root = (
+                path.parents[len(parts) - 1]
+                if parts and len(path.parents) >= len(parts) else None
+            )
+            projector = library.projector_of(path, root) if pictures else None
             # The file for pictures may have been added since the model was loaded.
             same = projector == self._projector
             if same and self.has_loaded(model_id, context, gpu_layers, small_cache):
                 return
+            await self._wait_until_idle()
             await self._stop()
             await self._prepare(hardware)
             self.status, self.error = "loading", None
@@ -263,6 +291,7 @@ class Engine:
 
     async def unload(self) -> None:
         async with self._lock:
+            await self._wait_until_idle()
             await self._stop()
 
     async def _start(
@@ -299,6 +328,14 @@ class Engine:
             command += ["--gpu-layers", "all" if everything else str(gpu_layers)]
         # Keeps websites, which can reach local ports too, from using the model.
         self._key = secrets.token_urlsafe(32)
+        if self._client is not None:
+            await self._client.aclose()
+        self._client = httpx.AsyncClient(
+            trust_env=False,
+            timeout=httpx.Timeout(None, connect=10),
+            base_url=f"http://127.0.0.1:{self._port}",
+            headers={"Authorization": f"Bearer {self._key}"},
+        )
         log_path = get_logs_dir() / "llama-server.log"
         log_path.parent.mkdir(parents=True, exist_ok=True)
         try:
@@ -319,23 +356,26 @@ class Engine:
         (get_engine_dir() / "server.pid").write_text(str(self._process.pid))
 
         deadline = asyncio.get_running_loop().time() + LOAD_TIMEOUT
-        async with httpx.AsyncClient(trust_env=False, timeout=5) as client:
-            while asyncio.get_running_loop().time() < deadline:
-                if not self._running():
+        client = self._http()
+        while asyncio.get_running_loop().time() < deadline:
+            if not self._running():
+                log_text = log_path.read_text(encoding="utf-8", errors="replace")
+                raise EngineError(_load_error(log_text[-20000:]))
+            try:
+                response = await client.get("/health", timeout=5)
+                if response.status_code == 200:
                     log_text = log_path.read_text(encoding="utf-8", errors="replace")
-                    raise EngineError(_load_error(log_text[-20000:]))
-                try:
-                    response = await client.get(f"http://127.0.0.1:{self._port}/health")
-                    if response.status_code == 200:
-                        log_text = log_path.read_text(encoding="utf-8", errors="replace")
-                        self.memory = measured_memory(log_text)
-                        return
-                except httpx.HTTPError:
-                    pass
-                await asyncio.sleep(0.25)
+                    self.memory = measured_memory(log_text)
+                    return
+            except httpx.HTTPError:
+                pass
+            await asyncio.sleep(0.25)
         raise EngineError("The model took too long to load.")
 
     async def _stop_process(self) -> None:
+        client, self._client = self._client, None
+        if client is not None:
+            await client.aclose()
         process, self._process = self._process, None
         if process is not None and process.poll() is None:
             process.terminate()
@@ -356,18 +396,18 @@ class Engine:
     async def count_tokens(self, messages: List[Dict[str, str]]) -> int:
         """How much of the context these messages take, with the model's own formatting."""
         try:
-            async with httpx.AsyncClient(
-                trust_env=False, timeout=60, base_url=f"http://127.0.0.1:{self._port}",
-                headers={"Authorization": f"Bearer {self._key}"},
-            ) as client:
-                formatted = await client.post("/apply-template", json={"messages": messages})
-                formatted.raise_for_status()
-                found = await client.post(
-                    "/tokenize",
-                    json={"content": formatted.json()["prompt"], "parse_special": True},
-                )
-                found.raise_for_status()
-                return len(found.json()["tokens"])
+            client = self._http()
+            formatted = await client.post(
+                "/apply-template", json={"messages": messages}, timeout=60
+            )
+            formatted.raise_for_status()
+            found = await client.post(
+                "/tokenize",
+                json={"content": formatted.json()["prompt"], "parse_special": True},
+                timeout=60,
+            )
+            found.raise_for_status()
+            return len(found.json()["tokens"])
         except (httpx.HTTPError, KeyError, ValueError) as error:
             logger.warning("Couldn't count tokens: {}", error)
             return sum(len(message["content"]) for message in messages) // 3
@@ -379,30 +419,38 @@ class Engine:
         """
         if self.status != "ready" or not self._running():
             raise EngineError("No model is loaded. Choose one in Congenial Doodle first.")
-        client = httpx.AsyncClient(trust_env=False, timeout=httpx.Timeout(None, connect=10))
-        request = client.build_request(
-            "POST", f"http://127.0.0.1:{self._port}/v1/chat/completions", content=body,
-            headers={
-                "Authorization": f"Bearer {self._key}", "Content-Type": "application/json",
-                "Accept-Encoding": "identity",
-            },
-        )
+        await self._slot.acquire()
+        self._replies += 1
         try:
+            client = self._http()
+            request = client.build_request(
+                "POST", "/v1/chat/completions", content=body,
+                headers={
+                    "Content-Type": "application/json",
+                    "Accept-Encoding": "identity",
+                },
+            )
             # Without streaming, this waits for the whole answer.
-            with self._in_use():
-                response = await client.send(request, stream=True)
-        except httpx.HTTPError as error:
-            await client.aclose()
-            raise EngineError("The engine stopped. Load the model again.") from error
+            response = await client.send(request, stream=True)
+        except BaseException as error:
+            self._replies -= 1
+            self._last_used = time.monotonic()
+            self._slot.release()
+            if isinstance(error, httpx.HTTPError):
+                raise EngineError("The engine stopped. Load the model again.") from error
+            raise
 
         async def content() -> AsyncGenerator[bytes, None]:
-            with self._in_use():
+            try:
+                async for piece in response.aiter_raw():
+                    yield piece
+            finally:
                 try:
-                    async for piece in response.aiter_raw():
-                        yield piece
-                finally:
                     await response.aclose()
-                    await client.aclose()
+                finally:
+                    self._replies -= 1
+                    self._last_used = time.monotonic()
+                    self._slot.release()
 
         return response.status_code, response.headers.get("content-type"), content()
 
@@ -418,41 +466,41 @@ class Engine:
             "stream": True,
             "stream_options": {"include_usage": True},
         }
-        url = f"http://127.0.0.1:{self._port}/v1/chat/completions"
-        headers = {"Authorization": f"Bearer {self._key}"}
-        timeout = httpx.Timeout(None, connect=10)
         try:
-            with self._in_use():
-                async with (
-                    httpx.AsyncClient(trust_env=False, timeout=timeout) as client,
-                    client.stream("POST", url, json=body, headers=headers) as response,
-                ):
-                    if response.status_code != 200:
-                        self._raise_chat_error(await response.aread())
-                    async for line in response.aiter_lines():
-                        if not line.startswith("data: ") or line == "data: [DONE]":
-                            continue
-                        chunk = json.loads(line[6:])
-                        if "error" in chunk:
-                            self._raise_chat_error(line[6:].encode())
-                        for choice in chunk.get("choices") or []:
-                            delta = choice.get("delta") or {}
-                            if choice.get("finish_reason") == "length":
-                                yield {"stats": {"cut": True}}
-                            if delta.get("reasoning_content"):
-                                yield {"thinking": delta["reasoning_content"]}
-                            if delta.get("content"):
-                                yield {"text": delta["content"]}
-                        if chunk.get("usage") or chunk.get("timings"):
-                            yield {
-                                "stats": {
-                                    "tokens": (chunk.get("usage") or {}).get("completion_tokens"),
-                                    "context_used": (chunk.get("usage") or {}).get("total_tokens"),
-                                    "tokens_per_second": (chunk.get("timings") or {}).get(
-                                        "predicted_per_second"
-                                    ),
+            async with self._slot:
+                with self._in_use():
+                    client = self._http()
+                    async with client.stream("POST", "/v1/chat/completions", json=body) as response:
+                        if response.status_code != 200:
+                            self._raise_chat_error(await response.aread())
+                        async for line in response.aiter_lines():
+                            if not line.startswith("data: ") or line == "data: [DONE]":
+                                continue
+                            chunk = json.loads(line[6:])
+                            if "error" in chunk:
+                                self._raise_chat_error(line[6:].encode())
+                            for choice in chunk.get("choices") or []:
+                                delta = choice.get("delta") or {}
+                                if choice.get("finish_reason") == "length":
+                                    yield {"stats": {"cut": True}}
+                                if delta.get("reasoning_content"):
+                                    yield {"thinking": delta["reasoning_content"]}
+                                if delta.get("content"):
+                                    yield {"text": delta["content"]}
+                            if chunk.get("usage") or chunk.get("timings"):
+                                yield {
+                                    "stats": {
+                                        "tokens": (chunk.get("usage") or {}).get(
+                                            "completion_tokens"
+                                        ),
+                                        "context_used": (chunk.get("usage") or {}).get(
+                                            "total_tokens"
+                                        ),
+                                        "tokens_per_second": (chunk.get("timings") or {}).get(
+                                            "predicted_per_second"
+                                        ),
+                                    }
                                 }
-                            }
         except httpx.HTTPError as error:
             raise EngineError("The engine stopped while replying. Load the model again.") from error
 

@@ -277,7 +277,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       chatId: number, content?: string, replaceFrom?: number, files?: AttachedFile[],
       continuing = false, model?: string,
     ) => {
-      if (abort.current) return;
+      if (abort.current) return false;
       const controller = new AbortController();
       abort.current = controller;
       writing.current = chatId;
@@ -354,6 +354,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         }
         setLive(error ? { chatId, text: '', thinking: '', error, running: false } : null);
       }
+      return arrived;
     },
     [addSummary, ensureModel, messages, openChat, refreshChats],
   );
@@ -362,11 +363,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [write],
   );
   const retryWith = useCallback<AppState['retryWith']>(
-    (chatId, model) => write(chatId, undefined, undefined, undefined, false, model),
+    async (chatId, model) => {
+      await write(chatId, undefined, undefined, undefined, false, model);
+    },
     [write],
   );
   const continueReply = useCallback<AppState['continueReply']>(
-    (chatId) => write(chatId, undefined, undefined, undefined, true),
+    async (chatId) => {
+      await write(chatId, undefined, undefined, undefined, true);
+    },
     [write],
   );
 

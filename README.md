@@ -37,7 +37,7 @@ Everything is in `%LOCALAPPDATA%\Congenial Doodle\data`. Updating or uninstallin
 | Models | `models`, or the folder you choose in Settings. An LM Studio models folder works |
 | Logs | `logs` |
 
-Models that need a Hugging Face login also need a line `HF_TOKEN=...` in `%LOCALAPPDATA%\Congenial Doodle\.env`.
+Models that need a Hugging Face login also need your access token, in Settings.
 
 ## Develop
 
@@ -62,10 +62,6 @@ To build the installer, use Windows with [Inno Setup 6](https://jrsoftware.org/i
 | `frontend/src` | The interface |
 | `packaging` | The Windows program, its installer and the icon |
 | `scripts/smoke_test.py` | Uses the installed app for real, on Windows, for every pull request |
-
-## Not connected yet
-
-`electron/`, `backend/embeddings`, `backend/context` and `backend/models` hold earlier work that the app doesn't use. `FEATURES.md`, `ROADMAP.md`, `ARCHITECTURE.md`, `PROJECT_STATUS.md`, `BACKEND_SETUP_STATUS.md` and `docs/` describe the original plan, not what exists.
 
 ## License
 

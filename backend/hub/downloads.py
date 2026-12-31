@@ -283,8 +283,8 @@ class DownloadManager:
             if response.status_code in (401, 403):
                 raise DownloadError(
                     "This model needs a Hugging Face login. Accept its terms on huggingface.co, "
-                    f"then add a line HF_TOKEN=... with your token to {settings_file()}, and "
-                    "open the app again."
+                    "then paste your access token in Settings (or add HF_TOKEN=... to "
+                    f"{settings_file()})."
                 )
             if response.status_code == 404:
                 raise DownloadError("The file is no longer on Hugging Face.")

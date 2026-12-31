@@ -133,35 +133,90 @@ def _vendor(name: str) -> str:
     return "Other"
 
 
+_VIRTUAL_ADAPTERS = (
+    "microsoft basic", "hyper-v", "parsec", "virtual", "remote desktop",
+)
+_LINUX_VENDORS = {
+    "0x1002": ("AMD Radeon", "AMD"),
+    "0x8086": ("Intel Graphics", "Intel"),
+    "0x10de": ("NVIDIA GPU", "NVIDIA"),
+}
+
+
+def _is_virtual_gpu(name: str) -> bool:
+    lowered = name.lower()
+    return any(marker in lowered for marker in _VIRTUAL_ADAPTERS)
+
+
+def _active_windows_display_keys(winreg: Any) -> set[str]:
+    """Subkey indices like '0000' linked by currently active video devices."""
+    active: set[str] = set()
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DEVICEMAP\VIDEO") as video:
+            count = winreg.QueryInfoKey(video)[1]
+            for value_index in range(count):
+                name, target, _ = winreg.EnumValue(video, value_index)
+                if not name.startswith(r"\Device\Video") or not isinstance(target, str):
+                    continue
+                match = re.search(
+                    r"\\\{4d36e968-e325-11ce-bfc1-08002be10318\}\\(\d{4})$", target, re.IGNORECASE
+                )
+                if match:
+                    active.add(match.group(1))
+    except OSError:
+        pass
+    return active
+
+
 def _windows_gpus() -> List[GPUInfo]:
-    """Read graphics cards from the registry, which has the true 64-bit size."""
+    """Read active physical graphics cards from the registry, which has the true 64-bit size."""
     try:
         import winreg
     except ImportError:
         return []
     base = r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}"
-    gpus = []
+    active = _active_windows_display_keys(winreg)
+    all_gpus: List[tuple[str, GPUInfo]] = []
+    seen: set[tuple[str, int]] = set()
     for index in range(16):
+        key_name = f"{index:04d}"
         try:
-            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, rf"{base}\{index:04d}") as key:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, rf"{base}\{key_name}") as key:
                 name = str(winreg.QueryValueEx(key, "DriverDesc")[0])
                 size = winreg.QueryValueEx(key, "HardwareInformation.qwMemorySize")[0]
         except OSError:
             continue
-        if isinstance(size, int) and size > 0:
-            gpus.append(GPUInfo(name=name, vendor=_vendor(name), vram_total=size))
-    return gpus
+        if isinstance(size, int) and size > 0 and not _is_virtual_gpu(name):
+            entry = (name, size)
+            if entry in seen:
+                continue
+            seen.add(entry)
+            all_gpus.append((key_name, GPUInfo(name=name, vendor=_vendor(name), vram_total=size)))
+    matched = [gpu for key_name, gpu in all_gpus if key_name in active]
+    return matched if matched else [gpu for _, gpu in all_gpus]
+
+
+def _linux_gpu_from_sysfs(vram_file: Path) -> Optional[GPUInfo]:
+    try:
+        vram_total = int(vram_file.read_text().strip())
+    except (OSError, ValueError):
+        return None
+    vendor_file = vram_file.parent / "vendor"
+    vendor_id = ""
+    try:
+        vendor_id = vendor_file.read_text().strip().lower()
+    except OSError:
+        pass
+    name, vendor = _LINUX_VENDORS.get(vendor_id, ("Graphics card", "Other"))
+    return GPUInfo(name=name, vendor=vendor, vram_total=vram_total)
 
 
 def _linux_gpus() -> List[GPUInfo]:
     gpus = []
     for path in Path("/sys/class/drm").glob("card[0-9]*/device/mem_info_vram_total"):
-        try:
-            gpus.append(
-                GPUInfo(name="AMD Radeon", vendor="AMD", vram_total=int(path.read_text()))
-            )
-        except (OSError, ValueError):
-            continue
+        gpu = _linux_gpu_from_sysfs(path)
+        if gpu is not None:
+            gpus.append(gpu)
     return gpus
 
 

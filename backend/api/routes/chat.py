@@ -89,7 +89,7 @@ def _without_long_parts(extra: Optional[Dict[str, Any]]) -> Optional[Dict[str, A
     shown = {name: value for name, value in extra.items() if name != "others"}
     if "files" in extra:
         shown["files"] = [
-            {"name": f["name"], "picture": "picture" in f} for f in extra["files"]
+            {"name": f["name"], "picture": bool(f.get("picture"))} for f in extra["files"]
         ]
     if extra.get("others"):
         shown["versions"] = len(extra["others"]) + 1
@@ -195,8 +195,62 @@ def _describe_summary(summary: Summary) -> SummaryResponse:
     )
 
 
-def _files(message: Message) -> List[Dict[str, str]]:
+def _files(message: Message) -> List[Dict[str, Any]]:
     return (message.extra or {}).get("files", [])
+
+
+async def _prune_unused_blobs(db: AsyncSession) -> None:
+    """Remove attachment blobs that no remaining message references."""
+    rows = await db.scalars(select(Message.extra).where(Message.extra.is_not(None)))
+    keep = {
+        file["blob"]
+        for extra in rows
+        for file in (extra or {}).get("files", [])
+        if isinstance(file.get("blob"), str)
+    }
+    await asyncio.to_thread(attachments.prune_blobs, keep)
+
+
+def _load_texts(
+    messages: List[Message], until: int
+) -> List[Tuple[int, int, passages.File]]:
+    texts: List[Tuple[int, int, passages.File]] = []
+    for message in messages:
+        for index, file in enumerate(_files(message)):
+            if file.get("picture"):
+                continue
+            text = attachments.load_file_text(file)
+            if text is not None:
+                texts.append(
+                    (message.id, index, passages.File(file["name"], text, message.id <= until))
+                )
+    return texts
+
+
+def _build_turns(
+    messages: List[Message], until: int, whole_texts: Dict[Tuple[int, int], str]
+) -> List[Turn]:
+    turns: List[Turn] = []
+    for message in messages:
+        if message.id <= until:
+            continue
+        shown: List[Dict[str, Any]] = []
+        for index, file in enumerate(_files(message)):
+            if file.get("picture"):
+                url = attachments.load_picture_url(file)
+                if url:
+                    shown.append({"name": file["name"], "picture": url})
+                else:
+                    shown.append({"name": file["name"]})
+            elif (message.id, index) in whole_texts:
+                shown.append({"name": file["name"], "text": whole_texts[(message.id, index)]})
+            else:
+                shown.append({"name": file["name"]})
+        turns.append(Turn(
+            message.id, message.role, attachments.with_files(message.content, shown),
+            tuple(file["picture"] for file in shown if isinstance(file.get("picture"), str)),
+        ))
+    return turns
 
 
 async def _what_the_model_sees(
@@ -210,28 +264,13 @@ async def _what_the_model_sees(
     newest = summaries[-1] if summaries else None
     until = newest.message_range["end"] if newest else 0
     messages = [message for message in await _get_messages(db, chat_id) if message.content]
-    texts = [
-        (message.id, index, passages.File(file["name"], file["text"], message.id <= until))
-        for message in messages
-        for index, file in enumerate(_files(message)) if "text" in file
-    ]
+    texts = await asyncio.to_thread(_load_texts, messages, until)
     files = [file for _, _, file in texts]
     chosen = passages.choose_whole(files, limit)
-    whole = {texts[at][:2] for at in chosen}
+    whole_texts = {texts[at][:2]: texts[at][2].text for at in chosen}
     searched = [file for at, file in enumerate(files) if at not in chosen]
 
-    turns = []
-    for message in messages:
-        if message.id <= until:
-            continue
-        shown = [
-            file if "picture" in file or (message.id, index) in whole else {"name": file["name"]}
-            for index, file in enumerate(_files(message))
-        ]
-        turns.append(Turn(
-            message.id, message.role, attachments.with_files(message.content, shown),
-            tuple(file["picture"] for file in shown if "picture" in file),
-        ))
+    turns = await asyncio.to_thread(_build_turns, messages, until, whole_texts)
     questions = [message.content for message in messages if message.role == "user"]
     last = max((at for at, turn in enumerate(turns) if turn.role == "user"), default=None)
     if searched and last is not None:
@@ -316,6 +355,7 @@ async def delete_chat(chat_id: int, db: AsyncSession = Depends(get_db)) -> None:
     # A later chat can get the same number, and must not get this one's style.
     await save_style(db, chat_id, ReplyStyle())
     await db.commit()
+    await _prune_unused_blobs(db)
 
 
 @router.get("/{chat_id}/style")
@@ -445,9 +485,12 @@ async def get_picture(
     """A picture in a message, counted among all its files."""
     message = await db.get(Message, message_id)
     files = _files(message) if message and message.chat_id == chat_id else []
-    if not 0 <= index < len(files) or "picture" not in files[index]:
+    if not 0 <= index < len(files) or not files[index].get("picture"):
         raise HTTPException(404, "Picture not found")
-    kind, data = attachments.read_picture(files[index]["picture"])
+    loaded = await asyncio.to_thread(attachments.load_picture_bytes, files[index])
+    if loaded is None:
+        raise HTTPException(404, "Picture not found")
+    kind, data = loaded
     return Response(
         data, media_type=kind,
         headers={"Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff"},
@@ -601,11 +644,16 @@ async def _shorten_if_long(
     limit = compaction.trigger(context, settings.compact_share, settings.compact_tokens)
     prefix = _prefix(compaction.system_with(system, earlier))
     messages = prefix + [turn.message() for turn in turns]
+    pictures = sum(len(turn.pictures) for turn in turns) if services.engine.sees_pictures else 0
+    upper_bound = (
+        sum(len(message["content"].encode("utf-8")) for message in messages)
+        + 32 * len(messages) + 64 + pictures * attachments.PICTURE_TOKENS
+    )
+    if upper_bound < limit:
+        return
     tokens = await services.engine.count_tokens(messages)
-    if services.engine.sees_pictures:
-        pictures = sum(len(turn.pictures) for turn in turns)
-        if tokens + pictures * attachments.PICTURE_TOKENS >= limit:
-            tokens = max(tokens, limit)
+    if pictures and tokens + pictures * attachments.PICTURE_TOKENS >= limit:
+        tokens = max(tokens, limit)
     if tokens < limit:
         return
     per_token = max(1.0, sum(len(message["content"]) for message in messages) / tokens)
@@ -678,7 +726,8 @@ async def reply(
     chosen = await load_model_settings(db, services.engine.model or "")
     sampling = chosen.with_style(await load_style(db, chat_id)).for_reply(settings)
 
-    files = [file.model_dump(exclude_none=True) for file in request.files or []]
+    raw_files = [file.model_dump(exclude_none=True) for file in request.files or []]
+    files = await asyncio.to_thread(attachments.store_files, raw_files)
     if request.replace_from is not None:
         replaced = await db.get(Message, request.replace_from)
         if request.files is None and replaced and replaced.chat_id == chat_id:
@@ -714,6 +763,8 @@ async def reply(
     chat.model = model
     chat.updated_at = utcnow()
     await db.commit()
+    if request.replace_from is not None:
+        await _prune_unused_blobs(db)
 
     earlier, turns, partly_read = await _what_the_model_sees(
         db, chat_id, _limit(services, settings)

@@ -51,6 +51,7 @@ function Row({ title, hint, children }: { title: string; hint: string; children:
 export function SettingsPage() {
   const { engine, installEngine, refreshModels } = useApp();
   const [settings, setSettings] = useState<Settings | null>(null);
+  const [token, setToken] = useState('');
   const [status, setStatus] = useState<{ text: string; bad: boolean } | null>(null);
 
   useEffect(() => {
@@ -60,14 +61,22 @@ export function SettingsPage() {
       .catch((error) => setStatus({ text: errorText(error), bad: true }));
   }, []);
 
-  const save = async (changes: Partial<Settings>) => {
+  const save = async (changes: Partial<Settings>): Promise<boolean> => {
     try {
       setSettings(await api.patch<Settings>('/system/settings', changes));
       setStatus({ text: 'Saved', bad: false });
       if ('models_dir' in changes || 'lm_studio' in changes) await refreshModels();
+      return true;
     } catch (error) {
       setStatus({ text: errorText(error), bad: true });
+      return false;
     }
+  };
+
+  const saveToken = async () => {
+    const value = token.trim();
+    if (!value) return;
+    if (await save({ hf_token: value })) setToken('');
   };
 
   const busy = engine?.status === 'installing' || engine?.status === 'loading';
@@ -139,7 +148,12 @@ export function SettingsPage() {
                     ))}
                 </select>
               </Row>
-              <ShorteningSettings settings={settings} save={save} />
+              <ShorteningSettings
+                settings={settings}
+                save={async (changes) => {
+                  await save(changes);
+                }}
+              />
               <Row
                 title="Free the memory of a model that isn't used"
                 hint="The model loads again when you send a message, which takes a moment."
@@ -193,6 +207,50 @@ export function SettingsPage() {
                   </p>
                 </div>
               )}
+              <div className="space-y-1.5">
+                <label htmlFor="hf-token" className="block text-sm font-medium">
+                  Hugging Face token
+                </label>
+                <div className="flex flex-wrap gap-2">
+                  <input
+                    id="hf-token"
+                    type="password"
+                    autoComplete="off"
+                    className="field min-w-0 flex-1"
+                    placeholder={
+                      settings.has_hf_token
+                        ? 'Saved (paste a new token to replace it)'
+                        : 'hf_...'
+                    }
+                    value={token}
+                    onChange={(event) => setToken(event.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="btn-plain"
+                    disabled={!token.trim()}
+                    onClick={() => void saveToken()}
+                  >
+                    Save token
+                  </button>
+                  {settings.has_hf_token && !settings.hf_token_from_env && (
+                    <button
+                      type="button"
+                      className="btn-plain"
+                      onClick={() => void save({ hf_token: '' })}
+                    >
+                      Remove token
+                    </button>
+                  )}
+                </div>
+                <p className="text-xs text-muted">
+                  {settings.has_hf_token
+                    ? settings.hf_token_from_env
+                      ? 'Using HF_TOKEN from your .env file. Enter a token here to override it.'
+                      : 'A token is saved for gated models. Leave this empty to keep it.'
+                    : 'Only needed for models that ask you to accept terms on huggingface.co first.'}
+                </p>
+              </div>
             </Section>
           </>
         )}

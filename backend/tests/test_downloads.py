@@ -190,3 +190,38 @@ async def test_search_sends_the_sort_and_reads_the_next_page(
     ]
     assert page["models"][0]["abilities"] == ["reasoning", "tools"]
     assert page["next_cursor"] == "abc="
+
+
+async def test_hf_token_setting_is_write_only_and_used_for_hub_requests(
+    monkeypatch: pytest.MonkeyPatch, laptop: HardwareInfo
+) -> None:
+    from fastapi.testclient import TestClient
+
+    from main import app
+
+    seen: list[str | None] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.headers.get("authorization"))
+        return httpx.Response(200, json=[])
+
+    serve(monkeypatch, handler)
+    try:
+        with TestClient(app, base_url="http://127.0.0.1:8000") as test_client:
+            saved = test_client.patch(
+                "/api/system/settings", json={"hf_token": "  Bearer hf_secret  "}
+            ).json()
+            assert "hf_token" not in saved and "hf_secret" not in str(saved)
+            assert saved["has_hf_token"] is True and saved["hf_token_from_env"] is False
+            fetched = test_client.get("/api/system/settings").json()
+            assert "hf_token" not in fetched and fetched["has_hf_token"] is True
+
+            await client.search(laptop, "tiny")
+            assert seen[-1] == "Bearer hf_secret"
+
+            cleared = test_client.patch("/api/system/settings", json={"hf_token": ""}).json()
+            assert cleared["has_hf_token"] is False
+            await client.search(laptop, "other")
+            assert seen[-1] is None
+    finally:
+        client.set_token("")
