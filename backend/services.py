@@ -1,9 +1,23 @@
 """The app's long-lived parts, shared by the API routes."""
 import asyncio
 import os
+import time
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from pathlib import Path
-from typing import Annotated, Any, Dict, List, Literal, Optional
+from typing import (
+    Annotated,
+    Any,
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Dict,
+    List,
+    Literal,
+    Optional,
+    Set,
+    Tuple,
+)
 
 from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -12,8 +26,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 import library
 import lm_studio
+from card import GraphicsCard, Turn
 from database.db import async_session_maker
 from database.models import Setting
+from engine.runtime import EngineError
 from engine.server import Engine
 from hub import client
 from hub.downloads import DownloadManager
@@ -31,6 +47,7 @@ _CHAT_PREFIX = "chat:"
 NO_THINKING = {"reasoning_effort": "none", "chat_template_kwargs": {"enable_thinking": False}}
 THINKING_TOKENS = {"brief": 500, "long": 3000}
 IDLE_CHECK_SECONDS = 30
+MAKE_ROOM_SECONDS = 15  # How long a driver may take to give memory back
 
 
 def _full_path(value: str) -> str:
@@ -308,6 +325,8 @@ class Services:
 
     def __init__(self) -> None:
         self.engine = Engine()
+        self.card = GraphicsCard()  # Take a turn before using or changing the loaded model
+        self._endings: Set["asyncio.Task[None]"] = set()
         self.downloads = DownloadManager(get_data_dir() / "downloads.json")
         self._hardware: Optional["asyncio.Task[HardwareInfo]"] = None
 
@@ -333,13 +352,99 @@ class Services:
             try:
                 async with async_session_maker() as db:
                     minutes = (await load_settings(db)).unload_after
-                if minutes and self.engine.idle_seconds() > minutes * 60:
+                if self.card.holder or not minutes:
+                    continue
+                if self.engine.idle_seconds() > minutes * 60:
                     logger.info("Unloading {}, unused for a while", self.engine.model)
-                    await self.engine.unload()
+                    async with self.card.turn_for_change("Freeing memory"):
+                        await self.engine.unload()
             except Exception:
                 logger.exception("Couldn't check for an unused model")
 
+    @asynccontextmanager
+    async def lend_card(
+        self, label: str, make_room: bool = True,
+        release: Optional[Callable[[], Awaitable[Any]]] = None,
+    ) -> AsyncIterator[Turn]:
+        """
+        Give the graphics card to something other than the chat model, such as a program that
+        makes pictures. It waits until nobody uses the model, and unloads it. Afterwards, also
+        after an error, `release` must free the memory that was taken, and then the chat model
+        is loaded again. That happens in the background, so that the result can be shown
+        before it. Do all the work in one go, because every switch takes time. `label` says
+        in the interface what is happening. With `make_room` off, the chat model stays loaded.
+        """
+        turn = await self.card.take("job", label)
+        before: Optional[Tuple[Optional[str], Optional[int]]] = None
+        started = False
+        try:
+            if make_room and self.engine.state()["status"] == "ready":
+                before = (self.engine.model, self.engine.context)
+                await self._make_room()
+            started = True
+            yield turn
+        finally:
+            turn.is_ending = True
+            ending = asyncio.create_task(
+                self._take_back(turn, before, release if started else None)
+            )
+            self._endings.add(ending)
+            ending.add_done_callback(self._endings.discard)
+
+    async def _take_back(
+        self, turn: Turn, before: Optional[Tuple[Optional[str], Optional[int]]],
+        release: Optional[Callable[[], Awaitable[Any]]],
+    ) -> None:
+        try:
+            if release:
+                try:
+                    await release()
+                except Exception:
+                    logger.exception("Couldn't free the graphics card after: {}", turn.label)
+            # Whatever model the person waits with, such as one they just chose, would only
+            # replace it again.
+            if before and not self.card.is_model_wanted():
+                turn.label = "Loading the chat model again"
+                await self._bring_back(*before)
+        finally:
+            turn.release()
+
+    async def _make_room(self) -> None:
+        """Unload the model, and wait until the graphics card really has the memory back."""
+        taken = (self.engine.memory or {}).get("gpu", 0)
+        free = await self._free_on_card() if taken else None
+        await self.engine.unload()
+        if free is None:
+            return
+        deadline = time.monotonic() + MAKE_ROOM_SECONDS
+        # Not all of it, because other programs use the card too.
+        while (now := await self._free_on_card()) is not None and now < free + taken * 0.7:
+            if time.monotonic() > deadline:
+                raise EngineError(
+                    "The graphics card didn't get its memory back from the chat model. "
+                    "Close other programs that use it, and try again."
+                )
+            await asyncio.sleep(0.5)
+
+    @staticmethod
+    async def _free_on_card() -> Optional[int]:
+        gpus = (await asyncio.to_thread(get_hardware_info)).gpus
+        free = [gpu.vram_free for gpu in gpus if gpu.vram_free is not None]
+        return sum(free) if free else None
+
+    async def _bring_back(self, model: Optional[str], context: Optional[int]) -> None:
+        from api.routes import models  # It needs this module, so not at the top
+
+        try:
+            async with async_session_maker() as db:
+                await models.load(self, db, model or "", context, force=True)
+        except Exception as error:
+            # The person can still load it, and the next message tries again too.
+            logger.warning("Couldn't load {} again: {}", model, error)
+
     async def shutdown(self) -> None:
+        for ending in self._endings:
+            ending.cancel()
         await self.downloads.shutdown()
         await self.engine.unload()
 

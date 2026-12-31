@@ -3,6 +3,7 @@ import { flushSync } from 'react-dom';
 import { PanelLeft } from 'lucide-react';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useApp } from '@/state/app';
+import { CardNote } from './CardNote';
 import { ChatActions } from './ChatActions';
 import { ModelPicker } from './ModelPicker';
 import { Sidebar } from './Sidebar';
@@ -72,6 +73,7 @@ export function Layout() {
             Congenial Doodle stopped working. Close it and open it again.
           </p>
         )}
+        <CardNote />
         <main className="min-h-0 flex-1">
           <Outlet />
         </main>

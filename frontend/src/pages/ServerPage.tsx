@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
-import { Activity, Check, ChevronDown, Copy, Cpu, Play, ScrollText, Server, Square, Trash2, type LucideIcon } from 'lucide-react';
+import { Activity, Check, ChevronDown, CircleStop, Copy, Cpu, Play, ScrollText, Server, Square, Trash2, type LucideIcon } from 'lucide-react';
 import clsx from 'clsx';
 import { Link } from 'react-router-dom';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
@@ -92,7 +92,7 @@ function Entry({ entry }: { entry: ServerLogEntry }) {
 }
 
 export function ServerPage() {
-  const { engine, unloadModel } = useApp();
+  const { engine, unloadModel, stopOtherUse } = useApp();
   const [settings, setSettings] = useState<Settings | null>(null);
   const [server, setServer] = useState<ServerState | null>(null);
   const [log, setLog] = useState<ServerLogEntry[]>([]);
@@ -199,7 +199,8 @@ export function ServerPage() {
             </div>
             <p className="text-xs text-muted">
               If the app asks for a key, any text works. If it names one of your models, that one gets
-              loaded. Any other name uses the model that is loaded.
+              loaded. Any other name uses the model that is loaded. Your chats go first and keep their
+              models, so an app that needs another model waits until 2 minutes after your last reply.
             </p>
           </div>
           <form
@@ -262,6 +263,14 @@ export function ServerPage() {
         </Section>
 
         <Section title="Right now" icon={Activity}>
+          {engine?.card?.kind === 'app' && engine.card.can_stop && (
+            <div className="flex items-center justify-between gap-3 text-sm">
+              <p>{engine.card.label} is using {engine.card.model ? modelName(engine.card.model) : 'the model'}.</p>
+              <button className="btn-plain" disabled={busy} onClick={() => void attempt(stopOtherUse)}>
+                <CircleStop className="size-4" /> Stop it
+              </button>
+            </div>
+          )}
           {server.current.length === 0 ? (
             <p className="text-sm text-muted">No app is asking anything.</p>
           ) : (
@@ -271,7 +280,8 @@ export function ServerPage() {
                   <span className="font-medium">{asked.app}</span>
                   {asked.model && <span className="break-all text-muted">asked for {modelName(asked.model)}</span>}
                   <span className="ml-auto text-xs text-muted">
-                    {asked.writing ? 'Getting its answer' : 'Waiting for its answer'}, {Math.round(asked.seconds)} s
+                    {asked.waiting ? 'Waiting for its turn' : asked.writing ? 'Getting its answer' : 'Working on it'},{' '}
+                    {Math.round(asked.seconds)} s
                   </span>
                 </li>
               ))}

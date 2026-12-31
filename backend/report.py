@@ -26,8 +26,16 @@ async def _speed(services: Services) -> List[str]:
     """Let the loaded model write something, which shows how fast it really is."""
     if services.engine.state()["status"] != "ready":
         return ["Speed: not measured, because no model is loaded"]
-    if services.engine.is_replying():
-        return ["Speed: not measured, because the model is writing a reply"]
+    if services.card.holder:
+        return ["Speed: not measured, because the model is in use"]
+    turn = await services.card.take("chat", "Measuring the speed")
+    try:
+        return await _measure(services)
+    finally:
+        turn.release()
+
+
+async def _measure(services: Services) -> List[str]:
     sampling = {"max_tokens": 100, "temperature": 0, **NO_THINKING}
     started = time.monotonic()
     first = None

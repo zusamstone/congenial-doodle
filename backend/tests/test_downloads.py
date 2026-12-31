@@ -144,9 +144,33 @@ async def test_rejects_a_damaged_file(tmp_path: Path, monkeypatch: pytest.Monkey
 
 
 async def test_explains_gated_models(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    serve(monkeypatch, lambda _: httpx.Response(401))
+    serve(
+        monkeypatch, lambda _: httpx.Response(401, headers={"x-error-code": "GatedRepo"})
+    )
     result = await run(tmp_path, files())
     assert result["status"] == "error" and "HF_TOKEN" in result["error"]
+
+
+async def test_says_when_a_model_is_not_there(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The Hub answers 401 for a name that doesn't exist. Only gated models give a reason.
+    serve(monkeypatch, lambda _: httpx.Response(401))
+    with pytest.raises(client.HubError, match="doesn't exist"):
+        await client._fetch(f"{client.HUB_URL}/api/models/acme/missing", {})
+    serve(monkeypatch, lambda _: httpx.Response(401, headers={"x-error-code": "GatedRepo"}))
+    with pytest.raises(client.HubError, match="needs a Hugging Face token"):
+        await client._fetch(f"{client.HUB_URL}/api/models/acme/gated", {})
+
+
+async def test_checks_a_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    serve(monkeypatch, lambda _: httpx.Response(401))
+    with pytest.raises(client.HubError, match="doesn't know this token"):
+        await client.check_token("hf_wrong")
+
+    def offline(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("offline", request=request)
+
+    serve(monkeypatch, offline)
+    await client.check_token("hf_maybe")
 
 
 def test_refuses_paths_outside_the_models_folder(tmp_path: Path) -> None:

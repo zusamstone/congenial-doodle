@@ -1,7 +1,9 @@
 import asyncio
 import json
 import socket
+import time
 from collections.abc import AsyncGenerator, Iterator
+from concurrent.futures import ThreadPoolExecutor
 
 import httpx
 import pytest
@@ -156,3 +158,22 @@ async def test_clearing_forgets_what_still_runs(monkeypatch: pytest.MonkeyPatch)
 ])
 def test_names_the_app(agent: str, name: str) -> None:
     assert app_name(Headers({"user-agent": agent})) == name
+
+
+def test_shows_who_waits_for_the_model(running: tuple[TestClient, int]) -> None:
+    client, port = running  # noqa: F811
+    card = app.dependency_overrides[get_services]().card
+    held = client.portal.call(card.take, "chat", "A chat")
+    with ThreadPoolExecutor() as pool:
+        answer = pool.submit(ask, port, **{"X-Title": "My editor"})
+        for _ in range(100):
+            current = client.get("/api/server/").json()["current"]
+            if current and current[0]["waiting"]:
+                break
+            time.sleep(0.02)
+        assert current[0]["app"] == "My editor" and current[0]["waiting"]
+        [waiting] = client.get("/api/system/engine").json()["waiting"]
+        assert waiting["label"] == "My editor"
+        client.portal.call(held.release)
+        assert answer.result().is_success
+    assert client.get("/api/server/").json()["current"] == []

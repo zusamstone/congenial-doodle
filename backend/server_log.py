@@ -8,9 +8,10 @@ import itertools
 import json
 import time
 from collections import deque
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Literal, Optional
+from typing import Any, Callable, Dict, Iterator, List, Literal, Optional
 
 from loguru import logger
 from starlette.datastructures import Headers
@@ -73,6 +74,7 @@ class Asked:
     path: str
     started: float
     model: Optional[str] = None
+    waiting: bool = False  # Whether others use the model first
     writing: bool = False  # Whether the answer has begun
     question: str = ""
     keep_text: bool = False
@@ -114,7 +116,8 @@ class Asked:
     def to_dict(self) -> Dict[str, Any]:
         return {
             "id": self.id, "app": self.app, "path": self.path, "model": self.model,
-            "writing": self.writing, "seconds": round(time.time() - self.started, 1),
+            "waiting": self.waiting, "writing": self.writing,
+            "seconds": round(time.time() - self.started, 1),
         }
 
 
@@ -205,6 +208,19 @@ class ServerLog:
 server_log = ServerLog()
 
 
+@contextmanager
+def waiting(scope: Scope) -> Iterator[None]:
+    """Show a request as waiting for its turn for as long as this lasts."""
+    asked: Optional[Asked] = scope.get("asked")
+    if asked:
+        asked.waiting = True
+    try:
+        yield
+    finally:
+        if asked:
+            asked.waiting = False
+
+
 class Watched:
     """Notes what other apps ask at /v1, without changing anything about it."""
 
@@ -219,6 +235,7 @@ class Watched:
             await self.app(scope, receive, send)
             return
         asked = server_log.begin(app_name(Headers(scope=scope)), scope["path"][:200])
+        scope["asked"] = asked
         body, rest = bytearray(), bytearray()
         streamed = done = left = False
         status: Optional[int] = None

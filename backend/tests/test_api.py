@@ -34,6 +34,7 @@ class FakeEngine:
         self.unusable = self.unusable_after_check = False
 
     context: int | None = None
+    memory: dict[str, int] | None = None
     sees_pictures = False
     last_model: str | None = None
 

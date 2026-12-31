@@ -6,11 +6,11 @@ from contextlib import aclosing
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import PurePosixPath
-from typing import Annotated, Any, AsyncGenerator, Dict, List, Optional, Tuple
+from typing import Annotated, Any, AsyncGenerator, Awaitable, Callable, Dict, List, Optional, Tuple
 from urllib.parse import quote
 
 import anyio
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from loguru import logger
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
@@ -22,6 +22,9 @@ from starlette.types import Receive, Scope, Send
 import attachments
 import compaction
 import passages
+from api.routes import models
+from card import Gone, unless_gone
+from card import Turn as CardTurn
 from compaction import Turn
 from database.db import async_session_maker, get_db, why_not_saved
 from database.models import Chat, Folder, Message, Summary, utcnow
@@ -135,6 +138,7 @@ class ChatUpdate(BaseModel):
     pinned: Optional[bool] = None
     folder_id: Optional[int] = None
     system_prompt: Optional[str] = Field(None, max_length=50_000)
+    model: Optional[str] = Field(None, max_length=1000)  # What writes the next replies
 
 
 class ReplyRequest(BaseModel):
@@ -150,6 +154,12 @@ class ReplyRequest(BaseModel):
     replace_from: Optional[int] = None
     files: Optional[List[AttachedFile]] = Field(None, max_length=20)
     continue_reply: bool = False
+    # The model that this chat uses. It is loaded again if something else took its place.
+    model: Optional[str] = Field(None, max_length=1000)
+
+
+class CompactRequest(BaseModel):
+    model: Optional[str] = Field(None, max_length=1000)
 
 
 class ReplyEdit(BaseModel):
@@ -558,15 +568,50 @@ async def export_chat(chat_id: int, db: AsyncSession = Depends(get_db)) -> Respo
 class ClosingStream(StreamingResponse):
     """
     Closes its source as soon as the person disconnects. Otherwise Python does that
-    at some later point, and what was written of a stopped reply could be lost.
+    at some later point, and what was written of a stopped reply could be lost. Then it
+    calls `after`, even if the stream never began.
     """
+
+    def __init__(self, content: Any, after: Callable[[], Awaitable[None]], **options: Any) -> None:
+        super().__init__(content, **options)
+        self._after = after
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         try:
             await super().__call__(scope, receive, send)
         finally:
             with anyio.CancelScope(shield=True):
-                await self.body_iterator.aclose()  # type: ignore[attr-defined]
+                try:
+                    await self.body_iterator.aclose()  # type: ignore[attr-defined]
+                finally:
+                    await self._after()
+
+
+async def _take_turn(
+    services: Services, db: AsyncSession, connection: Request, model: Optional[str]
+) -> Optional[CardTurn]:
+    """
+    Wait until a chat may use the engine, with its own model loaded. None if the person
+    pressed stop meanwhile.
+    """
+    await db.rollback()  # Waiting shouldn't keep a connection to the database busy
+    try:
+        turn = await unless_gone(
+            connection, services.card.take("chat", "Writing a reply", brings_model=bool(model))
+        )
+    except Gone:
+        return None
+    try:
+        state = services.engine.state()
+        if model and (state["status"], state["model"]) != ("ready", model):
+            # The interface loaded it before this, and asked the person if it seemed too big.
+            await models.load(services, db, model, force=True)
+        if services.engine.state()["status"] != "ready":
+            raise HTTPException(409, "Load a model first.")
+        return turn
+    except BaseException:
+        turn.release()
+        raise
 
 
 def _title_from(content: str) -> str:
@@ -672,15 +717,27 @@ async def _shorten_if_long(
 
 @router.post("/{chat_id}/compact")
 async def compact(
-    chat_id: int, services: Services = Depends(get_services), db: AsyncSession = Depends(get_db)
-) -> StreamingResponse:
+    chat_id: int, connection: Request, request: Optional[CompactRequest] = None,
+    services: Services = Depends(get_services), db: AsyncSession = Depends(get_db),
+) -> Response:
     """
     Shorten the chat now, all but the last question and its answer. Streams
     `shortening` with the progress, then `shortened` or `error`.
     """
     await _get_chat(db, chat_id)
-    if services.engine.state()["status"] != "ready":
-        raise HTTPException(409, "Load a model first.")
+    turn = await _take_turn(services, db, connection, request.model if request else None)
+    if turn is None:
+        return Response(status_code=204)
+    try:
+        return await _compact(chat_id, services, db, turn)
+    except BaseException:
+        turn.release()
+        raise
+
+
+async def _compact(
+    chat_id: int, services: Services, db: AsyncSession, turn: CardTurn
+) -> StreamingResponse:
     settings = await load_settings(db)
     earlier, turns, _ = await _what_the_model_sees(db, chat_id, _limit(services, settings))
     old, _ = compaction.split(turns, 0)
@@ -698,7 +755,7 @@ async def compact(
         except EngineError as error:
             yield _event("error", error=str(error))
 
-    return ClosingStream(stream(), media_type="application/x-ndjson")
+    return ClosingStream(stream(), turn.end, media_type="application/x-ndjson")
 
 
 def _shortening_event(piece: Dict[str, Any]) -> str:
@@ -711,17 +768,30 @@ def _shortening_event(piece: Dict[str, Any]) -> str:
 async def reply(
     chat_id: int,
     request: ReplyRequest,
+    connection: Request,
     services: Services = Depends(get_services),
     db: AsyncSession = Depends(get_db),
-) -> StreamingResponse:
+) -> Response:
     """
     Stream a reply as one JSON object per line: `user`, `thinking`, `text`, and
     finally `done` or `error`. A long chat first gets `shortening` and `shortened`.
     Closing the connection stops the reply and keeps what was written so far.
     """
+    await _get_chat(db, chat_id)
+    turn = await _take_turn(services, db, connection, request.model)
+    if turn is None:
+        return Response(status_code=204)
+    try:
+        return await _reply(chat_id, request, services, db, turn)
+    except BaseException:
+        turn.release()
+        raise
+
+
+async def _reply(
+    chat_id: int, request: ReplyRequest, services: Services, db: AsyncSession, turn: CardTurn
+) -> StreamingResponse:
     chat = await _get_chat(db, chat_id)
-    if services.engine.state()["status"] != "ready":
-        raise HTTPException(409, "Load a model first.")
     settings = await load_settings(db)
     chosen = await load_model_settings(db, services.engine.model or "")
     sampling = chosen.with_style(await load_style(db, chat_id)).for_reply(settings)
@@ -869,4 +939,4 @@ async def reply(
                     except Exception:
                         logger.exception("Couldn't save a stopped reply")
 
-    return ClosingStream(stream(), media_type="application/x-ndjson")
+    return ClosingStream(stream(), turn.end, media_type="application/x-ndjson")
