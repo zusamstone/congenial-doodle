@@ -308,6 +308,27 @@ it('uses saved instructions with their style', async () => {
   RESPONSES['/api/chat/'] = [];
 });
 
+it('keeps the creativity of a chat for the model that is loaded', async () => {
+  const chat = { id: 8, title: 'Tutor', pinned: false, folder_id: null, model: null, system_prompt: null, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z' };
+  const before = RESPONSES['/api/system/engine'];
+  RESPONSES['/api/system/engine'] = { status: 'ready', model: 'a/b/gemma 3.gguf', installed: true };
+  RESPONSES['/api/chat/'] = [chat];
+  RESPONSES['/api/chat/8/messages'] = [];
+  RESPONSES['/api/chat/8/summaries'] = [];
+  RESPONSES['/api/chat/8/style'] = { temperature: null, thinking: null, max_tokens: null };
+  window.history.pushState({}, '', '/chat/8');
+  render(<App />);
+  await userEvent.click(await screen.findByRole('button', { name: 'Instructions for this chat' }));
+  expect(await screen.findByText(/remembered for this chat and for gemma 3/)).toBeTruthy();
+  await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Creativity' }), 'Varied');
+  await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+  await waitFor(() => expect(bodies).toContainEqual({ temperature: 1.1, thinking: null, max_tokens: null }));
+  const asked = requests.filter((url) => url.startsWith('/api/chat/8/style'));
+  expect(new Set(asked)).toEqual(new Set(['/api/chat/8/style?model=a%2Fb%2Fgemma+3.gguf']));
+  RESPONSES['/api/chat/'] = [];
+  RESPONSES['/api/system/engine'] = before;
+});
+
 it('writes a reply again with another model', async () => {
   const at = '2026-12-01T00:00:00Z';
   RESPONSES['/api/models/'] = LOCAL;
@@ -417,6 +438,8 @@ it("shows what a model's maker recommends, and warns about a file with no chat f
   expect(await screen.findByText("1, varied (recommended by the model's maker)")).toBeTruthy();
   expect(screen.getByRole('option', { name: 'The most it was trained for (4,096 tokens)' })).toBeTruthy();
   expect(screen.getByText(/doesn't say how to format a chat/)).toBeTruthy();
+  // What the maker recommends is shown as it is, and can't be changed.
+  expect(screen.getByText('Creativity 1, Top K 64')).toBeTruthy();
   await userEvent.click(screen.getByText('Advanced'));
   expect(screen.getByLabelText('Top K').getAttribute('placeholder')).toBe("64, recommended by the model's maker");
   expect(screen.getByLabelText('Min P').getAttribute('placeholder')).toBe('Decided by the engine');

@@ -14,6 +14,10 @@ const UNTOUCHED: ModelChoices = {
   max_tokens: null, top_p: null, top_k: null, min_p: null, repeat_penalty: null, seed: null,
   stop: null,
 };
+const ADVICE = [
+  ['temperature', 'Creativity'], ['top_k', 'Top K'], ['top_p', 'Top P'], ['min_p', 'Min P'],
+  ['repeat_penalty', 'Repeat penalty'],
+] as const;
 const CONTEXTS = [2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144];
 
 function Control({ title, value, hint, children }: {
@@ -132,6 +136,22 @@ export function ModelSettings({ id, onClose }: { id: string; onClose: () => void
     const capped = most !== null && defaults.context === most;
     return (
       <>
+        {Object.keys(recommended).length > 0 && (
+          <section className="rounded-xl border bg-panel p-3 text-sm">
+            <h3 className="font-medium">Recommended by the model's maker</h3>
+            <p className="mt-1">
+              {ADVICE.filter(([name]) => recommended[name] !== undefined)
+                .map(([name, title]) => `${title} ${recommended[name]}`)
+                .join(', ')}
+            </p>
+            <p className="mt-1 text-xs text-muted">
+              These come with the model and stay as they are. What you change below is kept as your
+              own setting for this model, and "Reset to recommended" brings these back. One chat can
+              have its own creativity, in its instructions.
+            </p>
+          </section>
+        )}
+
         <Control
           title="Conversation length"
           value={describeContext(choices.context ?? defaults.context)}

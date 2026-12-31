@@ -167,9 +167,42 @@ class ReplyStyle(BaseModel):
     max_tokens: Optional[int] = Field(None, ge=16, le=1_048_576)
 
 
-async def load_style(db: AsyncSession, chat_id: int) -> ReplyStyle:
+class ChatStyle(ReplyStyle):
+    """
+    A chat's style as it is stored. Creativity is remembered for each model that was used
+    in the chat, because the right one differs from model to model. `temperature` itself
+    is for any model: from saved instructions, or chosen before a model was loaded.
+    """
+
+    temperatures: Optional[Dict[str, Annotated[float, Field(ge=0, le=2)]]] = None
+
+    def for_model(self, model: Optional[str]) -> ReplyStyle:
+        """The style for replies that this model writes."""
+        own = (self.temperatures or {}).get(model or "")
+        return ReplyStyle(
+            temperature=self.temperature if own is None else own,
+            thinking=self.thinking, max_tokens=self.max_tokens,
+        )
+
+    def with_choice(self, style: ReplyStyle, model: Optional[str]) -> "ChatStyle":
+        """This style after the person chose `style` while this model was loaded."""
+        if not model:
+            return self.model_copy(update=style.model_dump())
+        own = {name: value for name, value in (self.temperatures or {}).items() if name != model}
+        for_any = self.temperature
+        if style.temperature is None:
+            for_any = None  # Or it would still apply, which isn't what was chosen
+        elif style.temperature != for_any:
+            own[model] = style.temperature
+        return ChatStyle(
+            temperature=for_any, thinking=style.thinking, max_tokens=style.max_tokens,
+            temperatures=own or None,
+        )
+
+
+async def load_style(db: AsyncSession, chat_id: int) -> ChatStyle:
     row = await db.get(Setting, f"{_CHAT_PREFIX}{chat_id}")
-    return ReplyStyle.model_validate(row.value) if row else ReplyStyle()
+    return ChatStyle.model_validate(row.value) if row else ChatStyle()
 
 
 async def save_style(db: AsyncSession, chat_id: int, style: ReplyStyle) -> None:

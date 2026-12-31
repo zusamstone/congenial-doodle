@@ -178,3 +178,59 @@ def test_a_question_without_an_answer_does_not_block_the_chat(
     reply(client, chat, content="Two")
     assert engine.requests[-1] == [said("user", "One"), said("user", "Two")]
     assert in_turns(engine.requests[-1]) == [said("user", "One\n\nTwo")]
+
+
+def test_a_chat_remembers_its_own_creativity_for_each_model(
+    client: TestClient, engine: FakeEngine, roomy: None  # noqa: F811
+) -> None:
+    gemma = model_file("gemma", *CHAT, fact("general.sampling.temp", 1.0), TEMPLATE)
+    other = model_file("other", *CHAT, TEMPLATE)
+    first, second = new_chat(client), new_chat(client)
+    assert client.post("/api/models/load", json={"model": gemma}).is_success
+    for chat, chosen in ((first, 0.9), (second, 0.6)):
+        style = {"temperature": chosen, "thinking": None, "max_tokens": None}
+        saved = client.put(f"/api/chat/{chat}/style", params={"model": gemma}, json=style)
+        assert saved.json() == style
+    for chat, chosen in ((first, 0.9), (second, 0.6)):
+        reply(client, chat, content="Hi")
+        assert engine.sampling["temperature"] == chosen
+        shown = client.get(f"/api/chat/{chat}/style", params={"model": gemma}).json()
+        assert shown["temperature"] == chosen
+
+    # Another model in the same chat keeps to its own settings.
+    assert client.post("/api/models/load", json={"model": other}).is_success
+    reply(client, first, content="Hi")
+    assert engine.sampling["temperature"] == 0.7
+    assert client.get(f"/api/chat/{first}/style", params={"model": other}).json() == {
+        "temperature": None, "thinking": None, "max_tokens": None,
+    }
+    # And gets its own in this chat, beside the first model's.
+    style = {"temperature": 0.3, "thinking": "off", "max_tokens": None}
+    client.put(f"/api/chat/{first}/style", params={"model": other}, json=style)
+    reply(client, first, content="Hi")
+    assert engine.sampling["temperature"] == 0.3
+    shown = client.get(f"/api/chat/{first}/style", params={"model": gemma}).json()
+    assert shown == {"temperature": 0.9, "thinking": "off", "max_tokens": None}
+
+    # Back to what the maker recommends, which the engine reads from the file.
+    client.put(f"/api/chat/{first}/style", params={"model": gemma},
+               json={"temperature": None, "thinking": None, "max_tokens": None})
+    assert client.post("/api/models/load", json={"model": gemma}).is_success
+    reply(client, first, content="Hi")
+    assert "temperature" not in engine.sampling
+
+
+def test_a_style_for_any_model_still_works(
+    client: TestClient, engine: FakeEngine, roomy: None  # noqa: F811
+) -> None:
+    """As saved by earlier versions, and by saved instructions before a model is loaded."""
+    model = model_file("any", *CHAT, TEMPLATE)
+    chat = new_chat(client)
+    style = {"temperature": 0.2, "thinking": None, "max_tokens": 300}
+    assert client.put(f"/api/chat/{chat}/style", json=style).json() == style
+    assert client.post("/api/models/load", json={"model": model}).is_success
+    assert client.get(f"/api/chat/{chat}/style", params={"model": model}).json() == style
+    reply(client, chat, content="Hi")
+    assert engine.sampling["temperature"] == 0.2 and engine.sampling["max_tokens"] == 300
+    copy = client.post(f"/api/chat/{chat}/copy", json={}).json()["id"]
+    assert client.get(f"/api/chat/{copy}/style", params={"model": model}).json() == style

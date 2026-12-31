@@ -112,7 +112,7 @@ export function SettingsPage() {
               </Row>
               <Row
                 title={`Creativity: ${settings.temperature}`}
-                hint="Lower is more focused and predictable. Higher is more varied. Used for models whose maker recommends none. Each model can have its own, under My models."
+                hint="Lower is more focused and predictable. Higher is more varied. Only for models whose maker recommends none: most newer models come with their own, and the app uses that. You can set your own for one model under My models, and for one chat in its instructions."
               >
                 <input
                   type="range"
