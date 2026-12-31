@@ -1,4 +1,6 @@
 """Model search and download routes."""
+import asyncio
+from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -7,8 +9,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from database.db import get_db
 from hub import client
-from hub.downloads import DownloadError
-from services import Services, get_services, load_settings
+from hub.downloads import DownloadError, DownloadManager, safe_target
+from services import AppSettings, Services, get_services, load_settings
 
 router = APIRouter()
 
@@ -56,6 +58,24 @@ async def list_downloads(services: Services = Depends(get_services)) -> List[Dic
     return services.downloads.list()
 
 
+def _folder_for(
+    settings: AppSettings, downloads: DownloadManager, request: DownloadRequest, first: str
+) -> Path:
+    """
+    Where a download goes. One that isn't finished continues where it is, and a missing
+    part of a model goes beside the rest. Anything else goes to the folder for new models.
+    """
+    folders = settings.own_folders()
+    for download in list(downloads.downloads.values()):
+        same = (download.repo_id, download.variant) == (request.repo_id, request.variant)
+        if same and download.status != "done" and download.root in folders:
+            return download.root
+    for folder in folders:
+        if safe_target(folder, request.repo_id, first).is_file():
+            return folder
+    return settings.download_path()
+
+
 @router.post("/downloads", status_code=202)
 async def start_download(
     request: DownloadRequest,
@@ -69,7 +89,10 @@ async def start_download(
         variant = next((v for v in model["variants"] if v["name"] == request.variant), None)
         if variant is None:
             raise HTTPException(404, "That version doesn't exist.")
-        root = (await load_settings(db)).models_path()
+        root = await asyncio.to_thread(
+            _folder_for, await load_settings(db), services.downloads, request,
+            variant["files"][0]["path"],
+        )
         return services.downloads.start(
             request.repo_id, request.variant, variant["files"], root
         ).to_dict()

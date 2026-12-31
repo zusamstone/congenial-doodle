@@ -4,6 +4,7 @@ import {
 } from 'lucide-react';
 import { AppearanceSettings } from '@/components/AppearanceSettings';
 import { EngineChoices } from '@/components/EngineChoices';
+import { ModelFolders } from '@/components/ModelFolders';
 import { PcCheck } from '@/components/PcCheck';
 import { useApp } from '@/state/app';
 import type { Settings } from '@/types';
@@ -61,11 +62,15 @@ export function SettingsPage() {
       .catch((error) => setStatus({ text: errorText(error), bad: true }));
   }, []);
 
+  const apply = async (changes: Partial<Settings>) => {
+    setSettings(await api.patch<Settings>('/system/settings', changes));
+    setStatus({ text: 'Saved', bad: false });
+    if (['models_dir', 'model_folders', 'lm_studio'].some((name) => name in changes)) await refreshModels();
+  };
+
   const save = async (changes: Partial<Settings>): Promise<boolean> => {
     try {
-      setSettings(await api.patch<Settings>('/system/settings', changes));
-      setStatus({ text: 'Saved', bad: false });
-      if ('models_dir' in changes || 'lm_studio' in changes) await refreshModels();
+      await apply(changes);
       return true;
     } catch (error) {
       setStatus({ text: errorText(error), bad: true });
@@ -174,9 +179,9 @@ export function SettingsPage() {
                 </select>
               </Row>
             </Section>
-            <Section title="Models folder" icon={FolderOpen}>
+            <Section title="Models folders" icon={FolderOpen}>
               <Row
-                title="Where models are kept"
+                title="Main folder"
                 hint="Pick a drive with plenty of space. An LM Studio models folder works too. Leave it empty for the default."
               >
                 <input
@@ -190,6 +195,7 @@ export function SettingsPage() {
                   }
                 />
               </Row>
+              <ModelFolders settings={settings} apply={apply} />
               {settings.lm_studio_path && (
                 <div className="space-y-1.5">
                   <label className="flex items-center justify-between gap-6 text-sm font-medium">

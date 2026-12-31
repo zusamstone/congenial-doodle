@@ -45,7 +45,8 @@ export function ModelDetails({ id, onClose }: { id: string; onClose: () => void 
     const path = `${id}/${variant.files[0].path}`;
     const local =
       models.find((model) => model.id === path) ??
-      models.find((model) => model.from_lm_studio && model.id.endsWith(`:/${path}`));
+      models.find((model) => !model.from_lm_studio && model.id.endsWith(`:/${path}`)) ??
+      models.find((model) => model.id.endsWith(`:/${path}`));
     if (local) {
       // Downloaded before the app fetched the part for pictures. Only that is missing.
       const blind = !local.from_lm_studio && !local.pictures && variant.files.some((file) => /mmproj/i.test(file.path));

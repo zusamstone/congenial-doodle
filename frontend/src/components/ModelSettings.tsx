@@ -274,6 +274,7 @@ export function ModelSettings({ id, onClose }: { id: string; onClose: () => void
             Model settings
           </h2>
           <p className="text-sm break-all text-muted">{modelName(id)}</p>
+          {info?.path && <p className="mt-1 text-xs break-all text-muted">{info.path}</p>}
         </div>
         {error && (
           <p role="alert" className="text-sm text-bad">

@@ -440,3 +440,64 @@ it('saves and removes a Hugging Face token in Settings', async () => {
   delete RESPONSES['/api/system/settings'];
   delete RESPONSES['PATCH /api/system/settings'];
 });
+
+const FOLDER = { main: false, downloads: false, found: true, free: 200e9 };
+const FOLDER_SETTINGS = {
+  context: 8192, temperature: 0.7, system_prompt: '', models_dir: null, models_path: 'C:\\models',
+  model_folders: ['E:\\gone'], download_dir: null,
+  folders: [
+    { ...FOLDER, path: 'C:\\models', main: true, downloads: true },
+    { ...FOLDER, path: 'E:\\gone', found: false, free: null },
+  ],
+  unload_after: 30, other_apps: false, compact: false, compact_share: 0.8, compact_tokens: null,
+  compact_prompt: '', default_compact_prompt: '',
+};
+
+it('adds and removes folders with models, and chooses the one for downloads', async () => {
+  RESPONSES['/api/system/settings'] = FOLDER_SETTINGS;
+  window.history.pushState({}, '', '/settings');
+  render(<App />);
+  expect(await screen.findByText(/Not found/)).toBeTruthy();
+  await userEvent.type(screen.getByRole('textbox', { name: 'Add a folder' }), 'D:\\models{enter}');
+  await waitFor(() => expect(bodies).toContainEqual({ model_folders: ['E:\\gone', 'D:\\models'] }));
+  await waitFor(() => expect(requests.filter((url) => url === '/api/models/').length).toBeGreaterThan(1));
+  await userEvent.selectOptions(screen.getByRole('combobox', { name: /Put new models in/ }), 'E:\\gone');
+  await waitFor(() => expect(bodies).toContainEqual({ download_dir: 'E:\\gone' }));
+  await userEvent.click(screen.getByRole('button', { name: 'Stop using E:\\gone' }));
+  await waitFor(() => expect(bodies).toContainEqual({ model_folders: [] }));
+});
+
+it('says next to the field why a folder cannot be added', async () => {
+  RESPONSES['/api/system/settings'] = FOLDER_SETTINGS;
+  window.history.pushState({}, '', '/settings');
+  render(<App />);
+  const field = await screen.findByRole('textbox', { name: 'Add a folder' });
+  const usual = fetch;
+  vi.stubGlobal('fetch', (url: string, init?: RequestInit) =>
+    init?.method === 'PATCH'
+      ? Promise.resolve(Response.json({ detail: "D:\\x doesn't exist." }, { status: 422 }))
+      : usual(url, init));
+  await userEvent.type(field, 'D:\\x');
+  await userEvent.click(screen.getByRole('button', { name: 'Add folder' }));
+  expect((await screen.findByRole('alert')).textContent).toBe("D:\\x doesn't exist.");
+  expect(field).toHaveProperty('value', 'D:\\x');
+});
+
+it('shows where each model is on the disk', async () => {
+  const twin = { name: 'twin', quant: null, size: 1e9, params: null, fit: 'gpu', gpu_share: 1 };
+  RESPONSES['/api/models/'] = [
+    { ...twin, id: 'a/b/twin.gguf', path: 'C:\\models\\a\\b\\twin.gguf', folder: 'C:\\models' },
+    { ...twin, id: 'folder-0123abcd:/a/b/twin.gguf', path: 'D:\\more\\a\\b\\twin.gguf', folder: 'D:\\more' },
+  ];
+  window.history.pushState({}, '', '/library');
+  render(<App />);
+  expect(await screen.findByText('C:\\models\\a\\b\\twin.gguf')).toBeTruthy();
+  await userEvent.click(screen.getAllByRole('button', { name: 'Delete twin' })[1]);
+  const dialog = within(screen.getByRole('dialog', { name: 'Delete model?' }));
+  expect(dialog.getByText(/D:\\more\\a\\b\\twin\.gguf/)).toBeTruthy();
+  await userEvent.click(dialog.getByRole('button', { name: 'Cancel' }));
+  // In the short list, only models with the same name need it.
+  await userEvent.keyboard('{Control>}m{/Control}');
+  expect(await screen.findByText(/in D:\\more/)).toBeTruthy();
+  RESPONSES['/api/models/'] = [];
+});
