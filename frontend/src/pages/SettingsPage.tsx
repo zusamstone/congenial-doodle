@@ -112,7 +112,7 @@ export function SettingsPage() {
               </Row>
               <Row
                 title={`Creativity: ${settings.temperature}`}
-                hint="Lower is more focused and predictable. Higher is more varied. Each model can have its own, under My models."
+                hint="Lower is more focused and predictable. Higher is more varied. Used for models whose maker recommends none. Each model can have its own, under My models."
               >
                 <input
                   type="range"

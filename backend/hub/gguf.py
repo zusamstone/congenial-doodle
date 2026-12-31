@@ -21,7 +21,7 @@ CHAT, SEES, HEARS, OTHER = "chat", "sees", "hears", "other"
 _PROJECTORS = ("mmproj", "clip-vision", "clip-audio")
 # The names llama.cpp uses in a file, the app's names, and the values the app accepts.
 _RECOMMENDED = {
-    "temp": ("temperature", 0, 2), "top_k": ("top_k", 0, 1000), "top_p": ("top_p", 0.01, 1),
+    "temp": ("temperature", 0, 2), "top_k": ("top_k", 0, 1000), "top_p": ("top_p", 1e-6, 1),
     "min_p": ("min_p", 0, 1), "penalty_repeat": ("repeat_penalty", 0.5, 2),
 }
 

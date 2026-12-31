@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import App from './App';
@@ -394,6 +394,36 @@ it('skips the initial duplicate preview and resets Creativity individually', asy
   await userEvent.click(screen.getByRole('button', { name: 'Save' }));
   await waitFor(() => expect(screen.queryByText('Model settings')).toBeNull());
   expect(bodies.at(-1)).toMatchObject({ temperature: null });
+  RESPONSES['/api/models/'] = [];
+});
+
+it("shows what a model's maker recommends, and warns about a file with no chat format", async () => {
+  const model = { id: 'a/b/m.gguf', name: 'm', quant: null, size: 4e9, params: null, fit: 'gpu', gpu_share: 1 };
+  const chosen = {
+    context: null, gpu_layers: null, small_cache: null, pictures: null, temperature: null,
+    thinking: null, max_tokens: null, top_p: null, top_k: null, min_p: null,
+    repeat_penalty: null, seed: null, stop: null,
+  };
+  RESPONSES['/api/models/'] = [model];
+  RESPONSES['/api/models/settings'] = {
+    chosen, defaults: { context: 4096, temperature: 1, top_p: 0.95 },
+    recommended: { temperature: 1, top_k: 64 }, chat_format: false,
+    estimate: { fit: 'gpu', gpu_memory: 4 * GIB, ram_memory: 0, gpu_share: 1 },
+    warning: null, layers: 32, max_context: 4096,
+  };
+  window.history.pushState({}, '', '/library');
+  render(<App />);
+  await userEvent.click(await screen.findByRole('button', { name: 'Settings for m' }));
+  expect(await screen.findByText("1, varied (recommended by the model's maker)")).toBeTruthy();
+  expect(screen.getByRole('option', { name: 'The most it was trained for (4,096 tokens)' })).toBeTruthy();
+  expect(screen.getByText(/doesn't say how to format a chat/)).toBeTruthy();
+  await userEvent.click(screen.getByText('Advanced'));
+  expect(screen.getByLabelText('Top K').getAttribute('placeholder')).toBe("64, recommended by the model's maker");
+  expect(screen.getByLabelText('Min P').getAttribute('placeholder')).toBe('Decided by the engine');
+
+  fireEvent.change(screen.getByLabelText('Creativity'), { target: { value: '0.3' } });
+  expect(screen.getByRole('button', { name: 'Use the recommended setting (1)' })).toBeTruthy();
+  await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
   RESPONSES['/api/models/'] = [];
 });
 

@@ -126,6 +126,10 @@ export function ModelSettings({ id, onClose }: { id: string; onClose: () => void
       .sort((a, b) => a - b);
     const automatic = settings.layers === null ? 0 : Math.round(estimate.gpu_share * settings.layers);
     const temperature = choices.temperature ?? defaults.temperature;
+    const recommended = settings.recommended ?? {};
+    const advised = recommended.temperature !== undefined;
+    // A model can't look back further than it was trained for, whatever the usual setting is.
+    const capped = most !== null && defaults.context === most;
     return (
       <>
         <Control
@@ -139,12 +143,16 @@ export function ModelSettings({ id, onClose }: { id: string; onClose: () => void
             value={choices.context ?? ''}
             onChange={(event) => change({ context: event.target.value ? Number(event.target.value) : null })}
           >
-            <option value="">Your usual setting ({defaults.context.toLocaleString('en')} tokens)</option>
-            {contexts.map((value) => (
-              <option key={value} value={value}>
-                {value.toLocaleString('en')} tokens{value === most ? ', the most it was trained for' : ''}
-              </option>
-            ))}
+            <option value="">
+              {capped ? 'The most it was trained for' : 'Your usual setting'} ({defaults.context.toLocaleString('en')} tokens)
+            </option>
+            {contexts
+              .filter((value) => !(capped && value === most))
+              .map((value) => (
+                <option key={value} value={value}>
+                  {value.toLocaleString('en')} tokens{value === most ? ', the most it was trained for' : ''}
+                </option>
+              ))}
           </select>
         </Control>
 
@@ -197,7 +205,7 @@ export function ModelSettings({ id, onClose }: { id: string; onClose: () => void
 
         <Control
           title="Creativity"
-          value={`${temperature}, ${creativity(temperature)}${choices.temperature === null ? ' (your usual setting)' : ''}`}
+          value={`${temperature}, ${creativity(temperature)}${choices.temperature !== null ? '' : advised ? " (recommended by the model's maker)" : ' (your usual setting)'}`}
           hint="Low gives focused, repeatable answers, good for facts and code. High gives more surprising ones, good for ideas and stories. It doesn't change memory."
         >
           <input
@@ -216,7 +224,7 @@ export function ModelSettings({ id, onClose }: { id: string; onClose: () => void
               className="text-xs text-accent hover:underline"
               onClick={() => change({ temperature: null })}
             >
-              Use your usual setting ({defaults.temperature})
+              Use {advised ? 'the recommended' : 'your usual'} setting ({defaults.temperature})
             </button>
           )}
         </Control>
@@ -241,7 +249,17 @@ export function ModelSettings({ id, onClose }: { id: string; onClose: () => void
           </select>
         </Control>
 
-        <AdvancedSettings choices={choices} defaults={defaults} change={change} />
+        <AdvancedSettings choices={choices} defaults={defaults} recommended={recommended} change={change} />
+
+        {settings.chat_format === false && (
+          <p className="flex gap-2 text-sm text-warn">
+            <TriangleAlert className="mt-0.5 size-4 shrink-0" />
+            <span>
+              This file doesn't say how to format a chat, so the app uses a common way. If replies
+              look odd or never stop, download a newer version of this model.
+            </span>
+          </p>
+        )}
 
         <section className="rounded-xl border bg-panel p-3 text-sm" aria-live="polite">
           <div className="flex flex-wrap items-center justify-between gap-2">
