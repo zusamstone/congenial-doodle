@@ -9,7 +9,7 @@ test('a split model says how much is on the graphics card', () => {
 
 test('a model whose experts wait in memory is not called a slow split', () => {
   render(<FitBadge model={{ fit: 'partial', gpu_share: 0.27, experts_in_ram: true }} />);
-  const badge = screen.getByText('Fits, shared with memory');
+  const badge = screen.getByText('Fits with memory');
   expect(badge.title).toContain('experts');
   expect(screen.queryByText(/27%/)).toBeNull();
 });

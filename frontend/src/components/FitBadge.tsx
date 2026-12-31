@@ -32,7 +32,7 @@ const LABELS: Record<Fit, { text: string; hint: string; color: string; icon: Luc
 
 // A model made of many small experts, of which each word needs a few.
 const SHARED = {
-  text: 'Fits, shared with memory',
+  text: 'Fits with memory',
   hint: 'Everything that each word needs runs on your graphics card. The model\'s experts, of which a word uses only a few, wait in system memory. Slower than fitting fully, and much faster than other models this size.',
 };
 

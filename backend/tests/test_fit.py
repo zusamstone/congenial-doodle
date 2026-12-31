@@ -217,3 +217,22 @@ def test_experts_are_most_of_such_a_model() -> None:
     assert experts == pytest.approx(0.875 * 22.04 * fit.GIB, rel=0.03)
     # Without a parameter count it is a guess from the file's size, and never everything.
     assert 0 < fit.expert_memory(QWEN4_Q4, None, QWEN4) <= 0.95 * 22.1 * fit.GIB
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [("unsloth/Qwen4-35B-A3B-GGUF", True), ("a/gemma-4-26B-A4B-it-GGUF", True),
+     ("a/Qwen3-30B-A3B", True), ("a/Qwen3-8B-GGUF", False), ("a/Llama-3B-Alpha", False)],
+)
+def test_reads_from_a_name_that_a_model_has_experts(name: str, expected: bool) -> None:
+    assert fit.named_with_experts(name) is expected
+
+
+def test_a_search_and_the_model_page_agree_about_a_model_of_experts() -> None:
+    # A search only has the name and a typical size. The page has the real file's shape.
+    typical = int(35e9 * fit.Q4_BYTES_PER_PARAM)
+    guessed = fit.estimate(typical, pc(8, 32), int(35e9), has_experts=True)
+    exact = fit.estimate(QWEN4_Q4, pc(8, 32), int(35e9), shape=QWEN4)
+    assert (guessed.fit, guessed.experts_in_ram) == (exact.fit, exact.experts_in_ram)
+    assert guessed.ram_memory == pytest.approx(exact.ram_memory, rel=0.1)
+    assert not fit.estimate(typical, pc(8, 32), int(35e9)).experts_in_ram

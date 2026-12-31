@@ -175,7 +175,9 @@ def _summary(raw: Dict[str, Any], hardware: HardwareInfo, context: int) -> Dict[
         "context_length": header.get("context_length"),
         "params": params,
         "typical_size": typical_size,
-        **fit.estimate(typical_size, hardware, params, context).to_dict(),
+        **fit.estimate(
+            typical_size, hardware, params, context, has_experts=fit.named_with_experts(name)
+        ).to_dict(),
     }
 
 

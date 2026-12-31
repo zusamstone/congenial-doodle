@@ -152,7 +152,11 @@ export function ModelSettings({ id, onClose }: { id: string; onClose: () => void
         {settings.layers !== null && (
           <Control
             title="Work on the graphics card"
-            value={`${choices.gpu_layers ?? automatic} of ${settings.layers} layers`}
+            value={
+              choices.gpu_layers === null && estimate.experts_in_ram
+                ? 'Everything but some experts'
+                : `${choices.gpu_layers ?? automatic} of ${settings.layers} layers`
+            }
             hint="A model is a stack of layers. Each one on the graphics card makes replies faster. The app puts as many there as fit, so change this only to keep graphics memory free for something else."
           >
             <label className="flex items-center gap-2 text-sm">

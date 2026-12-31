@@ -40,6 +40,9 @@ MOST_EXPERTS = 0.95
 # on the disk when it is bigger than 4 GiB, and reads the few rows that a word needs.
 TABLE_BYTES_PER_PARAM = 4.5 / 8
 TABLE_ON_DISK_FROM = 4 * GIB
+# The share of a file that is experts when only the model's name says that it has them.
+# The five measured models had 0.85 to 0.95.
+NAMED_EXPERTS = 0.85
 
 _QUANT = re.compile(
     r"(?<![A-Za-z0-9])((?:UD-)?(?:IQ|TQ|Q)\d(?:_[A-Z0-9]+)*|MXFP4|BF16|F16|F32)(?![A-Za-z0-9])",
@@ -48,6 +51,14 @@ _QUANT = re.compile(
 _SIZE_IN_NAME = re.compile(
     r"(?<![A-Za-z0-9.])(?:(\d+)x)?(\d+(?:\.\d+)?)([BM])(?![A-Za-z0-9])", re.IGNORECASE
 )
+# Names such as Qwen4-35B-A3B: 35 billion parameters, of which a word uses 3 billion.
+_ACTIVE_IN_NAME = re.compile(r"\d[BM]-A\d+(?:\.\d+)?B(?![A-Za-z0-9])", re.IGNORECASE)
+
+
+def named_with_experts(name: str) -> bool:
+    """Whether a model's name says that it is a mixture of experts. A search knows no more."""
+    return _ACTIVE_IN_NAME.search(name.rsplit("/", 1)[-1]) is not None
+
 
 
 def quant_of(filename: str) -> Optional[str]:
@@ -158,13 +169,15 @@ def estimate(
     shape: Optional[Shape] = None,
     gpu_layers: Optional[int] = None,
     small_cache: bool = False,
+    has_experts: bool = False,
 ) -> Estimate:
     """
     Say how a model file of this size would run on this PC.
 
     A model that is too big for the graphics card is split: as many whole layers as fit
     go on the card, and system memory must have room for the rest. `gpu_layers` is a
-    split that the person chose instead.
+    split that the person chose instead. `has_experts` is for a model whose shape isn't
+    known yet, but whose name says that it has experts.
 
     A mixture-of-experts model is split another way, as llama.cpp does it: everything
     but the experts goes on the card first, then the experts of as many layers as fit.
@@ -174,12 +187,14 @@ def estimate(
     model = model_memory(file_size, params, context, shape, small_cache)
     gpu = gpu_budget(hardware)
     experts = expert_memory(file_size, params, shape)
+    if has_experts and not shape:
+        experts = int(file_size * NAMED_EXPERTS)
     always = model - experts + COMPUTE_BUFFER  # What every word needs
     if (
-        experts and shape and gpu_layers is None and not hardware.unified_memory
-        and always <= gpu < model + COMPUTE_BUFFER
+        experts and gpu_layers is None and not hardware.unified_memory
+        and hardware.used_gpus and always <= gpu < model + COMPUTE_BUFFER
     ):
-        a_layer = experts / shape.layers
+        a_layer = experts / shape.layers if shape else 1
         on_gpu = int(a_layer * math.floor((gpu - always) / a_layer))
         ram = experts - on_gpu + PROCESS_MEMORY
         return Estimate(
