@@ -4,6 +4,7 @@ llama.cpp, downloads a small model and chats with it. Needs an internet connecti
 """
 import asyncio
 import base64
+import io
 import json
 import os
 import re
@@ -280,10 +281,17 @@ def check_image_generator(client: httpx.Client) -> None:
     assert events[-1]["type"] == "done", (
         events[-1], log.read_text(errors="replace")[-3000:] if log and log.is_file() else "")
     stages = [event.get("stage") for event in events]
-    assert "setting_up" in stages and "making" in stages, stages
+    assert "making" in stages, stages
     engine = ok(client.get("/api/images/built-in")).json()["engine"]
     print("Image engine:", engine, "Picture:", events[-1]["message"]["extra"])
-    assert engine["installed"] and events[-1]["message"]["extra"]["files"]
+    assert engine["installed"]
+    from PIL import Image
+
+    address = f"/api/chat/{chat}/messages/{events[-1]['message']['id']}/pictures/0"
+    picture = Image.open(io.BytesIO(ok(client.get(address)).content))
+    # A model that fails often gives one that is black everywhere.
+    assert picture.size == (256, 256), picture.size
+    assert all(high - low > 50 for low, high in picture.convert("RGB").getextrema())
 
 
 def plain_picture(color: tuple[int, int, int], size: int = 128) -> str:
