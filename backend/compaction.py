@@ -30,6 +30,7 @@ KEEP_SHARE = 0.25  # How much of the trigger the newest messages may fill, word 
 WORTH_SHARE = 0.15  # Shortening less than this isn't worth the wait
 MIN_PIECE = 400  # Characters
 FULL = 1.5  # How far notes may outgrow the room for a summary before they are condensed
+LONG_LINE = 200  # Characters, more than a note usually has
 
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
 _CODE = re.compile(r"`[^`\n]+`")
@@ -172,10 +173,13 @@ def _add(summary: Optional[str], written: str) -> str:
 
 def _with_lost_facts(notes: str, condensed: str, longest: int) -> str:
     """
-    Put back the sentences whose code, numbers or names went missing, the newest first, as
-    long as they fit. They go in front, because the later one of two notes counts.
+    Put back the lines whose code, numbers or names went missing, the newest first, as long
+    as they fit. Of long lines, only the sentences that are concerned. They go in front, because the later one of two notes counts.
     """
-    sentences = [part for line in notes.splitlines() for part in _SENTENCE_END.split(line)]
+    sentences = [
+        part for line in notes.splitlines()
+        for part in (_SENTENCE_END.split(line) if len(line) > LONG_LINE else [line])
+    ]
     room, back = longest - len(condensed), []
     seen = condensed
     for sentence in reversed(sentences):
