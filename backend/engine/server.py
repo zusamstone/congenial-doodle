@@ -40,10 +40,12 @@ def in_turns(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     Join messages that follow one from the same side, such as a second question after a
     reply that was stopped before its first word. The chat formats of Gemma, Mistral and
     others refuse a conversation that doesn't take turns, and no model gains from one.
+    The use of tools stays as it is, because each result belongs to one call.
     """
     turns: List[Dict[str, Any]] = []
     for message in messages:
-        if not turns or turns[-1]["role"] != message["role"]:
+        with_tools = message["role"] == "tool" or "tool_calls" in message
+        if not turns or with_tools or turns[-1]["role"] != message["role"]:
             turns.append(dict(message))
             continue
         last, more = turns[-1], message["content"]

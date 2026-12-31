@@ -14,6 +14,7 @@ from api.routes.chat import ClosingStream, take_turn
 from database.db import async_session_maker, get_db
 from database.models import Chat, FileChange, Setting, utcnow
 from engine.runtime import EngineError
+from hub import gguf
 from services import Services, get_services, load_model_settings, load_settings
 from utils import folder_dialog
 from workspace import changes, place
@@ -103,7 +104,10 @@ async def check_model(
         return Response(status_code=204)
     try:
         model = services.engine.model or ""
-        sampling = (await load_model_settings(db, model)).for_reply(await load_settings(db))
+        settings = await load_settings(db)
+        file = settings.find_model(model)
+        facts = await asyncio.to_thread(gguf.facts_of_file, file) if file else gguf.Facts()
+        sampling = (await load_model_settings(db, model)).for_reply(settings, facts.recommended)
     except BaseException:
         turn.release()
         raise
