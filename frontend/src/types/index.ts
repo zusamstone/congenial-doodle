@@ -247,14 +247,21 @@ export interface ImageChoices {
 }
 
 /** How pictures are made. Null is decided by the app. */
+export interface ImageNumbers {
+  width: number;
+  height: number;
+  steps: number;
+  guidance: number;
+  sampler: string;
+  scheduler: string;
+}
+
 export interface ImageSettings {
   url: string | null;
   /** Empty for the one that is chosen in the image app. */
   model: string;
-  width: number | null;
-  height: number | null;
-  steps: number | null;
-  guidance: number | null;
+  /** What the person chose for a model, by its name. */
+  numbers: Record<string, Partial<ImageNumbers>>;
   /** What kind a model is, by its name, where the app's guess was wrong. */
   kinds: Record<string, ImageKind>;
   /** What the person changed about a kind. */
@@ -278,7 +285,26 @@ export interface ImageAppState {
   models: string[];
   takes_workflows: boolean;
   has_workflow: boolean;
-  recipe: { width: number; height: number; steps: number; guidance: number } | null;
+  /** What is used now. Null with an own workflow. */
+  recipe: ImageNumbers | null;
+  recommended: ImageNumbers | null;
+  /** Which models the recommendation is for. Null when the app only has usual values. */
+  family: string | null;
+  source: string | null;
+  /** Whether the source is the maker's own page, and not ComfyUI's example. */
+  by_maker: boolean;
+  samplers: string[];
+  schedulers: string[];
+  /** Where the person's workflow is far from what suits its model. */
+  differences: string[];
+  /** Files that the workflow loads and that are gone. */
+  lost: string[];
+  /** Models that need more files than their own. */
+  separate: {
+    model: string;
+    family: string;
+    missing: { what: string; file: string; folder: string; url: string }[];
+  }[];
   /** What the model that will be used understands. */
   reads: { model: string; kind: ImageKind; sure: boolean } | null;
 }

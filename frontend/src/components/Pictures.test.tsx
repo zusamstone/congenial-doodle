@@ -6,13 +6,15 @@ import { AppContext, type AppState } from '@/state/app';
 import type { ImageAppState, ImageSettings, Message } from '@/types';
 import { api } from '@/utils/api';
 import { Composer } from './Composer';
+import { ImageNumbers } from './ImageNumbers';
 import { ImageStyles } from './ImageStyles';
 import { ImageWording } from './ImageWording';
 import { MessageView } from './MessageView';
 
 const comfy: ImageAppState = {
   connected: true, name: 'ComfyUI', problem: null, note: null, models: [], takes_workflows: true,
-  has_workflow: false, recipe: null, reads: null,
+  has_workflow: false, recipe: null, reads: null, recommended: null, family: null, source: null,
+  by_maker: false, samplers: [], schedulers: [], differences: [], lost: [], separate: [],
 };
 afterEach(() => {
   cleanup();
@@ -104,4 +106,30 @@ it('adds, and deletes styles', async () => {
   expect(styles).toEqual([photo, expect.objectContaining({ name: 'Ink', words: 'ink', avoid: '' })]);
   await userEvent.click(screen.getByRole('button', { name: 'Delete Photo', hidden: true }));
   expect(change).toHaveBeenLastCalledWith({ styles: [], style: '' });
+});
+
+it('shows what is recommended, and keeps a choice for this model only', async () => {
+  const recommended = {
+    width: 1024, height: 1024, steps: 25, guidance: 7, sampler: 'dpmpp_2m', scheduler: 'karras',
+  };
+  const change = vi.fn(async () => undefined);
+  const images = { numbers: { m: { steps: 40 }, other: { steps: 3 } } } as unknown as ImageSettings;
+  render(
+    <ImageNumbers
+      app={{
+        ...comfy, recommended, recipe: { ...recommended, steps: 40 }, family: 'SDXL', source: 'https://x.test',
+        samplers: ['euler', 'dpmpp_2m'], schedulers: ['karras'], reads: { model: 'm', kind: 'sdxl', sure: true },
+      }}
+      images={images}
+      busy={false}
+      change={change}
+    />,
+  );
+  expect(screen.getByText('Recommended: 25')).toBeTruthy();
+  await userEvent.selectOptions(screen.getByRole('combobox', { name: /Sampler/ }), 'euler');
+  expect(change).toHaveBeenLastCalledWith({
+    numbers: { m: { steps: 40, sampler: 'euler' }, other: { steps: 3 } },
+  });
+  await userEvent.click(screen.getByRole('button', { name: 'Use what is recommended' }));
+  expect(change).toHaveBeenLastCalledWith({ numbers: { other: { steps: 3 } } });
 });

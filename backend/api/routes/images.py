@@ -1,4 +1,5 @@
 """Routes for connecting an image app that runs on this PC."""
+from contextlib import suppress
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -7,8 +8,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 import image_apps
 from database.db import get_db
-from image_apps import ComfyUI, ImageAppError
+from image_apps import ComfyUI, ImageApp, ImageAppError, ImageSettings, Separate
 from image_prompts import DEFAULTS, Kind, Reads, Style, Wording, wording
+from image_recipes import Numbers, Recipe, advice, differences
 from services import Services, get_services, load_settings, load_workflow, save_workflow
 
 router = APIRouter()
@@ -24,7 +26,16 @@ class ImageAppState(BaseModel):
     models: List[str] = []
     takes_workflows: bool = False
     has_workflow: bool = False
-    recipe: Optional[image_apps.Recipe] = None
+    recipe: Optional[Recipe] = None  # What is used now
+    recommended: Optional[Recipe] = None
+    family: Optional[str] = None  # Which models the recommendation is for, if it is known
+    source: Optional[str] = None  # The page with it
+    by_maker: bool = False  # Otherwise it is from ComfyUI's example
+    samplers: List[str] = []
+    schedulers: List[str] = []
+    differences: List[str] = []  # Where the person's workflow is far from it
+    lost: List[str] = []  # Files that this workflow loads and that are gone
+    separate: List[Separate] = []  # Models that need more files
     reads: Optional[Reads] = None  # What the model that will be used understands
 
 
@@ -50,16 +61,39 @@ async def state(
     try:
         app = await image_apps.connect(settings.url)
         try:
-            return ImageAppState(
-                connected=True, name=app.name, note=services.image_note, models=await app.models(),
-                takes_workflows=isinstance(app, ComfyUI), has_workflow=has_workflow,
-                recipe=image_apps.recipe_for(await app.with_model(settings)),
-                reads=await app.reads(settings, workflow if isinstance(app, ComfyUI) else None),
-            )
+            return await _describe(app, settings, workflow, services.image_note)
         finally:
             await app.close()
     except ImageAppError as error:
         return ImageAppState(connected=False, problem=str(error), has_workflow=has_workflow)
+
+
+async def _describe(
+    app: ImageApp, settings: ImageSettings, workflow: Optional[Dict[str, Any]],
+    note: Optional[str],
+) -> ImageAppState:
+    takes_workflows = isinstance(app, ComfyUI)
+    own = workflow if takes_workflows else None
+    reads = await app.reads(settings, own)
+    advised = advice(reads.model, reads.kind)
+    state = ImageAppState(
+        connected=True, name=app.name, note=note, models=await app.models(),
+        takes_workflows=takes_workflows, has_workflow=workflow is not None, reads=reads,
+        family=advised.family, source=advised.source, by_maker=advised.by_maker,
+    )
+    if own is not None:
+        state.differences = differences(own, reads.model, reads.kind)
+        with suppress(ImageAppError):
+            state.lost = await app.lost(own)
+        return state
+    state.recommended, state.recipe = await app.recipes(
+        reads.model, reads.kind, settings.numbers.get(reads.model, Numbers())
+    )
+    with suppress(ImageAppError, AttributeError, KeyError, TypeError, IndexError):
+        state.samplers, state.schedulers = await app.ways()
+    with suppress(ImageAppError):
+        state.separate = await app.separate()
+    return state
 
 
 @router.get("/choices")

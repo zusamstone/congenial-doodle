@@ -2,14 +2,10 @@ import { useCallback, useEffect, useState } from 'react';
 import { LoaderCircle } from 'lucide-react';
 import type { ImageAppState, ImageSettings } from '@/types';
 import { api, errorText } from '@/utils/api';
+import { SeparateModels, WorkflowNotes } from './ImageFiles';
+import { ImageNumbers } from './ImageNumbers';
 import { ImageStyles } from './ImageStyles';
 import { ImageWording } from './ImageWording';
-
-const SIZES = [
-  [512, 512], [768, 768], [1024, 1024], [832, 1216], [1216, 832], [768, 1344], [1344, 768],
-];
-const shape = (width: number, height: number) =>
-  width === height ? 'square' : width > height ? 'wide' : 'tall';
 
 interface Props {
   images: ImageSettings;
@@ -63,30 +59,7 @@ export function ImageAppSettings({ images, save }: Props) {
       await look();
     });
 
-  const number = (name: 'steps' | 'guidance', title: string, hint: string, automatic?: number) => (
-    <label className="block space-y-1.5">
-      <span className="block text-sm font-medium">{title}</span>
-      <input
-        key={`${name} ${images[name]}`}
-        type="number"
-        min={name === 'steps' ? 1 : 0}
-        max={name === 'steps' ? 150 : 30}
-        step={name === 'steps' ? 1 : 0.5}
-        className="field"
-        defaultValue={images[name] ?? ''}
-        placeholder={automatic === undefined ? 'Automatic' : `Automatic (${automatic})`}
-        onBlur={(event) => {
-          const value = event.target.value === '' ? null : Number(event.target.value);
-          if (value !== images[name]) void change({ [name]: value });
-        }}
-      />
-      <span className="block text-xs text-muted">{hint}</span>
-    </label>
-  );
-
   const usesWorkflow = Boolean(app?.takes_workflows && app.has_workflow);
-  const size = images.width && images.height ? `${images.width}x${images.height}` : '';
-  const sizes = SIZES.map(([width, height]) => `${width}x${height}`);
   return (
     <>
       <p className="text-sm text-muted">
@@ -147,6 +120,7 @@ export function ImageAppSettings({ images, save }: Props) {
               ? 'Pictures use your own ComfyUI workflow, with its model, size and steps. Only the description and the seed change.'
               : 'The simple one works for models that are one file, such as SDXL. For others, such as FLUX.2 or Z-Image, make a picture in ComfyUI first and take over its workflow here.'}
           </p>
+          {usesWorkflow && <WorkflowNotes app={app} />}
         </div>
       )}
 
@@ -170,32 +144,8 @@ export function ImageAppSettings({ images, save }: Props) {
               ))}
             </select>
           </label>
-          <label className="block space-y-1.5">
-            <span className="block text-sm font-medium">Size</span>
-            <select
-              className="field"
-              value={size}
-              disabled={busy}
-              onChange={(event) => {
-                const [width, height] = event.target.value.split('x').map(Number);
-                void change(height ? { width, height } : { width: null, height: null });
-              }}
-            >
-              <option value="">Automatic</option>
-              {[...new Set([...sizes, ...(size ? [size] : [])])].map((value) => {
-                const [width, height] = value.split('x').map(Number);
-                return (
-                  <option key={value} value={value}>
-                    {width} × {height}, {shape(width, height)}
-                  </option>
-                );
-              })}
-            </select>
-          </label>
-          <div className="grid gap-4 sm:grid-cols-2">
-            {number('steps', 'Steps', 'More take longer. Fast models, such as Turbo ones, need 4 to 9.', app.recipe?.steps)}
-            {number('guidance', 'Guidance', 'How closely it follows the description. Fast models need 1.', app.recipe?.guidance)}
-          </div>
+          <ImageNumbers key={app.reads?.model} app={app} images={images} busy={busy} change={change} />
+          <SeparateModels models={app.separate} />
         </>
       )}
 

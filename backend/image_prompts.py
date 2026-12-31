@@ -184,7 +184,7 @@ _BY_NAME: List[tuple["re.Pattern[str]", Kind]] = [
         r"(?![0-9])"
         r"|stable[-_ ]diffusion[-_ ]v?[12](?![0-9])"
     ), "phrases"),
-    (_names(r"sd[-_ ]?xl[-_ ]?(base|turbo|1\.0)"), "sdxl"),
+    (_names(r"sd[-_ ]?xl[-_ ]?(base|turbo|lightning|1\.0)"), "sdxl"),
 ]
 
 
