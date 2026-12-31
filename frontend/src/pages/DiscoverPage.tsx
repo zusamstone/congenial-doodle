@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Brain, Clock, Download, Eye, Heart, Search, Wrench, type LucideIcon } from 'lucide-react';
+import { Check, Clock, Download, Heart, Search } from 'lucide-react';
 import clsx from 'clsx';
 import { useSearchParams } from 'react-router-dom';
 import { Downloads } from '@/components/Downloads';
@@ -8,6 +8,7 @@ import { FitBadge } from '@/components/FitBadge';
 import { HardwareSummary } from '@/components/HardwareSummary';
 import { ModelDetails } from '@/components/ModelDetails';
 import type { Ability, HubModel, HubSort } from '@/types';
+import { ABILITIES } from '@/utils/abilities';
 import { api, errorText } from '@/utils/api';
 import { formatAgo, formatCount, formatParams, formatSize } from '@/utils/format';
 
@@ -19,11 +20,7 @@ const SORTS: { value: HubSort; label: string }[] = [
   { value: 'created', label: 'Newest' },
 ];
 
-const ABILITIES: { value: Ability; label: string; short: string; icon: LucideIcon }[] = [
-  { value: 'pictures', label: 'Sees pictures', short: 'Pictures', icon: Eye },
-  { value: 'reasoning', label: 'Thinks first', short: 'Thinking', icon: Brain },
-  { value: 'tools', label: 'Uses tools', short: 'Tools', icon: Wrench },
-];
+const FILTERS = ABILITIES.filter((ability) => ability.searchable);
 
 interface Page {
   models: HubModel[];
@@ -38,7 +35,8 @@ const EMPTY: Results = { key: '', models: [], next_cursor: null, error: null };
 const MIN_VISIBLE = 12;
 const MAX_PAGES = 4;
 const fits = (model: HubModel) => model.fit !== 'too_big';
-const can = (model: HubModel, ability: Ability | null) => !ability || model.abilities.includes(ability);
+/** Whether a model can do everything that was asked for. */
+const can = (model: HubModel, wanted: Ability[]) => wanted.every((ability) => model.abilities.includes(ability));
 
 /**
  * Read on from a page until there are enough models to show. Popular models are often
@@ -94,13 +92,11 @@ function Row({ model, sort, selected, onSelect }: {
         <span className="flex items-center gap-1" title="Likes">
           <Heart className="size-3.5" /> {formatCount(model.likes)}
         </span>
-        {ABILITIES.filter((ability) => ability.value !== 'tools' && model.abilities.includes(ability.value)).map(
-          (ability) => (
-            <span key={ability.value} className="flex items-center gap-1">
-              <ability.icon className="size-3.5" aria-hidden="true" /> {ability.short}
-            </span>
-          ),
-        )}
+        {FILTERS.filter((ability) => model.abilities.includes(ability.value)).map((ability) => (
+          <span key={ability.value} className="flex items-center gap-1" title={ability.about}>
+            <ability.icon className="size-3.5" aria-hidden="true" /> {ability.short}
+          </span>
+        ))}
         {model.qat && (
           <span title="Trained with compression in mind, so small versions of it lose less quality than usual">
             QAT
@@ -133,14 +129,16 @@ export function DiscoverPage() {
   const query = params.get('q') ?? '';
   const sort = SORTS.find((s) => s.value === params.get('sort'))?.value ?? 'trending';
   const onlyFitting = params.get('fits') !== 'all';
-  const ability = ABILITIES.find((a) => a.value === params.get('can'))?.value ?? null;
+  const asked = params.get('can')?.split(',') ?? [];
+  const wanted = FILTERS.map((ability) => ability.value).filter((ability) => asked.includes(ability));
+  const abilities = wanted.join(',');
   const selected = params.get('model');
 
   const [text, setText] = useState(query);
   const [results, setResults] = useState<Results>(EMPTY);
   const [loadingMore, setLoadingMore] = useState(false);
   const [attempt, setAttempt] = useState(0);
-  const key = `${sort}:${ability}:${query}:${attempt}`;
+  const key = `${sort}:${abilities}:${query}:${attempt}`;
 
   const update = (changes: Record<string, string | null>, replace = false) =>
     setParams(
@@ -175,21 +173,22 @@ export function DiscoverPage() {
 
   useEffect(() => {
     const controller = new AbortController();
+    const needed = abilities ? (abilities.split(',') as Ability[]) : [];
     api
       .get<Page>(`/hub/search?${new URLSearchParams({ q: query, sort })}`, controller.signal)
       .then((page) =>
         readPages({ q: query, sort }, page, (models) =>
-          models.filter((m) => fits(m) && can(m, ability)).length >= MIN_VISIBLE, controller.signal),
+          models.filter((m) => fits(m) && can(m, needed)).length >= MIN_VISIBLE, controller.signal),
       )
       .then((page) => setResults({ ...page, key, error: null }))
       .catch((caught) => {
         if (!controller.signal.aborted) setResults({ ...EMPTY, key, error: errorText(caught) });
       });
     return () => controller.abort();
-  }, [query, sort, ability, key]);
+  }, [query, sort, abilities, key]);
 
   const loading = results.key !== key;
-  const able = results.models.filter((model) => can(model, ability));
+  const able = results.models.filter((model) => can(model, wanted));
   const visible = onlyFitting ? able.filter(fits) : able;
   const hidden = able.length - visible.length;
 
@@ -197,7 +196,7 @@ export function DiscoverPage() {
     setLoadingMore(true);
     try {
       const count = (models: HubModel[]) =>
-        models.filter((m) => can(m, ability) && (!onlyFitting || fits(m))).length;
+        models.filter((m) => can(m, wanted) && (!onlyFitting || fits(m))).length;
       const target = visible.length + MIN_VISIBLE;
       const more = await readPages({ q: query, sort }, results, (m) => count(m) >= target);
       const page = { ...more, key, error: null };
@@ -243,21 +242,6 @@ export function DiscoverPage() {
               </select>
             </label>
             <label className="flex items-center gap-2">
-              Show
-              <select
-                className="field w-auto py-1.5"
-                value={ability ?? ''}
-                onChange={(event) => update({ can: event.target.value || null })}
-              >
-                <option value="">All</option>
-                {ABILITIES.map((option) => (
-                  <option key={option.value} value={option.value}>
-                    {option.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="flex items-center gap-2">
               <input
                 type="checkbox"
                 className="size-4 accent-accent"
@@ -266,6 +250,27 @@ export function DiscoverPage() {
               />
               Only models that fit this PC
             </label>
+          </div>
+          <div role="group" aria-label="Only show models that can" className="flex flex-wrap gap-2 text-sm">
+            {FILTERS.map(({ value, label, about, icon: Icon }) => {
+              const on = wanted.includes(value);
+              const next = on ? wanted.filter((other) => other !== value) : [...wanted, value];
+              return (
+                <button
+                  key={value}
+                  className={clsx(
+                    'flex items-center gap-1.5 rounded-full border px-3 py-1.5',
+                    on ? 'border-accent bg-hover font-medium' : 'text-muted hover:bg-hover',
+                  )}
+                  aria-pressed={on}
+                  title={about}
+                  onClick={() => update({ can: next.join(',') || null })}
+                >
+                  {on ? <Check className="size-3.5" aria-hidden="true" /> : <Icon className="size-3.5" aria-hidden="true" />}
+                  {label}
+                </button>
+              );
+            })}
           </div>
           {loading ? (
             <RowsLoading />
